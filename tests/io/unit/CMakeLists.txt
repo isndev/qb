@@ -910,6 +910,8 @@ if((MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC") AND NOT QB_ENABLE_MSVC_ITERAT
                           LINK ${PROJECT_NAME} CONTROL_DEFINITION QB_CONTRACT_CONTROL
                           MESSAGE "qb is built with _ITERATOR_DEBUG_LEVEL=0 and this source is not")
     add_library(qb-io-test-unit-iterator-level-kept OBJECT build-contracts/iterator-level/iterator-level.cpp)
+    _qb_apply_target_properties(qb-io-test-unit-iterator-level-kept)
+    qb_apply_test_werror(qb-io-test-unit-iterator-level-kept)
     target_link_libraries(qb-io-test-unit-iterator-level-kept PRIVATE ${PROJECT_NAME})
     target_compile_definitions(qb-io-test-unit-iterator-level-kept PRIVATE QB_MSVC_ITERATOR_DEBUG=1)
 endif()
