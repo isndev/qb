@@ -1089,15 +1089,24 @@ TEST(SSLSocketLoopback, AReconnectAfterAnUnfinishedRenegotiationCarriesWhatThePr
         client.set_insecure();
         ASSERT_EQ(client.init_client(), 0);
         ASSERT_EQ(SSL_enable_ct(client.ssl_handle(), SSL_CT_VALIDATION_PERMISSIVE), 1);
+        // OpenSSL copies the check from 4.1 on: the library that runs says so. Served with it then, refused before.
+        const std::unique_ptr<SSL, decltype(&SSL_free)> copy(SSL_dup(client.ssl_handle()), &SSL_free);
+        ASSERT_TRUE(copy);
+        ASSERT_NE(copy.get(), client.ssl_handle()) << "shared, not copied: it tells nothing";
+        const bool copied = SSL_ct_is_enabled(copy.get()) == 1;
         ASSERT_EQ(connect(client, server, ""), 1) << client.get_last_ssl_error_string();
-        ASSERT_NO_FATAL_FAILURE(leave_a_renegotiation_unfinished(client, server));
         for (int again = 0; again < 2; ++again) {
-            EXPECT_EQ(connect(client, server, ""), -1) << "served without the check the program asked for";
-            EXPECT_TRUE(client.tls_failure());
+            if (again == 0 || copied)
+                ASSERT_NO_FATAL_FAILURE(leave_a_renegotiation_unfinished(client, server));
+            EXPECT_EQ(connect(client, server, ""), copied ? 1 : -1) << "served without the check the program asked for, or refused with it";
+            EXPECT_EQ(static_cast<bool>(client.tls_failure()), !copied);
             ASSERT_NE(client.ssl_handle(), nullptr);
             EXPECT_EQ(SSL_ct_is_enabled(client.ssl_handle()), 1);
-            client.close();
+            if (!copied)
+                client.close();
         }
+        client.disconnect();
+        server.disconnect();
     }
 #endif
 }

@@ -1043,7 +1043,7 @@ public:
      *       QB-1270). Ask again after a connect. The copy does not have what OpenSSL cannot read back from an object the
      *       program configured itself: its groups, an ALPN list (`set_alpn_protocols()`'s is kept), a maximum fragment
      *       length, the callbacks of a pre-shared key. Set those on the `ssl::Context`, whose every session has them.
-     *       Certificate Transparency asked for on the object alone is not dropped: that connect is refused.
+     *       Certificate Transparency asked for on the object alone is kept (OpenSSL 4.1), or that connect refused.
      */
     [[nodiscard]] SSL *ssl_handle() const noexcept;
 

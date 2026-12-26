@@ -215,7 +215,7 @@ it: ask `ssl_handle()` again after a connect (3.4, Huly QB-1270). OpenSSL cannot
 program sets on an `SSL` itself, and the copy lacks that: its groups, an ALPN list (the one of
 `set_alpn_protocols()` is kept), a maximum fragment length, the callbacks of a pre-shared key. Set them
 on the `ssl::Context`, whose every `SSL` has them. Certificate Transparency asked for on the `SSL` alone
-is never dropped: that connect is refused.
+is never dropped: OpenSSL copies it from 4.1 on, and with an older one that connect is refused.
 
 ```cpp
 class QB_API socket : public tcp::socket {

@@ -1156,7 +1156,7 @@ without_its_renegotiation(SSL *const last) noexcept {
     if (carried)
         SSL_set_tlsext_status_type(next, SSL_get_tlsext_status_type(last));
 #ifndef OPENSSL_NO_CT
-    carried = carried && SSL_ct_is_enabled(next) == SSL_ct_is_enabled(last); // its callback cannot be read
+    carried = carried && SSL_ct_is_enabled(next) == SSL_ct_is_enabled(last); // copied from OpenSSL 4.1 on; it cannot be read
 #endif
     if (carried)
         return next;

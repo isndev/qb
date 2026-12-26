@@ -2760,8 +2760,9 @@ policy.
   carried: the program's settings, verify callback and data, and the TLS session to resume. `ssl_handle()` answers the
   new object. It does not have what OpenSSL cannot read back from an object the program configured itself -- its groups,
   an ALPN list (`set_alpn_protocols()`'s is kept), a maximum fragment length, the callbacks of a pre-shared key --: those
-  belong on the `ssl::Context`. Certificate Transparency asked for on the object alone is not dropped: that connect is
-  refused. Cases: `AReconnectAfterAnUnfinishedRenegotiation*` (`qb-io-test-system-ssl-socket-loopback`).
+  belong on the `ssl::Context`. Certificate Transparency asked for on the object alone is never dropped: OpenSSL copies it
+  from 4.1 on, and with an older one that connect is refused. Cases: `AReconnectAfterAnUnfinishedRenegotiation*`
+  (`qb-io-test-system-ssl-socket-loopback`).
 - **A TLS accept and a TLS client's set-up leave the thread's OpenSSL error queue as they found it, and a session
   OpenSSL could not set up is refused, not used (Huly QB-1284).** `ssl::listener::accept()` attaches the accepted
   descriptor to its new session, and the attach asked that session, which has no BIO yet, for its descriptor: OpenSSL
