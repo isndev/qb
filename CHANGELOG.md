@@ -1917,6 +1917,11 @@ policy.
   OpenSSL 3.5, a message of an echo over two `io<>` takes 25 801 instructions where 3.3.0 took 29 030, and a read that
   finds nothing 1 407 where it took 2 085. Cases: `SslErrorQueue` (`qb-io-test-system-ssl-context-handshake`).
 
+- **The copies of a `qb::io::ssl::Context` share its error text (Huly QB-1284).** It was a `std::string` that each copy
+  allocated again: copying a context that carries an error now asks for no memory. The layout of `ssl::Context` changes,
+  and that of `ssl::listener`, which holds one: a program is compiled again, as with every version of qb
+  (`VERSIONING.md`). `error()` answers the same text.
+
 ### Fixed
 
 - **`pipe<char>::put(data, size)`, `write(data, size)` and `str()` throw when they are refused memory (Huly QB-1284).**
