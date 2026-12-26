@@ -761,6 +761,7 @@ Then read the two tables. The first holds what stops your build, with the edit t
 | a session with a public `inactivity_timer_t` that names a timer none of its public bases is, given to `extractSession()` | `extractSession()` stops the session's timer, and finds it by that name first | name the base that is the timer, or rename the member |
 | a second `extern "C"` declaration of `ev_run` or another function of the loop, in a unit that includes qb | the embedded loop links its names as `qb_ev_run`, so another libev may live in the program | remove the declaration, and include `<qb/ev/ev.h>` |
 | `task<void>::promise_type::scheduler_` assigned, or read with `auto *`; `cancellable_sleep_awaiter::state` | the first converts to the scheduler, and is no pointer any more; the second is gone | `CoroutineScheduler *s = promise.scheduler_;` |
+| `_parked`, `_handle`, `_cancel_id`, `_resumed`, `h` or `cancel_id` of one of qb's awaiters | the members that carried their waits are gone or have another type; no page named them | keep the handle in an awaiter of your own, and end a wait through its `cancellation_token` |
 | a session, client, server or file class of yours with a `pendingWrite()` or an `out()` and no `write()`, a `pendingRead()` and no `read()`, or a `has_server` of another value | qb calls the member of your class that has the name of one of its operations, and these would answer for half of one | rename the member, or give the one it goes with |
 | the same of a QUIC session named `id()`, `connection_id()`, `append()`, `process()` or `dispose()` | qb answers these itself | rename the member |
 | `ch.register_select_waiter(state, idx)` on a `qb::io::async::channel`, in an awaiter of yours | the node and the state are the caller's: the channel keeps no share of them | a `channel<T>::select_entry entry` beside the state, `ch.register_select_waiter(entry, *state, idx)`, and `ch.unregister_select_waiter(entry)` before either goes away |
@@ -794,6 +795,8 @@ Four functions that judge something no longer answer "refused" when they could n
 | `on(event::dispose&&)` of a standalone stream object that ended its own connection | `transport()` was half closed | `transport()` is closed: the loop keeps the descriptor until the peer closes, 2 s by default | read the peer in `on(event::disconnected&&)`; `set_linger()` sets that time |
 | `*this << x;` twice on an async UDP object, one destination | could leave in one datagram | two datagrams | build one datagram in one expression |
 | a datagram to a Unix socket whose queue is full | held back every other datagram until that peer read | dropped and counted, `transport::udp::dropped_writes()` | read more often, or answer from the peer |
+| `recv_n()` when the peer ends its stream | a short count, and the last error of the thread, often `EAGAIN` | a short count, and the error 0 | a short count with no error is the end: do not call again |
+| `flush_stream_session()` and `finish_stream_session()` of a QUIC endpoint, given a stream id | `true` as soon as the stream had a session | whether the session goes on, and whether this call sent the end of the stream | ask `stream_session()` whether there is one |
 | `PubSub::subscribe()` with an id of another core | was added, and dropped later without a word | returns `false` | add a bus on that core |
 | `endpoint` of a Unix path too long for an address | `true`, and it named another socket | `false`; `path_too_long()` tells it from an empty one | test the endpoint |
 | an event that holds a `std::deque`, a `std::map`, a `std::list`, an unordered container or a `std::function` by value | the pages allowed it | unchanged in the code, and wrong with one standard library or another | hold it behind a smart pointer: [the table](../4_qb_core/messaging.md#payloads-must-be-trivially-relocatable-not-merely-copyable) |
@@ -802,9 +805,43 @@ Four functions that judge something no longer answer "refused" when they could n
 
 Callbacks given by name are copied in the three modules, where some calls kept a reference: `std::ref(cb)` shares yours. The rest is in the CHANGELOG of each module, under `Changed`.
 
-- **qbm-pgsql.** A structured binding of `connect_options` or of `stats()` names the new members at its end. A failed query is read with `r.error()`. `connect(dsn)` answers `false` for a string it cannot read, where it threw. A `COMMIT` of a failed transaction answers its error (`25P02`), where it answered ok.
-- **qbm-redis.** A structured binding of `stats()` names `redirects` and `oneway` at its end. `exec<pipeline_result>()` answers `ok()` for a transaction the server committed, one command of it failed or not: test each summary. A failure text that starts `"reconnection attempts exhausted"` says more after those words.
-- **qbm-http.** `Body::try_as()` answers without a value where the body does not decode, and the client keeps a copy of a callback given by name. An HTTP/1.1 request is cancelled with its connection, whichever side ended it: 3.3 cancelled it when the peer did, and HTTP/2 and HTTP/3 in every case.
+**qbm-pgsql**
+
+- A structured binding of `connect_options` or of `stats()` names the new members at its end.
+- `result()` of a temporary reply is the value itself: a non-const reference bound to it no longer compiles. Name the reply first.
+- A binary column is read as the types that hold its values, else `error::field_type_mismatch`. Write `sum(n)::bigint` where you read a `sum(bigint)` as an `int64_t`.
+- A failed query is read with `r.error()`. A `COMMIT` of a failed transaction answers its error (`25P02`), where it answered ok.
+- `connect(dsn)` answers `false` for a string it cannot read, where it threw. `connect_timeout` bounds the whole attempt, transport and handshake together, where each had it: raise it if a slow network needs more.
+- What an error callback throws no longer leaves `disconnect()`: handle it in the callback.
+
+**qbm-redis**
+
+- A structured binding of `stats()` names `redirects` and `oneway` at its end.
+- `error()`, `result()` and `value()` of a temporary reply are the value itself: a `std::string &` or a `T &` bound to one no longer compiles. Name the reply first.
+- `exec<pipeline_result>()` answers `ok()` for a transaction the server committed, one command of it failed or not: test each summary.
+- `connect()` on a client that is ready answers `true`, where it answered `false`. Given another address, it answers `false`: `disconnect()` first. The connect timeout bounds the whole attempt here too.
+- A failure text that starts `"reconnection attempts exhausted"` says more after those words.
+
+**qbm-http, what stops a build**
+
+- A structured binding of `event::disconnected`, `ws::CloseResult`, `RedirectOptions` or `Http2GoAwayEvent` names every member.
+- A `switch` on `PushPromiseFailureReason` that names every case has one more, `PEER_HEADER_LIST_SIZE_EXCEEDED`.
+- `HeaderValidator::validate_request_pseudo_headers()` is gone. `qbm::llhttp` is no longer installed: the parser is inside qbm-http.
+
+**qbm-http, a client**
+
+- A response the client made itself says why in `Response::failure`, and no longer in its text alone.
+- A body that only the end of the connection delimits fails over TLS without `close_notify`: `set_ignore_tls_truncation(true)` accepts it.
+- An HTTP/2 or HTTP/3 request past the server's stream limit waits, where it failed.
+- `disconnect()` called from a callback gives its answers on the next turn of the loop, and the client keeps a copy of a callback given by name.
+- `Body::try_as()` answers without a value where the body does not decode.
+
+**qbm-http, a server**
+
+- A request with no `Host`, or two, is answered `400`, and so is any malformed one, where the connection closed without an answer. `CONNECT` is refused on HTTP/2 and HTTP/3.
+- An HTTP/1.1 request is cancelled with its connection, whichever side ended it: 3.3 cancelled it when the peer did, and HTTP/2 and HTTP/3 in every case.
+- An HTTP/2 handler that writes nothing for the session's inactivity timeout, 60 s by default, has its stream reset: write a heartbeat, or raise it.
+- A static file over 1 MiB is streamed: `with_stream_threshold()` sets the size.
 
 ## See also
 
