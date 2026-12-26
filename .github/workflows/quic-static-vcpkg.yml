@@ -82,6 +82,7 @@ jobs:
             -DVCPKG_INSTALLED_DIR="$PWD/build-quic-static/vcpkg_installed" \
             -DVCPKG_TARGET_TRIPLET=x64-linux \
             -DQB_WITH_SSL=ON -DQB_WITH_QUIC=ON -DQB_REQUIRE_FEATURES=ON \
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
             -DQB_WITH_COMPRESSION=OFF \
             -DQB_USE_SYSTEM_NLOHMANN=ON -DQB_USE_SYSTEM_GTEST=ON \
             -DQB_DEPS_FETCH_FALLBACK=OFF \

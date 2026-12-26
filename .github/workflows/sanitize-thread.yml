@@ -35,7 +35,7 @@ jobs:
 
       # The build directory is READ from the line CMake prints — see the same step in
       # sanitize.yml for the failure that taught this: a hard-coded `build/presets/<preset>`
-      # is the qb-dev superproject's layout, not this repo's.
+      # is the qb-dev superproject's layout, not this repo's. A warning in the library is an error, as there.
       - name: Configure
         run: |
           set -euo pipefail
@@ -47,6 +47,7 @@ jobs:
             -DQB_BUILD_EXAMPLES=OFF \
             -DQB_USE_SYSTEM_GTEST=OFF \
             -DQB_ENABLE_NATIVE_ARCH=OFF \
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
             -DOPENSSL_EXECUTABLE="${OPENSSL_EXECUTABLE}" 2>&1 | tee "${RUNNER_TEMP}/configure.log"
           builddir="$(sed -n 's/^-- Build files have been written to: //p' "${RUNNER_TEMP}/configure.log" | tail -1)"
           if [ -z "${builddir}" ] || [ ! -d "${builddir}" ]; then
