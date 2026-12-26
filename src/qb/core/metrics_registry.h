@@ -55,6 +55,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -140,7 +141,8 @@ public:
     /**
      * @brief Adds a source, called on this core at every scrape until its handle is destroyed.
      * @param fn Fills the snapshot it is handed. An exception it throws is contained: its samples of that scrape
-     *        are dropped and `qb_metrics_source_failures_total{core}` counts it. A null `fn` adds nothing.
+     *        are dropped and `qb_metrics_source_failures_total{core}` counts it; a `std::bad_alloc` leaves `collect()`.
+     *        A scrape calls a copy of it: what the copy throws is treated the same. A null `fn` adds nothing.
      * @return The handle that owns the source.
      */
     [[nodiscard]] source_handle add_source(source fn);
@@ -151,10 +153,12 @@ public:
     /**
      * @brief This core's snapshot: its `CoreStats` (when on), every source, canonicalized, and
      *        `qb_metrics_source_failures_total{core}`. What a `CollectRequest` is answered with.
+     * @throws std::bad_alloc when refused memory, a source included: a snapshot with a part missing reads as a whole one.
      */
-    [[nodiscard]] snapshot collect() noexcept;
+    [[nodiscard]] snapshot collect();
 
-    /// Answers a scrape's request with `collect()`.
+    /// Answers a scrape's request with `collect()`. Refused memory, it does not answer: the scrape reads this core as one that
+    /// gave nothing in time, never a part for the whole, and the core goes on.
     void on(CollectRequest &request) noexcept;
 };
 
@@ -240,35 +244,47 @@ basic_registry<Tag>::source_count() const noexcept {
 
 template <typename Tag>
 snapshot
-basic_registry<Tag>::collect() noexcept {
+basic_registry<Tag>::collect() {
     snapshot snap;
-    try {
-        if (_core_stats)
-            describe(snap, this->getCoreStats(), this->getIndex());
-        // A copy: a source may add or remove sources while it runs.
-        const auto entries = _sources->entries;
-        for (auto const &entry : entries) {
-            snapshot part;
-            try {
-                entry.second(part);
-                snap.merge(std::move(part));
-            } catch (...) {
-                ++_source_failures;
-            }
+    if (_core_stats)
+        describe(snap, this->getCoreStats(), this->getIndex());
+    std::uint64_t failures  = 0;
+    const auto    contained = [&failures](auto &&step) {
+        try {
+            step();
+        } catch (std::bad_alloc const &) {
+            throw;
+        } catch (...) {
+            ++failures;
         }
-        snap.canonicalize();
-        snap.counter("qb_metrics_source_failures_total", "Metrics sources that threw while their core's registry collected them.")
-            .add({{"core", std::to_string(this->getIndex())}}, _source_failures);
-    } catch (...) {
-        // Out of memory: what was assembled is the answer.
+    };
+    // Copies, all made before the first call: a source may add or remove sources while it runs.
+    std::vector<source> called;
+    called.reserve(_sources->entries.size());
+    for (auto const &entry : _sources->entries)
+        contained([&] { called.push_back(entry.second); });
+    for (auto const &fill : called) {
+        snapshot part;
+        contained([&] {
+            fill(part);
+            snap.merge(std::move(part));
+        });
     }
+    snap.canonicalize();
+    snap.counter("qb_metrics_source_failures_total", "Metrics sources that threw while their core's registry collected them.")
+        .add({{"core", std::to_string(this->getIndex())}}, _source_failures + failures);
+    _source_failures += failures;
     return snap;
 }
 
 template <typename Tag>
 void
 basic_registry<Tag>::on(CollectRequest &request) noexcept {
-    qb::answer(*this, request, [this](CollectRequest const &) noexcept { return collect(); });
+    try {
+        qb::answer(*this, request, [this](CollectRequest const &) { return collect(); });
+    } catch (std::bad_alloc const &) {
+        QB_LOG_WARN("[qb][metrics] a scrape was refused memory: not answered");
+    }
 }
 
 template <typename RegistryType>

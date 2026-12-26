@@ -494,6 +494,7 @@ template class qb::router::memh<qb::Event>::EventResolver<qb_abi_reach::event_st
 template struct qb::batcher<int>::state;
 template struct qb::dedup_map<int, int>::unnamed;
 template struct qb::detail::watch_peers<int, int>::entry;
+template struct qb::detail::watcher_table<int, int, qb::unordered_map>::batch;
 template struct qb::detail::hidden_place<qb_abi_reach::input_stub>::type;
 template struct qb::io::async::cancellable_operation<int>::shared_state;
 template struct qb::io::async::cancellable_operation<int>::awaiter;

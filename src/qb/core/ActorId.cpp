@@ -35,9 +35,6 @@ qb::operator<<(std::ostream &os, qb::ActorId const &id) {
 #ifdef QB_WITH_LOGGING
 qb::io::log::stream &
 qb::operator<<(qb::io::log::stream &os, qb::ActorId const &id) {
-    std::stringstream ss;
-    ss << id.index() << "." << id.slot() << "@" << id.generation();
-    os << ss.str();
-    return os;
+    return os << static_cast<std::uint32_t>(id.index()) << '.' << id.slot() << '@' << id.generation();
 }
 #endif

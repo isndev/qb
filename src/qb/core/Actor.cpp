@@ -22,12 +22,12 @@
  * @ingroup Core
  */
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
-#include <cstdlib>
+#include <new>
 #include <ctime>
 #include <type_traits>
-#include <unordered_set>
 #include <vector>
 #include <qb/core/Actor.h>
 #include <qb/core/VirtualCore.h> // also carries Actor's template bodies (was qb/core/Actor.tpp); <windows.h> on Windows
@@ -276,9 +276,10 @@ private:
                 return;
             }
         }
-        auto *const t = static_cast<core_directory *>(std::realloc(_cores, (_ncores + 1) * sizeof(core_directory)));
-        if (!t)
-            std::abort();
+        auto *const t = new core_directory[_ncores + 1];
+        if (_ncores)
+            std::copy_n(_cores, _ncores, t);
+        delete[] _cores;
         _cores          = t;
         _cores[_ncores] = core_directory{core, new owner_directory()};
         _current_owners = _cores[_ncores].dir;
@@ -291,11 +292,10 @@ private:
         std::size_t count = dir.ordinary_pages ? dir.ordinary_pages : 4;
         while (count < need)
             count *= 2;
-        auto *const t = static_cast<queue_page **>(std::realloc(dir.ordinary, count * sizeof(queue_page *)));
-        if (!t)
-            std::abort();
-        for (std::size_t k = dir.ordinary_pages; k < count; ++k)
-            t[k] = nullptr;
+        auto *const t = new queue_page *[count]();
+        if (dir.ordinary_pages)
+            std::copy_n(dir.ordinary, dir.ordinary_pages, t);
+        delete[] dir.ordinary;
         dir.ordinary       = t;
         dir.ordinary_pages = static_cast<std::uint32_t>(count);
     }
@@ -349,19 +349,16 @@ private:
 
     void
     grow() {
-        // The token keeps its existing 22-bit slot domain. Permanent ownership
-        // and exhausted generations count toward this retained-capacity bound.
+        // A token names its slot in 22 bits: past that there is no slot to give, and the ask is refused as for want of memory.
         if (_cap > slot_mask)
-            std::abort();
-        const std::uint32_t old_cap = _cap;
-        _cap                        = _cap ? _cap * 2 : 64;
-        auto *const t               = static_cast<entry *>(std::realloc(_tab, _cap * sizeof(entry)));
-        if (!t)
-            std::abort();
+            throw std::bad_alloc{};
+        const auto  cap = _cap ? _cap * 2 : 64;
+        auto *const t   = new entry[cap];
+        if (_cap)
+            std::copy_n(_tab, _cap, t);
+        delete[] _tab;
         _tab = t;
-        for (std::uint32_t i = old_cap; i < _cap; ++i) {
-            _tab[i] = entry{};
-        }
+        _cap = cap;
     }
 
     entry           *_tab            = nullptr;
@@ -378,20 +375,16 @@ ask_table::~ask_table() {
         owner_directory *const dir = _cores[k].dir;
         for (std::uint32_t p = 0; p < dir->ordinary_pages; ++p)
             delete dir->ordinary[p];
-        std::free(dir->ordinary);
+        delete[] dir->ordinary;
         for (queue_page *page : dir->services)
             delete page;
         delete dir;
     }
-    std::free(_cores);
-    std::free(_tab);
+    delete[] _cores;
+    delete[] _tab;
 }
 
 constinit thread_local ask_table tls_ask_slots;
-// Set of event type-ids known to derive from AskEvent (i.e. carry `correlation_id`),
-// populated lazily by `qb::ask<E>`. Lets the activation gate recognise an ask reply
-// without RTTI and read `correlation_id` at the AskEvent base offset safely.
-thread_local std::unordered_set<Event::id_type> tls_ask_types;
 
 /**
  * @brief The clocks behind a core's `deadline_list` (see `request_deadline`).
@@ -550,7 +543,7 @@ deadlines_check(deadline_list &l, std::uint64_t now_ns) noexcept {
 }
 
 std::uint64_t
-ask_take(qb::ActorId const owner, ask_slot *slot) noexcept {
+ask_take(qb::ActorId const owner, ask_slot *slot) {
     // The id names the OWNER actor's core index in its high 16 bits, so correlation
     // ids are globally unique across VirtualCores: two cores' independent registries
     // would otherwise hand out identical (generation, slot) pairs, and `ask_deliver`
@@ -614,7 +607,7 @@ thread_local std::vector<self_ask_record> tls_self_asks;
 } // namespace
 
 bool
-ask_self_begin(std::uint64_t const id, ask_slot &slot) noexcept {
+ask_self_begin(std::uint64_t const id, ask_slot &slot) {
     const VirtualCore *const core = VirtualCore::_handler;
     if (core && core->__in_init__(slot.owner))
         return false;
@@ -648,20 +641,22 @@ ask_self_arrival(std::uint64_t const id, ask_slot &slot, Event &resp) noexcept {
 }
 
 ev::loop_ref
-ask_loop() noexcept {
+ask_loop() {
     return qb::io::async::detail::thread_listener_loop(); // the thread's record: no thread_local with a destructor on the way
 }
 
 void
 ask_register_type(Event::id_type const type) noexcept {
-    tls_ask_types.insert(type);
+    // One bit per type id, for the whole process: cores that register at once, even ids of one word, do not undo each other.
+    ask_types[type / 64].fetch_or(std::uint64_t{1} << (type % 64), std::memory_order_relaxed);
 }
 
 bool
 ask_try_deliver_reply(Event &ev, ActorId const dest) noexcept {
     // Only correlated-reply types (registered by ask / ask_stream / require) carry a
     // `correlation_id`.
-    if (tls_ask_types.find(ev.getID()) == tls_ask_types.end())
+    const auto type = ev.getID();
+    if (!(ask_types[type / 64].load(std::memory_order_relaxed) & (std::uint64_t{1} << (type % 64))))
         return false;
     // The type-id match proves `ev` derives from CorrelatedEvent (it is the first base), so
     // `correlation_id` lives at the CorrelatedEvent base subobject offset.
@@ -782,7 +777,7 @@ Actor::unregisterCallback() const noexcept {
 }
 
 void
-Actor::__resolve_coro_scheduler__() const noexcept {
+Actor::__resolve_coro_scheduler__() const {
     // Revalidate the cached scheduler pointer on every spawn by
     // comparing it against the current TLS scheduler. Caching alone is unsafe because
     // the listener-owned scheduler can be torn down and rebuilt (tests calling
@@ -1019,7 +1014,7 @@ Actor::getCoreStats() const noexcept {
 
 // Death watch (Huly QB-51): cold, called when an actor decides to watch, at the end for the same reason.
 void
-Actor::watch(ActorId const target) const noexcept {
+Actor::watch(ActorId const target) const {
     VirtualCore::_handler->__watch__(id(), target);
 }
 

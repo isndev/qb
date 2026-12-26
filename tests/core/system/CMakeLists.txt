@@ -65,6 +65,13 @@ if (QB_WITH_LOGGING)
     qb_add_test(MODULE qb-core TIER system NAME engine-io-smoke  SOURCES runtime/engine-io-smoke.cpp DEPENDS ${PROJECT_NAME} LABELS requires-multicore)
 endif ()
 
+# This binary replaces the global allocation functions where the sanitizer runtime permits it.
+if (NOT (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE
+         AND (QB_SANITIZE MATCHES "thread|memory|dataflow" OR (QB_SANITIZE MATCHES "leak" AND NOT QB_SANITIZE MATCHES "address"))))
+    qb_add_test(MODULE qb-core TIER system NAME allocation-refusal SOURCES engine/allocation-refusal.cpp
+                DEPENDS ${PROJECT_NAME} LABELS requires-multicore)
+endif ()
+
 # --- actor ------------------------------------------------------------------
 # actor-add and actor-dependency each bring up a SECOND VirtualCore -- actor-add's
 # BroadcastKillLeavesNoSurvivors puts its sender on core 0 and 1024 targets on core 1

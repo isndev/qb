@@ -154,9 +154,10 @@ public:
      *        `restart_window` (sliding-window intensity); if zero (default), it is cumulative.
      * @param mode `cooperative` (default) restarts on `ChildDown` only; `watch` also restarts a
      *        child that is gone without calling `stop()`.
+     * @throws std::bad_alloc when refused the memory of its restart history.
      */
     Supervisor(qb::restart_strategy strategy, std::size_t child_count, unsigned max_restarts = 0,
-               qb::duration restart_window = qb::duration::zero(), qb::supervision mode = qb::supervision::cooperative) noexcept
+               qb::duration restart_window = qb::duration::zero(), qb::supervision mode = qb::supervision::cooperative)
         : _strategy(strategy)
         , _count(child_count)
         , _max_restarts(max_restarts)

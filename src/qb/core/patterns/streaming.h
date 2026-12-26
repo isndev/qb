@@ -34,6 +34,7 @@
 
 #include <concepts>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -110,7 +111,8 @@ struct stream_state {
     bool                              dropped = false; ///< a chunk overflowed the buffer
     qb::io::async::cancellation_token token;           ///< actor scope (a kill wakes the consumer)
     std::coroutine_handle<>           waiter{};        ///< the single parked `next()` awaiter (or null)
-    qb::detail::ask_slot              slot{};          ///< entry in the continuation registry
+    std::exception_ptr                failure;
+    qb::detail::ask_slot              slot{}; ///< entry in the continuation registry
 
     explicit stream_state(std::size_t capacity)
         : cap(capacity) {}
@@ -138,15 +140,22 @@ struct stream_state {
         done = true; // end-of-stream; buffered chunks still drain before next() yields nullopt
         wake();
     }
-    // Continuation-registry callback: a reply (chunk or end marker) for this stream arrived.
+    // Continuation-registry callback: a reply (chunk or end marker) for this stream arrived. A chunk there is no memory to keep
+    // ends the stream: `next()` gives the chunks before it, then throws what was refused.
     static void
     deliver_thunk(void *self, qb::Event &ev) noexcept {
         auto *st = static_cast<stream_state<E> *>(self);
         auto &e  = static_cast<E &>(ev); // E derives CorrelatedEvent; type registered ⇒ safe
         if (e.stream_done)
             st->finish();
-        else
-            st->deliver(std::move(e));
+        else if (!st->done) {
+            try {
+                st->deliver(std::move(e));
+            } catch (...) {
+                st->failure = std::current_exception();
+                st->finish();
+            }
+        }
     }
 };
 
@@ -203,6 +212,8 @@ struct stream_next_awaiter {
             st->queue.pop_front();
             return v; // a chunk (drained even if the stream is already done)
         }
+        if (st->failure)
+            std::rethrow_exception(st->failure);
         if (st->dropped)
             throw stream_overflow_error{};
         if (st->token.is_cancelled())
@@ -282,6 +293,7 @@ public:
      * @throws qb::io::async::timeout_error if no chunk arrives within the per-chunk timeout.
      * @throws qb::io::async::cancelled_error if the actor is killed while waiting.
      * @throws qb::stream_overflow_error if the responder outpaced the buffer (chunks were dropped).
+     * @throws std::bad_alloc after the chunks already kept, when there was no memory to keep one; and what the move of a chunk throws.
      */
     [[nodiscard]] detail::stream_next_awaiter<E>
     next() {
@@ -325,18 +337,18 @@ ask_stream(qb::ScopedCoroContext ctx, qb::ActorId target, E req, qb::duration ti
     // A multi-shot continuation slot, so chunks are delivered uniformly (active or Activating)
     // by the same registry/gate as ask. Taken and bound in one call; the `stream` built next
     // owns the entry from there, so a `push_to` that throws is covered by its destructor.
-    st->slot.owner   = ctx.id();
-    st->slot.done    = false;
-    st->slot.self    = st.get();
-    st->slot.deliver = &detail::stream_state<E>::deliver_thunk;
-    qb::detail::ask_register_type(qb::Event::template type_to_id<E>());
-    const std::uint64_t id = qb::detail::ask_take(ctx.id(), &st->slot);
+    auto &slot   = st->slot;
+    slot.owner   = ctx.id();
+    slot.done    = false;
+    slot.self    = st.get();
+    slot.deliver = &detail::stream_state<E>::deliver_thunk;
+    qb::detail::ask_register_type<E>();
+    const std::uint64_t id = qb::detail::ask_take(ctx.id(), &slot);
     // A stream the actor asks of ITSELF (Huly QB-1100): its request is handed to its own handler first; refused
     // while the actor is activating, when that handler cannot run -- after `out` owns the entry, which its
     // destructor gives back.
-    const bool refused = target == ctx.id() && !qb::detail::ask_self_begin(id, st->slot);
-    stream<E>  out{id, std::move(st), timeout};
-    if (refused) [[unlikely]]
+    stream<E> out{id, std::move(st), timeout}; // `slot` stays where it is
+    if (target == ctx.id() && !qb::detail::ask_self_begin(id, slot)) [[unlikely]]
         throw std::logic_error(qb::detail::ask_self_refused);
 
     req.correlation_id = id;

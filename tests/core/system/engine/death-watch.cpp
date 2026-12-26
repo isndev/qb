@@ -1403,6 +1403,26 @@ holds_watch(Open const &open, std::uint64_t const watcher, std::uint64_t const t
     return held;
 }
 
+/// The watchers `table` tells of the end of @p target, as a core that lost the actor does: `told(watcher, ticket)` for each.
+template <typename Told>
+void
+tell(Table &table, CountedId const target, Told told) {
+    table.retire(target, qb::DownReason::killed, [&told](CountedId const &watcher, std::uint64_t const ticket) {
+        told(watcher, ticket);
+        return true;
+    });
+}
+
+/// The watches `open` gives back for @p watcher, as a core that lost the watcher does: `held(target, ticket)` for each.
+template <typename Held>
+void
+give_back(Open &open, CountedId const watcher, Held held) {
+    open.remove_if(watcher, [&held](CountedId const &target, std::uint64_t const ticket) noexcept {
+        held(target, ticket);
+        return true;
+    });
+}
+
 /// A seeded sequence (xorshift64).
 struct Seeded {
     std::uint64_t state;
@@ -1484,13 +1504,13 @@ TEST(WatcherTable, OpeningAndWithdrawingAWatchReadThatWatchWhateverTheActorsOthe
                     static_cast<unsigned long long>(n), static_cast<unsigned long long>(g_reads));
         EXPECT_LE(g_reads, 2 * kPerWatch * n) << n << " watchers: a mix of withdrawals and opens read more than their own watches";
         std::uint64_t told = 0;
-        table.take(target, [&told](CountedId const &, std::uint64_t) { ++told; });
+        tell(table, target, [&told](CountedId const &, std::uint64_t) { ++told; });
         EXPECT_EQ(told, n);
     }
 }
 
 // One registration per watcher, a second request replacing its ticket where it stands; a withdrawal of a watch never
-// opened, or of an actor nobody watches, changes nothing; `take()` hands every watcher over once, in the order they
+// opened, or of an actor nobody watches, changes nothing; the end of the actor tells every watcher once, in the order they
 // registered, then the actor has no entry.
 TEST(WatcherTable, ASecondRequestReplacesTheTicketAndTheLastWithdrawalLeavesNoEntry) {
     Table           table;
@@ -1500,12 +1520,12 @@ TEST(WatcherTable, ASecondRequestReplacesTheTicketAndTheLastWithdrawalLeavesNoEn
     table.open(target, CountedId{11}, 3);        // the same watcher again: its ticket replaced, its place kept
     table.withdraw(target, CountedId{12});       // never opened
     table.withdraw(CountedId{2}, CountedId{10}); // an actor nobody watches
-    table.take(CountedId{2}, [](CountedId const &, std::uint64_t) { ADD_FAILURE() << "an actor nobody watches has watchers"; });
+    tell(table, CountedId{2}, [](CountedId const &, std::uint64_t) { ADD_FAILURE() << "an actor nobody watches has watchers"; });
     std::vector<std::pair<std::uint64_t, std::uint64_t>> told;
-    table.take(target, [&told](CountedId const &w, std::uint64_t const ticket) { told.emplace_back(w.value, ticket); });
+    tell(table, target, [&told](CountedId const &w, std::uint64_t const ticket) { told.emplace_back(w.value, ticket); });
     EXPECT_EQ(told, (std::vector<std::pair<std::uint64_t, std::uint64_t>>{{11, 3}, {10, 2}}));
     EXPECT_TRUE(table.empty());
-    table.take(target, [](CountedId const &, std::uint64_t) { ADD_FAILURE() << "told twice"; });
+    tell(table, target, [](CountedId const &, std::uint64_t) { ADD_FAILURE() << "told twice"; });
     table.open(target, CountedId{10}, 4);
     table.withdraw(target, CountedId{10});
     EXPECT_TRUE(table.empty()) << "the last withdrawal leaves nothing for an actor nobody watches";
@@ -1540,7 +1560,7 @@ TEST(WatcherTable, AnActorsWatchersAreHandedOverInTheOrderTheyRegisteredWhatever
     for (std::uint64_t w = 2; w <= 400; w += 2)
         join(w);
     std::vector<std::pair<std::uint64_t, std::uint64_t>> told;
-    table.take(target, [&told](CountedId const &w, std::uint64_t const t) { told.emplace_back(w.value, t); });
+    tell(table, target, [&told](CountedId const &w, std::uint64_t const t) { told.emplace_back(w.value, t); });
     EXPECT_EQ(told, model) << "the watchers are handed over in the order they registered";
     EXPECT_TRUE(table.empty());
 }
@@ -1594,7 +1614,7 @@ TEST(WatcherTable, FewOrManyPeersKeepTheirOrderTheirTicketsAndLeaveNothing) {
                 ASSERT_TRUE(watches.withdraw(one, CountedId{model.front().first}));
                 ASSERT_TRUE(watches.open(one, CountedId{model.front().first}, ticket)); // here it stands last
                 Peers told;
-                watchers.take(one, [&told](CountedId const &w, std::uint64_t const tk) { told.emplace_back(w.value, tk); });
+                tell(watchers, one, [&told](CountedId const &w, std::uint64_t const tk) { told.emplace_back(w.value, tk); });
                 ASSERT_EQ(told, model);
                 for (auto const &[w, tk] : told)
                     watchers.open(one, CountedId{w}, tk);
@@ -1671,7 +1691,7 @@ TEST(OpenWatches, AnAnswerClosesOnlyTheWatchOfItsTargetAndTicketAndTheOthersKeep
     EXPECT_FALSE(holds_watch(open, watcher.value, 104));
     EXPECT_TRUE(holds_watch(open, watcher.value, 103));
     std::vector<std::pair<std::uint64_t, std::uint64_t>> held;
-    open.take(watcher, [&held](CountedId const &t, std::uint64_t const ticket) { held.emplace_back(t.value, ticket); });
+    give_back(open, watcher, [&held](CountedId const &t, std::uint64_t const ticket) { held.emplace_back(t.value, ticket); });
     EXPECT_EQ(held, (std::vector<std::pair<std::uint64_t, std::uint64_t>>{{101, 1}, {103, 3}, {105, 5}, {106, 6}}));
     EXPECT_TRUE(open.empty());
 
@@ -1706,7 +1726,7 @@ TEST(OpenWatches, AnAnswerClosesOnlyTheWatchOfItsTargetAndTicketAndTheOthersKeep
     });
     EXPECT_EQ(walked, model) << "a walk of every watch reads them in the order they were opened";
     held.clear();
-    open.take(watcher, [&held](CountedId const &t, std::uint64_t const tk) { held.emplace_back(t.value, tk); });
+    give_back(open, watcher, [&held](CountedId const &t, std::uint64_t const tk) { held.emplace_back(t.value, tk); });
     EXPECT_EQ(held, model) << "the watcher's removal reads them in the order they were opened";
     EXPECT_TRUE(open.empty());
 }

@@ -424,17 +424,27 @@ public:
             return;
         }
         factory->created.store(created.raw64()); // from here the caller knows of it, answer or none
-        const auto ticket = ++_next_ticket;
-        _pending.insert(ticket, pending{ticket, e.getSource(), e.correlation_id, created, factory});
-        // A wait may end after the kill answered its request, in the Spawner's last pass: a settlement pushed then is
-        // read once the Spawner is dead -- a dead letter of the core's, for an event no user sent. The wait reads
-        // whether the Spawner still serves, in a flag both hold: the Spawner itself is not its to read.
-        spawn([factory = std::move(factory), ticket, wait = e.activation_wait,
-               serving = _serving](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            (void) co_await factory->ready(ctx, wait);
-            if (*serving)
-                ctx.push<detail::SpawnSettled>(ticket);
-        });
+        const auto    ticket = ++_next_ticket;
+        pending const made{ticket, e.getSource(), e.correlation_id, created, factory};
+        try {
+            _pending.insert(ticket, made);
+            // A wait may end after the kill answered its request, in the Spawner's last pass: a settlement pushed then is
+            // read once the Spawner is dead -- a dead letter of the core's, for an event no user sent. The wait reads
+            // whether the Spawner still serves, in a flag both hold: the Spawner itself is not its to read.
+            spawn([factory = std::move(factory), ticket, wait = e.activation_wait,
+                   serving = _serving](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+                try {
+                    (void) co_await factory->ready(ctx, wait);
+                } catch (std::bad_alloc const &) {
+                    // The wait was refused its memory: it ends here, and the settlement reads what the actor is by then.
+                }
+                if (*serving)
+                    ctx.push<detail::SpawnSettled>(ticket);
+            });
+        } catch (std::bad_alloc const &) { // the actor exists: its asker is told what it is now, as at a kill
+            _pending.erase(ticket);
+            answer(made);
+        }
     }
 
     /// The wait for one actor ended: its asker is answered, unless a kill answered it first. Its own waits only: a

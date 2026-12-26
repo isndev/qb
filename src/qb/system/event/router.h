@@ -29,6 +29,7 @@
 #ifndef QB_EVENT_ROUTER_H
 #define QB_EVENT_ROUTER_H
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <concepts>
@@ -786,7 +787,8 @@ public:
      * @param handler The handler to subscribe
      */
     void
-    subscribe(_Handler &handler) noexcept {
+    subscribe(_Handler &handler) {
+        // Refused its place, the handler is not subscribed.
         _subscribed_handlers.insert_or_assign(handler.id(), std::addressof(handler));
     }
 
@@ -1027,7 +1029,8 @@ public:
      */
     template <typename _Handler>
     void
-    subscribe(_Handler &handler) noexcept {
+    subscribe(_Handler &handler) {
+        // Refused its place, the handler is not subscribed.
         _subscribed_handlers.insert_or_assign(handler.id(),
                                               Entry{static_cast<void *>(std::addressof(handler)), &dispatch_trampoline<_Handler>});
     }
@@ -1379,6 +1382,11 @@ private:
          */
         void
         dispose(_RawEvent *event) final {
+            destroy(event);
+        }
+
+        static void
+        destroy(_RawEvent *event) {
             // As EventPolicy::dispose() (Huly QB-1284).
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic push
@@ -1403,11 +1411,17 @@ private:
         }
     };
 
+    // How each event type is disposed. qb's ids are 16 bits wide: one place per id, so that neither the first event of a type nor
+    // its disposal asks for memory (Huly QB-1306). Zero pages until a type is used. Wider ids keep the shared map below.
+    static constexpr bool direct = std::is_unsigned_v<_EventId> && sizeof(_EventId) <= 2;
+    using destroy_fn             = void (*)(_RawEvent *);
+    QB_ABI_ANCHOR static inline std::array<std::atomic<destroy_fn>, direct ? 65536 : 0> _destroy{};
+
     QB_ABI_ANCHOR static inline qb::unordered_map<_EventId, std::unique_ptr<IDisposer>> _disposers;
     QB_ABI_ANCHOR static inline std::mutex                                              _disposers_mtx;
 
     /**
-     * @brief Per-router memo of resolved disposers, so the shared map is consulted once per type.
+     * @brief For ids wider than `_destroy`'s: per-router memo of resolved disposers, so the shared map is consulted once per type.
      * @details `_disposers` is `static` — one map for the whole process — and every read of it used
      *          to take `_disposers_mtx`. That lock sits on a path reached at full event rate: an
      *          event whose type has no resolver on this core falls into `route()`'s `else` branch,
@@ -1558,8 +1572,13 @@ public:
     template <typename T>
     struct SafeDispose {
         SafeDispose() {
-            std::lock_guard lk(_disposers_mtx);
-            _disposers.try_emplace(_RawEvent::template type_to_id<T>(), std::make_unique<Disposer<T>>());
+            const auto id = _RawEvent::template type_to_id<T>();
+            if constexpr (direct) {
+                _destroy[id].store(&Disposer<T>::destroy, std::memory_order_relaxed); // published by `ensure_disposer()`'s flag
+            } else {
+                std::lock_guard lk(_disposers_mtx);
+                _disposers.try_emplace(id, std::make_unique<Disposer<T>>());
+            }
         }
         ~SafeDispose() = default;
     };
@@ -1606,7 +1625,7 @@ public:
             // safety net.
             //
             // This is the hot one: `broadcast<E>()` lands here on every core with no subscriber for
-            // `E`. Goes through the per-router memo — see `_disposer_cache`.
+            // `E`. One read of `_destroy`, or of the per-router memo -- see `_disposer_cache`.
             struct dispose_on_exit {
                 memh const &router;
                 _RawEvent  &event;
@@ -1632,9 +1651,13 @@ public:
      *          any enqueued non-trivially-destructible type by `router::ensure_disposer<>()` at the
      *          enqueue funnels; the absent-disposer branch remains only as a no-throw safety net.
      */
-    void
+    QB_NOINLINE void
     dispose(_RawEvent &event) const {
-        if (auto *const disposer = find_disposer(event.getID()))
+        if constexpr (direct) {
+            // Relaxed: the thread that built the event saw its type registered, and handed the event over since.
+            if (const auto destroy = _destroy[event.getID()].load(std::memory_order_relaxed))
+                destroy(std::addressof(event));
+        } else if (auto *const disposer = find_disposer(event.getID()))
             disposer->dispose(std::addressof(event));
     }
 
@@ -1648,8 +1671,6 @@ public:
     template <typename _Event, typename _Handler>
     QB_ABI_ANCHOR void
     subscribe(_Handler &handler) {
-        static const SafeDispose<_Event> o{};
-
         const auto id = _RawEvent::template type_to_id<_Event>();
         if (auto *const entry = _registered_events.find(id)) {
             // Same invariant as the typed memh's subscribe above: the table is keyed by the
@@ -1664,8 +1685,7 @@ public:
         } else {
             auto resolver = std::make_unique<EventResolver<_Event>>();
             resolver->subscribe(handler);
-            _owning.push_back(resolver.get());
-            _registered_events.insert_or_assign(id, std::move(resolver));
+            install<_Event>(std::move(resolver));
         }
     }
 
@@ -1689,9 +1709,16 @@ public:
         assert(resolver != nullptr && "memh::install<_Event>: null resolver");
         const auto id = _RawEvent::template type_to_id<_Event>();
         assert(_registered_events.find(id) == nullptr && "memh::install<_Event>: a resolver for this event type already exists");
-        if (resolver->owns_handlers)
+        const bool owns = resolver->owns_handlers;
+        if (owns)
             _owning.push_back(resolver.get());
-        _registered_events.insert_or_assign(id, std::move(resolver));
+        try {
+            _registered_events.insert_or_assign(id, std::move(resolver));
+        } catch (...) {
+            if (owns)
+                _owning.pop_back();
+            throw;
+        }
     }
 
     /**
@@ -1744,10 +1771,12 @@ public:
  * statically knows each type entering the system.
  *
  * `if constexpr` emits NOTHING for the common trivially-destructible event; a non-trivial type
- * pays one relaxed load of a flag and a well-predicted branch per enqueue -- not a guarded
- * `static const`: a guard's acquire load costs seven instructions a call and keeps every store
- * before it alive across it, so the event header's zero-initialised fields were stored twice
- * (`qb::detail::type_id_for`, Event.h, measured the same shape on the push path).
+ * pays one load of a flag and a well-predicted branch per enqueue -- not a guarded
+ * `static const`, whose check costs seven instructions a call. The load is an acquire: a thread that
+ * finds the flag set by another has the registration behind it, and whoever it hands the event to
+ * reads the type's disposer without a lock or an order of its own (`memh::dispose()`). Call it
+ * before the event is built: an acquire keeps every store before it alive across it, and the event
+ * header's zero-initialised fields would be stored twice (`qb::detail::type_id_for`, Event.h).
  */
 template <typename _RawEvent, typename _Event>
 QB_NOINLINE QB_COLD void register_disposer(std::atomic<bool> &registered) noexcept;
@@ -1757,20 +1786,20 @@ QB_ABI_ANCHOR inline void
 ensure_disposer() noexcept {
     if constexpr (!std::is_trivially_destructible_v<_Event>) {
         static std::atomic<bool> registered{false}; // constant-initialised: no guard
-        if (!registered.load(std::memory_order_relaxed)) [[unlikely]]
+        if (!registered.load(std::memory_order_acquire)) [[unlikely]]
             register_disposer<_RawEvent, _Event>(registered);
     }
 }
 
 /// The cold half of `ensure_disposer`: the one registration (the guarded static that was on the hot path,
-/// idempotent under the disposers' lock, so racing threads agree), then the flag. Out of line: the enqueue
+/// idempotent, so racing threads agree), then the flag. Out of line: the enqueue
 /// sites are the hot path of every event, and this runs once per type.
 template <typename _RawEvent, typename _Event>
 QB_NOINLINE QB_COLD void
 register_disposer(std::atomic<bool> &registered) noexcept {
     static const typename memh<_RawEvent>::template SafeDispose<_Event> once{};
     (void) once;
-    registered.store(true, std::memory_order_relaxed);
+    registered.store(true, std::memory_order_release);
 }
 
 } // namespace qb::router
