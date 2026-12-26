@@ -2931,7 +2931,7 @@ TEST_P(QuicPacedExchangeTest, APeersResetClosesOneHalfThenTheStreamClosesWhole) 
  * @brief After a direct handshake the server sends a bidirectional stream payload; pumping in both
  *        directions delivers the bytes to the client (recv_stream_data_cb -> stream_data event) and
  *        carries the client's ACK back so the server fires acked_stream_data_offset_cb, emitting a
- *        stream_data_acked event whose byte count matches the sent payload. Covers quic.cpp:2146-2172.
+ *        stream_data_acked event whose byte count matches the sent payload. Covers quic.cpp:2387-2413.
  */
 TEST_P(QuicPacedExchangeTest, ServerStreamDataIsAckedByPeer) {
     ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
@@ -2992,7 +2992,7 @@ TEST_P(QuicPacedExchangeTest, ServerStreamDataIsAckedByPeer) {
  * @brief With DATAGRAM enabled on both ends, the server sends a datagram after the handshake; pumping
  *        delivers it to the client (recv_datagram_cb increments datagrams_received) and carries the
  *        ACK back so the server's ack_datagram_cb runs release_inflight_datagram(acked=true),
- *        incrementing datagrams_acked. Covers quic.cpp:2115-2128 (the acked branch), reached from ack_datagram_cb().
+ *        incrementing datagrams_acked. Covers quic.cpp:2356-2369 (the acked branch), reached from ack_datagram_cb().
  */
 TEST_P(QuicPacedExchangeTest, ServerDatagramIsAckedByPeer) {
     ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
@@ -3472,8 +3472,8 @@ TEST(QuicHandshakeNativeBackend, MalformedInitialDatagramIsRejectedByServer) {
 /**
  * @test The server observes its own STOP_SENDING when it stops reading a stream.
  * @brief The client opens a bidirectional stream and writes. The server stops reading it via stop_stream()
- *        (quic.cpp:877-890). The backend queues the local close event synchronously with the application error.
- *        The callback table (quic.cpp:1512-1516) leaves the local notification to that call. Where available,
+ *        (quic.cpp:941-959). The backend queues the local close event synchronously with the application error.
+ *        The callback table (quic.cpp:1745-1749) leaves the local notification to that call. Where available,
  *        recv_stop_sending reports the peer's receipt separately. This test checks the server's event.
  */
 TEST_P(QuicPacedExchangeTest, ServerObservesStopSendingWhenItStopsReading) {
@@ -3524,8 +3524,8 @@ TEST_P(QuicPacedExchangeTest, ServerObservesStopSendingWhenItStopsReading) {
     constexpr std::uint64_t app_error = 0x9;
     server->stop_stream(server_connection_id, server_stream_id, app_error);
 
-    // stop_stream() queues the server's event (quic.cpp:888-889). The local callback is deliberately
-    // absent (quic.cpp:1512). Bound the wait for the server to report the application error.
+    // stop_stream() queues the server's event (quic.cpp:954-955). The local callback is deliberately
+    // absent (quic.cpp:1745). Bound the wait for the server to report the application error.
     int                               server_stop_sending_count = 0;
     qb::io::quic::stream_close_reason observed_reason           = qb::io::quic::stream_close_reason::none;
     std::uint64_t                     observed_error            = 0;

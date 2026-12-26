@@ -113,14 +113,14 @@ llm/qb.llm.api.md	offload.h:240-240	2c8069f7c8d0	class offload_awaiter final : p
 llm/qb.llm.api.md	offload.h:313-313	fec5045b6b24	offload(F &&fn, Args &&...args) {
 llm/qb.llm.api.md	request.h:110-110	34270c98a08c	class ask_operation {
 llm/qb.llm.api.md	request.h:196-196	54e40aa6bc8d	class ask_emplace_operation {
-llm/qb.llm.api.md	scheduler.h:1175-1178	1cdfb1dc422b	[[nodiscard]] bool
-llm/qb.llm.api.md	scheduler.h:525-525	9764932307e8	struct parked_coroutine {
-llm/qb.llm.api.md	scheduler.h:947-947	7dc21eb4cb92	void spawn(std::string_view name, task<void> &&t);
-llm/qb.llm.api.md	scheduler.h:954-954	bfcf25cd125c	spawn(std::string_view name, Callable fn) {
-llm/qb.llm.api.md	scheduler.h:969-969	d4378b7b6e55	bool set_suspension_tracking(bool on);
-llm/qb.llm.api.md	scheduler.h:973-973	8cd772062a6b	suspension_tracking() noexcept {
-llm/qb.llm.api.md	scheduler.h:983-983	1ef3f88ff236	[[nodiscard]] std::vector<parked_coroutine> dump() const;
-llm/qb.llm.api.md	scheduler.h:987-987	1acc0272cc17	void dump(std::ostream &os) const;
+llm/qb.llm.api.md	scheduler.h:1201-1204	1cdfb1dc422b	[[nodiscard]] bool
+llm/qb.llm.api.md	scheduler.h:544-544	9764932307e8	struct parked_coroutine {
+llm/qb.llm.api.md	scheduler.h:942-942	7dc21eb4cb92	void spawn(std::string_view name, task<void> &&t);
+llm/qb.llm.api.md	scheduler.h:949-949	bfcf25cd125c	spawn(std::string_view name, Callable fn) {
+llm/qb.llm.api.md	scheduler.h:964-964	d4378b7b6e55	bool set_suspension_tracking(bool on);
+llm/qb.llm.api.md	scheduler.h:968-968	8cd772062a6b	suspension_tracking() noexcept {
+llm/qb.llm.api.md	scheduler.h:978-978	1ef3f88ff236	[[nodiscard]] std::vector<parked_coroutine> dump() const;
+llm/qb.llm.api.md	scheduler.h:982-982	1acc0272cc17	void dump(std::ostream &os) const;
 llm/qb.llm.api.md	spawn.h:282-290	2cea84d8a328	struct SpawnRequest : qb::Request<spawn_result> {
 llm/qb.llm.api.md	spawn.h:321-487	bc842f1f6ccf	class Spawner : public qb::ServiceActor<Spawner> {
 llm/qb.llm.api.md	spawn.h:551-581	e5d1b4002a3c	template <class A, class... Args>
@@ -209,13 +209,13 @@ llm/qb.llm.api.md	src/qb/system/lockfree/spsc.h:415-440	c921a75d78cd	// Synchron
 llm/qb.llm.api.md	src/qb/system/lockfree/spsc.h:749-753	fa4f2498297e	template <typename Fill>
 llm/qb.llm.api.md	src/qb/system/lockfree/spsc.h:967-971	2c64ca2d9e32	template <typename Fill>
 llm/qb.llm.api.md	supervisor.h:51-60	c5b1177ea278	/**
-llm/qb.llm.api.md	task.h:503-503	fdb8314331cd	inline constexpr bool operand_by_reference = alignof(T) > 64;
-llm/qb.llm.api.md	task.h:705-705	30ef91fffb3c	return_value(std::type_identity_t<U> value) noexcept(std::is_nothrow_...
-llm/qb.llm.api.md	task.h:716-716	54cb61305239	return_value(T &&value) noexcept(std::is_nothrow_move_constructible_v...
-llm/qb.llm.api.md	task.h:728-728	a9d4cd8280c6	return_value(T const &value) noexcept(std::is_nothrow_copy_constructi...
-llm/qb.llm.api.md	task.h:898-913	f2192a619a48	await_resume() {
+llm/qb.llm.api.md	task.h:504-504	fdb8314331cd	inline constexpr bool operand_by_reference = alignof(T) > 64;
+llm/qb.llm.api.md	task.h:706-706	30ef91fffb3c	return_value(std::type_identity_t<U> value) noexcept(std::is_nothrow_...
+llm/qb.llm.api.md	task.h:717-717	54cb61305239	return_value(T &&value) noexcept(std::is_nothrow_move_constructible_v...
+llm/qb.llm.api.md	task.h:729-729	a9d4cd8280c6	return_value(T const &value) noexcept(std::is_nothrow_copy_constructi...
+llm/qb.llm.api.md	task.h:899-914	f2192a619a48	await_resume() {
 llm/qb.llm.api.md	thread_arena.h:94-216	ea8135f03b7e	class thread_arena {
-llm/qb.llm.api.md	tracking.cpp:330-412	8adad8be0d3f	std::vector<parked_coroutine>
+llm/qb.llm.api.md	tracking.cpp:330-413	614fb6d501f2	std::vector<parked_coroutine>
 llm/qb.llm.api.md	tracking.h:209-209	11314daa4143	track_suspension(std::coroutine_handle<> h, char const *kind) noexcept {
 llm/qb.llm.api.md	uri.cpp:1296-1300	55534ab5e7e1	if (port_begin && port_begin < port_end) {
 llm/qb.llm.api.md	uri.h:632-632	ad1019a20273	has_query() const noexcept {
@@ -270,14 +270,14 @@ llm/qb.llm.md	VirtualCore.h:1241-1263	4f679e59b3c4	_ServiceActor *
 llm/qb.llm.md	VirtualCore.h:1679-1688	1de53ea4e457	actor_coro_wrapper(Func func, CoroContext ctx, coro_census_ref counte...
 llm/qb.llm.md	VirtualCore.h:1700-1710	987a5a9d759b	actor_scoped_coro_wrapper(Func func, Ctx ctx, coro_census_ref counter) {
 llm/qb.llm.md	VirtualCore.h:1727-1738	095ce8f5dddd	template <typename Func>
-llm/qb.llm.md	async/io.h:370-375	18d9d27368e4	* @note **Thread Safety:** Instances of classes derived from `base` a...
-llm/qb.llm.md	async/io.h:390-391	a4c543b645e5	base()
-llm/qb.llm.md	async/io.h:399-403	d6470b3638a4	~base() {
+llm/qb.llm.md	async/io.h:373-378	18d9d27368e4	* @note **Thread Safety:** Instances of classes derived from `base` a...
+llm/qb.llm.md	async/io.h:393-394	a4c543b645e5	base()
+llm/qb.llm.md	async/io.h:402-406	d6470b3638a4	~base() {
 llm/qb.llm.md	async/listener.h:237-249	04faa0f1d4e6	* Each thread has its own listener instance accessible via the thread...
 llm/qb.llm.md	awaiter.h:162-162	38e4fa4796b1	virtual void await_suspend(std::coroutine_handle<> h) = 0;
 llm/qb.llm.md	base.h:628-628	b16b009d8fe5	this->not_ok();
 llm/qb.llm.md	buffered_io.h:264-266	9e81b04033ae	protocol_pass() noexcept {
-llm/qb.llm.md	channel.h:1618-1618	1fdcebbed208	channel_select_awaiter(const channel_select_awaiter &)            = d...
+llm/qb.llm.md	channel.h:1628-1628	1fdcebbed208	channel_select_awaiter(const channel_select_awaiter &)            = d...
 llm/qb.llm.md	channel.h:265-265	2f5606bfe61b	send_awaiter(const send_awaiter &)            = delete;
 llm/qb.llm.md	combinators.h:194-194	db4da5a6aa58	when_all_awaiter(const when_all_awaiter &)            = delete;
 llm/qb.llm.md	combinators.h:66-66	2e37ad078057	* @details `when_all`, `when_any`, `race` and `coro_with_timeout` sto...
@@ -291,9 +291,9 @@ llm/qb.llm.md	coroutine/cancellation.h:1452-1453	9fa685984d83	with_deadline(task
 llm/qb.llm.md	coroutine/cancellation.h:287-304	46df22c06e52	struct child_state final : state {
 llm/qb.llm.md	coroutine/cancellation.h:399-400	3d323ac75765	if (snapshot->_child_links)
 llm/qb.llm.md	coroutine/cancellation.h:417-432	f6dcf6739edf	// Every still-linked public hook is noexcept and is dispatched before
-llm/qb.llm.md	coroutine/scheduler.h:1201-1205	26fa5d69b282	current() {
-llm/qb.llm.md	coroutine/task.h:239-239	03e5017e8c12	class CoroutineFrameAllocator {
-llm/qb.llm.md	coroutine/task.h:248-248	ff761a1dcfcc	static constexpr std::size_t kAlign     = QB_LOCKFREE_CACHELINE_BYTES;
+llm/qb.llm.md	coroutine/scheduler.h:1227-1231	26fa5d69b282	current() {
+llm/qb.llm.md	coroutine/task.h:240-240	03e5017e8c12	class CoroutineFrameAllocator {
+llm/qb.llm.md	coroutine/task.h:249-249	ff761a1dcfcc	static constexpr std::size_t kAlign     = QB_LOCKFREE_CACHELINE_BYTES;
 llm/qb.llm.md	coroutine/utils.h:228-228	c6608bac00ef	run_for(qb::duration duration) {
 llm/qb.llm.md	coroutine/utils.h:302-302	49516cd6ffac	run_sync(Awaitable &&awaitable)
 llm/qb.llm.md	coroutine/utils.h:399-399	28acf5a5fc82	pin_frame_copy(T &copy) noexcept {
@@ -311,49 +311,49 @@ llm/qb.llm.md	file.h:140-140	a820f6e858fb	int open(std::filesystem::path const &
 llm/qb.llm.md	file.h:370-370	5a73f68df7e0	[[nodiscard]] std::filesystem::path self_path();
 llm/qb.llm.md	generator.h:348-348	cb8ff1e26552	QB_CORO_PROMISE_POOLED_NEW_DELETE()
 llm/qb.llm.md	generator.h:98-98	cbf342ea7cd4	operator new(std::size_t size) {
-llm/qb.llm.md	io.h:1810-1846	e202a9e7e165	* @brief Run a callable INLINE, right now (no scheduling).
-llm/qb.llm.md	io.h:1815-1855	0e2027553895	* @warning Despite the name, this overload does **not** defer: it sim...
-llm/qb.llm.md	io.h:2079-2090	9bc8804e215b	start(const std::filesystem::path &fpath, qb::duration interval = std...
-llm/qb.llm.md	io.h:2477-2479	fabdaff1412d	protocol_pass() noexcept {
-llm/qb.llm.md	io.h:2970-2987	ca33e3038e87	try {
-llm/qb.llm.md	io.h:4590-4615	beadf4a29410	begin_linger() noexcept {
-llm/qb.llm.md	io.h:4597-4601	f78db72c8af9	if (_linger <= qb::duration::zero())
-llm/qb.llm.md	io.h:4666-4668	5406b90dfc2e	// reset that can destroy what was just delivered (Huly QB-1089). beg...
-llm/qb.llm.md	io.h:4682-4697	e3a7bfd81cde	linger_read(event::io const &event) noexcept {
-llm/qb.llm.md	io.h:4725-4733	21353bca00b9	watch_write_for_read() noexcept {
-llm/qb.llm.md	io.h:4747-4756	a73f28d0e6f9	start_events() noexcept {
-llm/qb.llm.md	io.h:4796-4800	126c1772ad87	tls_held_flushed() noexcept {
-llm/qb.llm.md	io.h:4824-4826	f01fa836fe29	reads_watched_under_a_suspension() noexcept {
-llm/qb.llm.md	io.h:4861-4878	451ca89cd1e6	resume_read_interest() noexcept {
-llm/qb.llm.md	io.h:4918-4947	c84dc1690f97	suspended_read() noexcept -> detail::suspended_dispatch {
-llm/qb.llm.md	io.h:4980-5005	5245f88c1101	tls_took_nothing() noexcept {
-llm/qb.llm.md	io.h:5080-5088	257ebebc97ff	clear_protocols() {
-llm/qb.llm.md	io.h:5109-5115	f96e57154d89	protocol_pass() noexcept {
-llm/qb.llm.md	io.h:514-514	1491316d20de	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
-llm/qb.llm.md	io.h:514-560	6dc45a6178e9	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
-llm/qb.llm.md	io.h:5180-5232	065797e8804f	start() noexcept {
-llm/qb.llm.md	io.h:5217-5218	1562c9e8844c	// A TLS read that waited to write when the object was stopped waits ...
-llm/qb.llm.md	io.h:5240-5241	bce72901ad51	if (_read_paused == detail::read_suspended)
-llm/qb.llm.md	io.h:5242-5248	02ed0dcc2012	if constexpr (detail::tls_io<_Derived>) {
-llm/qb.llm.md	io.h:5295-5300	45a70f0c7416	pause_reading() noexcept
-llm/qb.llm.md	io.h:5312-5319	734a5733aeac	resume_reading() noexcept
-llm/qb.llm.md	io.h:5395-5396	00bb073d41db	if (unlikely(!(this->_async_event.events & EV_READ)))
-llm/qb.llm.md	io.h:5959-5967	dbb8976fafdf	disconnect_now(int reason = static_cast<int>(event::disconnect_reason...
-llm/qb.llm.md	io.h:6087-6095	a67870c92686	/// The end of a pass whose message, `to_flush` octets, is still in t...
-llm/qb.llm.md	io.h:6442-6442	1491316d20de	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
-llm/qb.llm.md	io.h:6479-6496	6c21845f84d8	if (_read_paused != detail::read_flowing) [[unlikely]] {
-llm/qb.llm.md	io.h:6502-6503	62da8299f449	if (qb::detail::tls_part(detail::component_of(Derived).transport()).r...
-llm/qb.llm.md	io.h:6540-6577	8df525f16604	if constexpr (detail::destructible_object<_Derived>) {
-llm/qb.llm.md	io.h:6609-6614	cceff1370f96	&& qb::detail::tls_part(detail::component_of(Derived).transport()).re...
-llm/qb.llm.md	io.h:6655-6659	7125e5014727	if (_lingering) {
-llm/qb.llm.md	io.h:6777-6777	1491316d20de	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
-llm/qb.llm.md	io.h:6782-6786	11a1a6487901	// that is not ok (Huly QB-1060) --, and a socket refused for good, w...
-llm/qb.llm.md	io.h:6786-6786	cea1e63cca5d	[[maybe_unused]] const bool lingered = _lingering, complete = qb_all_...
-llm/qb.llm.md	io.h:6815-6818	0d747210f25f	// The connection has ended, and the suspension of its reading with i...
-llm/qb.llm.md	io.h:6822-6852	344e091591f1	if constexpr (detail::component_t<_Derived>::has_server) {
-llm/qb.llm.md	io.h:6856-6862	b20ac57a0984	this->_async_event.stop(); // Stop the watcher to prevent further events
-llm/qb.llm.md	io.h:6923-6924	1d5ba9591555	*          Call it where the next connection is set up, before its tr...
-llm/qb.llm.md	io.h:6932-6944	156671a90df6	reset_for_reconnect() {
+llm/qb.llm.md	io.h:1813-1849	e202a9e7e165	* @brief Run a callable INLINE, right now (no scheduling).
+llm/qb.llm.md	io.h:1818-1858	0e2027553895	* @warning Despite the name, this overload does **not** defer: it sim...
+llm/qb.llm.md	io.h:2082-2093	9bc8804e215b	start(const std::filesystem::path &fpath, qb::duration interval = std...
+llm/qb.llm.md	io.h:2480-2482	fabdaff1412d	protocol_pass() noexcept {
+llm/qb.llm.md	io.h:2973-2990	ca33e3038e87	try {
+llm/qb.llm.md	io.h:4609-4634	beadf4a29410	begin_linger() noexcept {
+llm/qb.llm.md	io.h:4616-4620	f78db72c8af9	if (_linger <= qb::duration::zero())
+llm/qb.llm.md	io.h:4685-4687	5406b90dfc2e	// reset that can destroy what was just delivered (Huly QB-1089). beg...
+llm/qb.llm.md	io.h:4701-4716	e3a7bfd81cde	linger_read(event::io const &event) noexcept {
+llm/qb.llm.md	io.h:4744-4752	21353bca00b9	watch_write_for_read() noexcept {
+llm/qb.llm.md	io.h:4766-4775	a73f28d0e6f9	start_events() noexcept {
+llm/qb.llm.md	io.h:4817-4823	0ddbde471951	tls_held_flushed() noexcept {
+llm/qb.llm.md	io.h:4855-4857	f01fa836fe29	reads_watched_under_a_suspension() noexcept {
+llm/qb.llm.md	io.h:4890-4907	1fa2a99efb9e	resume_read_interest() noexcept {
+llm/qb.llm.md	io.h:4951-4986	381529daf4ba	suspended_read() noexcept -> detail::suspended_dispatch {
+llm/qb.llm.md	io.h:5019-5044	1869e031d8ea	tls_took_nothing() noexcept {
+llm/qb.llm.md	io.h:5119-5127	257ebebc97ff	clear_protocols() {
+llm/qb.llm.md	io.h:5148-5154	f96e57154d89	protocol_pass() noexcept {
+llm/qb.llm.md	io.h:517-517	1491316d20de	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
+llm/qb.llm.md	io.h:517-563	6dc45a6178e9	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
+llm/qb.llm.md	io.h:5219-5273	5cf6117c1af9	start() noexcept {
+llm/qb.llm.md	io.h:5256-5257	1562c9e8844c	// A TLS read that waited to write when the object was stopped waits ...
+llm/qb.llm.md	io.h:5281-5282	c5d88cd82bcf	if (reading_paused())
+llm/qb.llm.md	io.h:5283-5289	02ed0dcc2012	if constexpr (detail::tls_io<_Derived>) {
+llm/qb.llm.md	io.h:5338-5344	f728ecd94660	pause_reading() noexcept
+llm/qb.llm.md	io.h:5358-5365	6bbd198104bf	resume_reading() noexcept
+llm/qb.llm.md	io.h:5441-5442	00bb073d41db	if (unlikely(!(this->_async_event.events & EV_READ)))
+llm/qb.llm.md	io.h:6005-6013	dbb8976fafdf	disconnect_now(int reason = static_cast<int>(event::disconnect_reason...
+llm/qb.llm.md	io.h:6133-6141	a67870c92686	/// The end of a pass whose message, `to_flush` octets, is still in t...
+llm/qb.llm.md	io.h:6488-6488	1491316d20de	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
+llm/qb.llm.md	io.h:6525-6542	6c21845f84d8	if (_read_paused != detail::read_flowing) [[unlikely]] {
+llm/qb.llm.md	io.h:6548-6549	62da8299f449	if (qb::detail::tls_part(detail::component_of(Derived).transport()).r...
+llm/qb.llm.md	io.h:6586-6623	7c890acdbdff	if constexpr (detail::destructible_object<_Derived>) {
+llm/qb.llm.md	io.h:6655-6660	cceff1370f96	&& qb::detail::tls_part(detail::component_of(Derived).transport()).re...
+llm/qb.llm.md	io.h:6701-6705	7125e5014727	if (_lingering) {
+llm/qb.llm.md	io.h:6823-6823	1491316d20de	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
+llm/qb.llm.md	io.h:6828-6832	11a1a6487901	// that is not ok (Huly QB-1060) --, and a socket refused for good, w...
+llm/qb.llm.md	io.h:6832-6832	cea1e63cca5d	[[maybe_unused]] const bool lingered = _lingering, complete = qb_all_...
+llm/qb.llm.md	io.h:6861-6864	0e05b4e1cf55	// The connection has ended, and the suspension of its reading with i...
+llm/qb.llm.md	io.h:6868-6898	344e091591f1	if constexpr (detail::component_t<_Derived>::has_server) {
+llm/qb.llm.md	io.h:6902-6908	b20ac57a0984	this->_async_event.stop(); // Stop the watcher to prevent further events
+llm/qb.llm.md	io.h:6969-6970	1d5ba9591555	*          Call it where the next connection is set up, before its tr...
+llm/qb.llm.md	io.h:6978-6990	11208d8e8eb8	reset_for_reconnect() {
 llm/qb.llm.md	lingering_close.cpp:46-46	3fb443641aec	constexpr std::size_t sockets_cap = 64;
 llm/qb.llm.md	lingering_close.cpp:58-58	7f93e02c4e88	constexpr std::size_t byte_budget = std::size_t{16} << 20;
 llm/qb.llm.md	lingering_close.h:59-59	e5bda16cdb06	void close_after_peer(::socket_type socket, qb::duration bound, bool ...
@@ -385,12 +385,12 @@ llm/qb.llm.md	request.h:110-110	34270c98a08c	class ask_operation {
 llm/qb.llm.md	request.h:196-196	54e40aa6bc8d	class ask_emplace_operation {
 llm/qb.llm.md	request.h:275-275	caff73e28888	qb::io::async::pin_frame_copy(req); // QB-213: the copy stays at its ...
 llm/qb.llm.md	resilience.h:468-468	322b61e18000	qb::io::async::pin_frame_copy(req);                                  ...
-llm/qb.llm.md	scheduler.h:525-525	9764932307e8	struct parked_coroutine {
-llm/qb.llm.md	scheduler.h:910-939	2673fad18211	* @brief Spawn a callable (lambda/functor) as a coroutine — closure i...
-llm/qb.llm.md	scheduler.h:947-947	7dc21eb4cb92	void spawn(std::string_view name, task<void> &&t);
-llm/qb.llm.md	scheduler.h:969-969	d4378b7b6e55	bool set_suspension_tracking(bool on);
-llm/qb.llm.md	scheduler.h:983-983	1ef3f88ff236	[[nodiscard]] std::vector<parked_coroutine> dump() const;
-llm/qb.llm.md	socket.cpp:1394-1401	431f09f97668	socket::release_handle() noexcept {
+llm/qb.llm.md	scheduler.h:544-544	9764932307e8	struct parked_coroutine {
+llm/qb.llm.md	scheduler.h:905-934	2673fad18211	* @brief Spawn a callable (lambda/functor) as a coroutine — closure i...
+llm/qb.llm.md	scheduler.h:942-942	7dc21eb4cb92	void spawn(std::string_view name, task<void> &&t);
+llm/qb.llm.md	scheduler.h:964-964	d4378b7b6e55	bool set_suspension_tracking(bool on);
+llm/qb.llm.md	scheduler.h:978-978	1ef3f88ff236	[[nodiscard]] std::vector<parked_coroutine> dump() const;
+llm/qb.llm.md	socket.cpp:1432-1439	431f09f97668	socket::release_handle() noexcept {
 llm/qb.llm.md	src/qb/core/ActorId.h:414-420	8cdd532fc651	valid_raw(std::uint64_t raw) noexcept {
 llm/qb.llm.md	src/qb/core/ActorId.h:435-478	4b567f72bffc	static constexpr std::uint64_t NotFound        = 0;
 llm/qb.llm.md	src/qb/core/ActorId.h:479-542	572c5de39c0d	[[nodiscard]] constexpr std::uint64_t
@@ -425,18 +425,18 @@ llm/qb.llm.md	ssl/context.h:238-246	77b1eca342a4	// --- typed callbacks (no raw 
 llm/qb.llm.md	ssl/context.h:255-266	8f8ec340851e	/**
 llm/qb.llm.md	ssl/listener.cpp:285-285	2f35dcaa0759	listener::set_supported_alpn_protocols(const std::vector<std::string>...
 llm/qb.llm.md	ssl/listener.h:123-151	568219875e9c	/**
-llm/qb.llm.md	ssl/socket.cpp:1276-1285	c2b11ad4ef75	socket::handshake_wants_write() const noexcept {
-llm/qb.llm.md	ssl/socket.cpp:1335-1374	f394ba24d149	socket::end_session_(session_end how) noexcept {
-llm/qb.llm.md	ssl/socket.cpp:1379-1389	c8ee58ce5bff	socket::close_notify() noexcept {
-llm/qb.llm.md	ssl/socket.cpp:1435-1499	d71eb13c0c8e	case SSL_ERROR_WANT_READ:
-llm/qb.llm.md	ssl/socket.cpp:1520-1578	79e149f1ea49	case SSL_ERROR_WANT_WRITE:
-llm/qb.llm.md	ssl/socket.cpp:895-925	4868fd754a64	_handshake_retry  = false;
-llm/qb.llm.md	ssl/socket.h:1249-1249	0e2c7a135bf8	void set_insecure() noexcept;
-llm/qb.llm.md	ssl/socket.h:578-612	8fa0eee2cbb2	/**
-llm/qb.llm.md	ssl/socket.h:767-767	cec73508a982	[[nodiscard]] bool handshake_wants_write() const noexcept;
-llm/qb.llm.md	ssl/socket.h:786-805	0cb521f2f701	*          and a read made again on a writable socket is made at once...
-llm/qb.llm.md	ssl/socket.h:808-819	55f97268f038	* @brief Whether the `write()` that just answered 0 waits for the PEE...
-llm/qb.llm.md	ssl/socket.h:821-835	93b49b73d2bb	/**
+llm/qb.llm.md	ssl/socket.cpp:1314-1323	c2b11ad4ef75	socket::handshake_wants_write() const noexcept {
+llm/qb.llm.md	ssl/socket.cpp:1373-1412	f394ba24d149	socket::end_session_(session_end how) noexcept {
+llm/qb.llm.md	ssl/socket.cpp:1417-1427	c8ee58ce5bff	socket::close_notify() noexcept {
+llm/qb.llm.md	ssl/socket.cpp:1473-1537	d71eb13c0c8e	case SSL_ERROR_WANT_READ:
+llm/qb.llm.md	ssl/socket.cpp:1558-1616	79e149f1ea49	case SSL_ERROR_WANT_WRITE:
+llm/qb.llm.md	ssl/socket.cpp:896-926	4868fd754a64	_handshake_retry  = false;
+llm/qb.llm.md	ssl/socket.h:1263-1263	0e2c7a135bf8	void set_insecure() noexcept;
+llm/qb.llm.md	ssl/socket.h:586-620	8fa0eee2cbb2	/**
+llm/qb.llm.md	ssl/socket.h:775-775	cec73508a982	[[nodiscard]] bool handshake_wants_write() const noexcept;
+llm/qb.llm.md	ssl/socket.h:794-813	0cb521f2f701	*          and a read made again on a writable socket is made at once...
+llm/qb.llm.md	ssl/socket.h:816-827	55f97268f038	* @brief Whether the `write()` that just answered 0 waits for the PEE...
+llm/qb.llm.md	ssl/socket.h:829-843	93b49b73d2bb	/**
 llm/qb.llm.md	ssl/socket.h:85-85	111eae84930c	SSL_CTX *create_client_context(const SSL_METHOD *method);
 llm/qb.llm.md	ssl/socket.h:97-97	c1d7b0697db7	SSL_CTX *create_server_context(const SSL_METHOD *method, std::filesys...
 llm/qb.llm.md	string.h:289-289	f11444169765	_size = static_cast<size_type>(std::min(size, static_cast<std::size_t...
