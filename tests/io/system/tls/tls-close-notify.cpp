@@ -6917,6 +6917,32 @@ TEST_F(TlsCloseNotify, ATypedCompletionIsToldWhatTheAwaiterTellsForEveryFailure)
     }
 }
 
+/// @test The awaited connect on a socket of the caller's verifies the server unless its last argument says not to, as the
+///       callback form does: the certificate served here is no authority's.
+TEST_F(TlsCloseNotify, AnAwaitedConnectOnTheCallersSocketVerifiesThePeerUnlessToldNotTo) {
+    using stcp = qb::io::transport::stcp;
+    using tls  = qb::io::tcp::ssl::socket;
+    const qb::io::test::coroutine_scope_cleanup cleanup;
+    ASSERT_EQ(listener.set_nonblocking(true), 0);
+    const qb::io::uri here{"tcp://127.0.0.1:" + std::to_string(port)};
+    enum class asked { nothing, to_verify, not_to };
+    for (const asked how : {asked::nothing, asked::to_verify, asked::not_to}) {
+        SCOPED_TRACE(static_cast<int>(how));
+        tls_close_notify_l10_test::awaited_seen seen;
+        qb::io::async::coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
+            auto op      = how == asked::nothing ? qb::io::async::tcp::connect_with_socket<stcp>(tls{}, here, 3s)
+                                                 : qb::io::async::tcp::connect_with_socket<stcp>(tls{}, here, 3s, how == asked::to_verify);
+            auto socket  = co_await op;
+            seen.engaged = socket.has_value(), seen.error = op.error(), seen.message = op.message(), seen.done = true;
+        });
+        RawContext context{RawContext::role::server};
+        RawPeer    peer{context, RawContext::role::server};
+        ASSERT_NO_FATAL_FAILURE(serve_the_handshake(listener, peer, [&] { return seen.done; }));
+        EXPECT_EQ(seen.engaged, how == asked::not_to) << seen.message;
+        EXPECT_EQ(static_cast<bool>(seen.error), how != asked::not_to) << seen.error.message();
+    }
+}
+
 // A name the resolver refuses, through the one-argument completion: the thread's error is EADDRNOTAVAIL on POSIX -- an
 // EAI_* code cannot travel in errno; 3.3.0 told no value of its own there (read at its tag) --; a typed completion is handed
 // the resolver's own. A generic

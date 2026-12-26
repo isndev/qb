@@ -9,6 +9,10 @@ policy.
 
 ### Added
 
+- **`tcp::connect_with_socket()` takes `verify_peer` (Huly QB-1284).** The awaited connect on a socket of the caller's
+  always verified a TLS server; the callback form and every other awaited connect let the caller say. The argument is
+  the last one and defaults to `true`: a call written for 3.3.0 does what it did.
+
 - **A standalone io object derived from `qb::io::async::destructible_in_handlers<T>` may be destroyed in any of its
   handlers (Huly QB-1284).** An io object must not be destroyed inside its own handlers but in `on(event::dispose&&)`,
   the last one: the frame of qb that ran the handler reads the object after the handler returns -- the message counter

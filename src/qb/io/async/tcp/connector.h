@@ -1438,15 +1438,17 @@ class connect_with_socket_awaiter {
     Socket_                  _socket;
     uri                      _remote;
     qb::duration             _timeout;
+    bool                     _verify_peer{true};
     std::shared_ptr<state_t> _state{std::make_shared<state_t>()};
 
     ::qb::io::async::detail::foreign_wait _foreign{};
 
 public:
-    connect_with_socket_awaiter(Socket_ &&sock, uri remote, qb::duration timeout)
+    connect_with_socket_awaiter(Socket_ &&sock, uri remote, qb::duration timeout, bool verify_peer = true)
         : _socket(std::move(sock))
         , _remote(std::move(remote))
-        , _timeout(timeout) {}
+        , _timeout(timeout)
+        , _verify_peer(verify_peer) {}
 
     // Neither copyable nor movable: see connect_awaiter (Huly QB-302).
     connect_with_socket_awaiter(const connect_with_socket_awaiter &)            = delete;
@@ -1492,7 +1494,7 @@ public:
                 if (state->handle)
                     ::qb::io::async::schedule_via_current(state->handle);
             },
-            _timeout);
+            _timeout, _verify_peer);
         return true;
     }
 
@@ -1539,12 +1541,14 @@ public:
  * @param existing_socket Socket to use for the connection (will be moved)
  * @param remote The remote endpoint URI
  * @param timeout Connection timeout (default: 0ms = no timeout)
+ * @param verify_peer For secure transports, whether to verify the server certificate chain and name (default). Since 3.4.
  */
 template <typename Transport = qb::io::transport::tcp>
 [[nodiscard]] auto
-connect_with_socket(typename Transport::transport_io_type &&existing_socket, uri remote, qb::duration timeout = qb::duration::zero()) {
+connect_with_socket(typename Transport::transport_io_type &&existing_socket, uri remote, qb::duration timeout = qb::duration::zero(),
+                    bool verify_peer = true) {
     using socket_type = typename Transport::transport_io_type;
-    return connect_with_socket_awaiter<socket_type>{std::move(existing_socket), std::move(remote), timeout};
+    return connect_with_socket_awaiter<socket_type>{std::move(existing_socket), std::move(remote), timeout, verify_peer};
 }
 
 /**
