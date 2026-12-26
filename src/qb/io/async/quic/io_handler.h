@@ -404,8 +404,8 @@ public:
         // It walks the table, as 3.3.0's did (let_go_in_place_()), or, in a table of `indexed_from_slots` slots and more,
         // reads its own streams' entries by an index the closes of such a table make and keep (close_in_a_large_table_()).
         // A release runs the session's destructor -- the program's code --, which may take out or admit any session: no
-        // place in a table is held across one. A session a destructor admits under the connection outlives the close: the
-        // next close of the connection, or clearSessions(), lets it go.
+        // place in a table is held across one. A session a destructor admits under the connection outlives the close, and
+        // the next one lets it go; where the list of what is left gets no memory, it may go here in the place of another.
         if (_sessions.bucket_count() >= qb_registry_::indexed_from_slots && qb_registry_::close_in_a_large_table_(*this, connection_id))
             [[unlikely]]
             return;
