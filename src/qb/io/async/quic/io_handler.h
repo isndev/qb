@@ -357,7 +357,8 @@ public:
     /// facade's id form (an override of it still runs). What the registry holds under its key may be another session by
     /// then: a reconnected connector's stream ids start again, and the id forms erased the new connection's live
     /// session, its pointer left dangling. A facade that hides this overload receives the ids directly.
-    /// Both paths check the caller again if the facade forwards the ids after replacing the session.
+    /// Both paths check the caller again if the facade forwards the ids after replacing the session. On both, an override
+    /// that throws is contained and logged, and the registry forgets the session itself (Huly QB-1352).
     void
     disconnected(StreamSession &session) {
         std::uint64_t connection_id = 0; // a type with no QUIC ids is the id forms' connection 0
@@ -377,7 +378,11 @@ public:
             // tell_disconnected calls the facade's, or an override of the program's: under a frame (Huly QB-1284)
             if constexpr (detail::forwards_disconnection<Derived, io_handler>) {
                 detail::disposal<io_handler> caller{*this, std::addressof(session), key.connection_id, key.stream_id};
-                qb_registry_::tell_disconnected(*this, key);
+                try {
+                    qb_registry_::tell_disconnected(*this, key);
+                } catch (...) {
+                    qb_registry_::let_go_of_the_disposed(caller);
+                }
             } else
                 qb_registry_::tell_disconnected(*this, key);
         }
@@ -3059,6 +3064,20 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
             self.disconnected(key.connection_id, key.stream_id);
         else
             static_cast<Derived &>(self).disconnected(key.connection_id, key.stream_id);
+    }
+
+    /// The form the program's class declares threw as it was told a session's disposal: called from the `catch (...)` that
+    /// contains the exception, `caller` still open. Logged as a teardown hook's, and the session `caller` names let go by
+    /// the registry's own form, if the registry still holds it (Huly QB-1352). A registry that ended under it is not read.
+    QB_NOINLINE QB_COLD static void
+    let_go_of_the_disposed(detail::disposal<io_handler> const &caller) noexcept {
+        if (!caller.registry) {
+            qb::io::async::detail::log_handler_exception("a QUIC server's disconnected()",
+                                                         "its server was destroyed by it: nothing of the server is read");
+            return;
+        }
+        qb::io::async::detail::log_handler_exception("a QUIC server's disconnected()", "the stream session leaves its registry");
+        caller.registry->disconnected(caller.connection_id, caller.stream_id);
     }
 
     // A connection's close in a large table (clearSessions(std::uint64_t), Huly QB-1284).

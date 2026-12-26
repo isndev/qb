@@ -1008,6 +1008,14 @@ policy.
 
 ### Fixed
 
+- **A session leaves its registry when its server's own `disconnected()` throws (3.4, Huly QB-1352).** A server that
+  overrides `disconnected(uuid)` runs its code, then calls the registry's, which removes the session. When that code
+  threw first, the session that had ended stayed registered. The exception is now contained and logged, as those of the
+  other end-of-life handlers are, and the registry removes that session itself: sessions on `input<>`, `output<>` and
+  `io<>`, and QUIC stream sessions. A server on no registry of qb's has its exception contained too. One case is not
+  covered: a server on two registries whose session classes share one `tcp::client<>` base. An `extractSession()` whose
+  `on(event::extracted&&)` throws leaves a lingering session its bound: it still ends.
+
 - **Compression serves an object made before `main` (Huly QB-1284).** Linked with qb's static library, a program that
   asked for an algorithm from an object at namespace scope found none: `algorithm::supported("gzip")` was false and
   `make_compressor("gzip")` null, and HTTP compression options made there kept an empty list and never compressed. One

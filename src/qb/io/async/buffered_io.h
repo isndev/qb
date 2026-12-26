@@ -590,15 +590,21 @@ public:
                             if constexpr (requires { server.disconnected(connection, stream); }) {
                                 if (registry.qb_registry_._ending) [[unlikely]]
                                     registry.disconnected(connection, stream); // the registry's own form
-                                else
-                                    server.disconnected(connection, stream);
+                                else {
+                                    try {
+                                        server.disconnected(connection, stream);
+                                    } catch (...) {
+                                        registry_type::qb_registry_::let_go_of_the_disposed(caller);
+                                    }
+                                }
                             } else
                                 registry.disconnected(connection, stream); // the class hides the id forms and has none
                         }
                     } else
-                        server.disconnected(session.connection_id(), session.id());
+                        detail::run_teardown_hook("a server's disconnected()",
+                                                  [&] { server.disconnected(session.connection_id(), session.id()); });
                 } else
-                    session.server().disconnected(session.id());
+                    detail::run_teardown_hook("a server's disconnected()", [&] { session.server().disconnected(session.id()); });
             } else if constexpr (qb::has_on<_Derived, event::dispose>) {
                 detail::run_teardown_hook("on(event::dispose)", [this] {
                     auto evt = event::dispose{};

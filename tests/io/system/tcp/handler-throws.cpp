@@ -3,7 +3,8 @@
  * @brief Over TCP, end to end: a session handler that throws -- its message handler, its inactivity timeout's -- ends
  *        its session with `handler_error` and its server goes on; a server's `on(Session&)` hook that throws ends that
  *        session, through the io's own `disconnect(int)`; an acceptor whose handler throws, or does not take the
- *        connection, closes that connection and goes on accepting (Huly QB-1283).
+ *        connection, closes that connection and goes on accepting (Huly QB-1283); a server's own `disconnected()` that
+ *        throws does not keep the session that ended (Huly QB-1352).
  *
  * A session's `on(message)` ran under the text protocol's `noexcept onMessage()`, itself under the io's `noexcept`
  * read loop, an acceptor's `on(socket)` under the accept protocol's, and a session's timeout handler under
@@ -24,6 +25,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -40,6 +44,7 @@
 #include "../../shared/coroutine_test_support.h"
 #include "../../shared/loopback_fixture.h"
 #include "../../shared/own_log.h"
+#include "qb_test_buried.h" // a destroyed server's block, overwritten and kept: a read of it stops the case
 
 using namespace std::chrono_literals;
 
@@ -365,6 +370,171 @@ struct HasAnAcceptorsMember {
     qb::io::tcp::socket &getAccepted();
 };
 
+// ---------------------------------------------------------------------------------------------------------------------
+// A server whose own `disconnected()` throws (Huly QB-1352)
+// ---------------------------------------------------------------------------------------------------------------------
+
+class LeavingServer;
+
+/// A session the peer ends, or a line of its: it does nothing of its end itself. Its extraction runs what the case asks.
+class LeavingSession : public qb::io::use<LeavingSession>::tcp::client<LeavingServer> {
+public:
+    using Protocol = qb::protocol::text::command<LeavingSession>;
+
+    std::function<void()> on_extracted;
+
+    explicit LeavingSession(IOServer &server)
+        : client(server) {}
+
+    void
+    on(Protocol::message &&message) {
+        if (message.text == "last") { // says its last bytes, then waits for its peer's end, for a bounded time
+            set_linger(100ms);
+            *this << "last\n";
+            close_after_deliver();
+        } else
+            disconnect();
+    }
+    void
+    on(qb::io::async::event::extracted &&) {
+        if (on_extracted)
+            on_extracted();
+    }
+};
+
+/// Its own `disconnected()` runs what the case asks before the registry's, and after.
+class LeavingServer
+    : public qb::io::use<LeavingServer>::tcp::server<LeavingSession>
+    , public qb::test::buried {
+public:
+    std::function<void(qb::uuid const &)> before, after;
+    int                                   told = 0;
+
+    void
+    disconnected(qb::uuid ident) {
+        ++told;
+        if (auto const run = before) // a copy: it may end this server
+            run(ident);
+        server::disconnected(ident);
+        if (auto const run = after)
+            run(ident);
+    }
+};
+
+class KeyedServer;
+
+/// A session registered under a key of the program's: the next one may have it.
+class KeyedSession : public qb::io::use<KeyedSession>::tcp::client<KeyedServer> {
+public:
+    using Protocol = qb::protocol::text::command<KeyedSession>;
+
+    explicit KeyedSession(IOServer &server)
+        : client(server) {}
+
+    [[nodiscard]] qb::uuid const &
+    id() const noexcept {
+        static qb::uuid const the_seat = qb::generate_random_uuid();
+        return the_seat;
+    }
+    void
+    on(Protocol::message &&message) {
+        *this << message.text << '\n';
+    }
+};
+
+/// Gives the place of the session that left to the next one, then throws.
+class KeyedServer : public qb::io::use<KeyedServer>::tcp::io_handler<KeyedSession> {
+public:
+    std::vector<qb::io::tcp::socket> waiting;
+
+    void
+    disconnected(qb::uuid ident) {
+        io_handler::disconnected(ident);
+        if (!waiting.empty()) {
+            auto next = std::move(waiting.back());
+            waiting.pop_back();
+            registerSession(std::move(next));
+            throw handler_threw("the server's disconnected() threw after it gave the place away");
+        }
+    }
+};
+
+class HallServer;
+struct as_guest;
+struct as_staff;
+
+/// Two session classes of one server, each on a registry of its own. The id() a session has at its end may be another
+/// than the one it was registered under.
+template <typename Kind>
+class HallSession : public qb::io::async::tcp::client<HallSession<Kind>, qb::io::transport::tcp, HallServer> {
+    using client_t = qb::io::async::tcp::client<HallSession<Kind>, qb::io::transport::tcp, HallServer>;
+
+public:
+    using Protocol = qb::protocol::text::command<HallSession>;
+
+    std::optional<qb::uuid> new_id;
+
+    explicit HallSession(HallServer &server)
+        : client_t(server) {}
+
+    [[nodiscard]] qb::uuid
+    id() const noexcept {
+        return new_id ? *new_id : client_t::id();
+    }
+    void
+    on(typename Protocol::message &&) {}
+};
+
+/// Its own `disconnected()` throws before it tells either of its registries.
+class HallServer
+    : public qb::io::async::io_handler<HallServer, HallSession<as_guest>>
+    , public qb::io::async::io_handler<HallServer, HallSession<as_staff>> {
+public:
+    using guests = qb::io::async::io_handler<HallServer, HallSession<as_guest>>;
+    using staff  = qb::io::async::io_handler<HallServer, HallSession<as_staff>>;
+
+    [[nodiscard]] std::shared_ptr<void>
+    session(qb::uuid const &id) {
+        if (auto found = guests::session(id))
+            return found;
+        return staff::session(id);
+    }
+    void
+    disconnected(qb::uuid const &) {
+        throw handler_threw("the hall's disconnected() threw");
+    }
+};
+
+/// A server on no registry of qb's: it keeps nothing, and throws as it is told a session's end.
+struct Doorman {
+    int told = 0;
+
+    [[nodiscard]] std::shared_ptr<void>
+    session(qb::uuid const &) const noexcept {
+        return {};
+    }
+    void
+    disconnected(qb::uuid const &) {
+        ++told;
+        throw handler_threw("the doorman's disconnected() threw");
+    }
+};
+struct DoorSession : qb::io::use<DoorSession>::tcp::client<Doorman> {
+    using client::client;
+    using client::dispose;
+};
+
+/// A connected pair: the accepted side for a registry to take, its peer kept by the case.
+qb::io::tcp::socket
+accepted_from(qb::io::tcp::socket &peer) {
+    qb::io::tcp::listener listener;
+    qb::io::tcp::socket   accepted;
+    EXPECT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+    EXPECT_EQ(peer.connect_v4("127.0.0.1", listener.local_endpoint().port()), qb::io::SocketStatus::Done);
+    EXPECT_EQ(listener.accept(accepted), qb::io::SocketStatus::Done);
+    return accepted;
+}
+
 /// The loop pumped while `peer` waits: true once the peer reads the end of its connection (a clean close).
 bool
 peer_reads_its_end(qb::io::tcp::socket &peer, std::chrono::milliseconds budget = qb::io::test::kLoopbackWaitBudget) {
@@ -687,4 +857,143 @@ TEST_F(HandlerThrows, RegisterSessionReadsAndEndsASessionWithItsOwnReasonAccesso
     ASSERT_TRUE(qb::io::test::pump_until([&] { return !server.reasons.empty(); })) << "the session whose hook threw was not ended";
     EXPECT_EQ(server.reasons, (std::vector<int>{kHandlerError}));
     EXPECT_TRUE(qb::io::test::pump_until([&] { return server.session_count() == 0u; })) << "the server still holds the session";
+}
+
+// =====================================================================================================================
+// A server's own `disconnected()` that throws (Huly QB-1352): the session that ended leaves its registry
+// =====================================================================================================================
+
+TEST_F(HandlerThrows, ASessionLeavesItsRegistryWhenTheServersOwnDisconnectedThrows) {
+    // Two places, four clients in turn: each one's end is told to a `disconnected()` that throws before it calls the
+    // registry's. The next client is registered in the place the last one left.
+    LeavingServer server;
+    server.set_max_sessions(2);
+    server.before = [](qb::uuid const &) {
+        throw handler_threw("the server's disconnected() threw");
+    };
+    ASSERT_EQ(server.transport().listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+    const std::uint16_t port = server.transport().local_endpoint().port();
+    server.start();
+#ifdef QB_WITH_LOGGING
+    qb::io::test::own_log log;
+#endif
+    for (int client = 1; client <= 4; ++client) {
+        qb::io::tcp::socket peer;
+        ASSERT_EQ(peer.connect_v4("127.0.0.1", port), qb::io::SocketStatus::Done);
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return server.session_count() == 1u; })) << "client " << client << " was not registered";
+        ASSERT_EQ(peer.write("bye\n", 4), 4);
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return server.told == client; })) << "client " << client << " never ended";
+        EXPECT_EQ(server.session_count(), 0u) << "the session that ended is still registered";
+        EXPECT_TRUE(peer_reads_its_end(peer));
+    }
+#ifdef QB_WITH_LOGGING
+    const auto logged = log.drained();
+    EXPECT_NE(logged.find("a server's disconnected() threw: the server's disconnected() threw -- contained, the session leaves its registry"),
+              std::string::npos)
+        << logged;
+#endif
+}
+
+TEST_F(HandlerThrows, AServersDisconnectedThatThrowsAfterTheRegistrysTakesNobodyElseOut) {
+    LeavingServer server;
+    server.after = [](qb::uuid const &) {
+        throw handler_threw("the server's disconnected() threw after the registry's");
+    };
+    qb::io::tcp::socket leaving, staying;
+    ASSERT_NE(server.registerSession(accepted_from(leaving)), nullptr);
+    ASSERT_NE(server.registerSession(accepted_from(staying)), nullptr);
+    leaving.close();
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return server.told == 1; })) << "the session never ended";
+    EXPECT_EQ(server.session_count(), 1u);
+    ASSERT_EQ(staying.write("bye\n", 4), 4);
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return server.told == 2; })) << "the other session was not served any more";
+    EXPECT_EQ(server.session_count(), 0u);
+}
+
+TEST_F(HandlerThrows, TheSessionThatTookTheKeyOfTheOneThatEndedStaysWhenDisconnectedThrows) {
+    KeyedServer         server;
+    qb::io::tcp::socket first, second;
+    auto *const         left = server.registerSession(accepted_from(first));
+    ASSERT_NE(left, nullptr);
+    server.waiting.push_back(accepted_from(second));
+    first.close();
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return server.waiting.empty(); })) << "the first session never ended";
+    ASSERT_EQ(server.session_count(), 1u) << "the session registered in its place was taken out with it";
+    ASSERT_EQ(second.write("ping\n", 5), 5);
+    EXPECT_EQ(echo_of(second, 5), "ping\n");
+}
+
+TEST_F(HandlerThrows, AServerThatEndsInItsOwnDisconnectedThenThrowsIsReadNoMore) {
+    auto *server   = new LeavingServer;
+    server->before = [&server](qb::uuid const &) {
+        delete std::exchange(server, nullptr);
+        throw handler_threw("the server's disconnected() threw after it ended its server");
+    };
+    qb::io::tcp::socket first, second;
+    ASSERT_NE(server->registerSession(accepted_from(first)), nullptr);
+    ASSERT_NE(server->registerSession(accepted_from(second)), nullptr);
+#ifdef QB_WITH_LOGGING
+    qb::io::test::own_log log;
+#endif
+    first.close();
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return server == nullptr; })) << "the session never ended";
+    EXPECT_TRUE(peer_reads_its_end(second)) << "a session outlived its server";
+    EXPECT_TRUE(qb::test::buried_intact()) << "a server that had ended was written";
+#ifdef QB_WITH_LOGGING
+    const auto logged = log.drained();
+    EXPECT_NE(logged.find("contained, its server was destroyed by it: nothing of the server is read"), std::string::npos) << logged;
+#endif
+}
+
+TEST_F(HandlerThrows, AServerOnTwoRegistriesWhoseDisconnectedThrowsKeepsNoSessionOfEither) {
+    HallServer          server;
+    auto               &guests = static_cast<HallServer::guests &>(server);
+    auto               &staff  = static_cast<HallServer::staff &>(server);
+    qb::io::tcp::socket guest, clerk, late;
+    ASSERT_NE(guests.registerSession(accepted_from(guest)), nullptr);
+    ASSERT_NE(staff.registerSession(accepted_from(clerk)), nullptr);
+    clerk.close();
+    EXPECT_TRUE(qb::io::test::pump_until([&] { return staff.session_count() == 0u; })) << "the clerk that left is still registered";
+    auto *const changed = staff.registerSession(accepted_from(late));
+    ASSERT_NE(changed, nullptr);
+    changed->new_id = qb::generate_random_uuid();
+    late.close();
+    EXPECT_TRUE(qb::io::test::pump_until([&] { return staff.session_count() == 0u; })) << "a session whose id() changed is still registered";
+    EXPECT_EQ(guests.session_count(), 1u);
+    guest.close();
+    EXPECT_TRUE(qb::io::test::pump_until([&] { return guests.session_count() == 0u; })) << "the guest that left is still registered";
+}
+
+TEST_F(HandlerThrows, AServerOnNoRegistryOfQbsWhoseDisconnectedThrowsIsContained) {
+    Doorman     doorman;
+    DoorSession session{doorman};
+#ifdef QB_WITH_LOGGING
+    qb::io::test::own_log log;
+#endif
+    EXPECT_NO_THROW(session.dispose());
+    EXPECT_EQ(doorman.told, 1);
+#ifdef QB_WITH_LOGGING
+    const auto logged = log.drained();
+    EXPECT_NE(logged.find("a server's disconnected() threw: the doorman's disconnected() threw -- contained, the teardown completes"),
+              std::string::npos)
+        << logged;
+#endif
+}
+
+TEST_F(HandlerThrows, ALingeringSessionWhoseExtractionHookThrowsStillEndsAtItsBound) {
+    // Its peer reads the last bytes and stays: the bound alone ends that close. The hook of the extraction throws to
+    // the caller, nothing is extracted, and the session is the registry's as before -- its bound with it.
+    LeavingServer       server;
+    qb::io::tcp::socket peer;
+    auto *const         session = server.registerSession(accepted_from(peer));
+    ASSERT_NE(session, nullptr);
+    session->on_extracted = [] {
+        throw handler_threw("the session's on(event::extracted) threw");
+    };
+    ASSERT_EQ(peer.write("last\n", 5), 5);
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return session->lingering(); })) << "the session never waited for its peer";
+    EXPECT_THROW((void) server.extractSession(session->id()), handler_threw);
+    ASSERT_EQ(server.session_count(), 1u);
+    EXPECT_TRUE(session->lingering()) << "the extraction that threw took the bound of the close";
+    EXPECT_TRUE(qb::io::test::pump_until([&] { return server.session_count() == 0u; })) << "the lingering session never ended";
 }

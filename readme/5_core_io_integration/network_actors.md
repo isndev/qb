@@ -327,7 +327,7 @@ void ServerActor::on(SendMessageEvent &evt) {
 
 `registerSession(transport_io_type&&, args...)` returns a `Session*` (not a reference); it is `nullptr` when the session limit is reached, so null-check it. Extra arguments are forwarded to the `Session` constructor after the managing actor reference. To reclaim a live descriptor — for example, to hand a connection to another handler during a protocol upgrade — use `extractSession(uuid)`, which removes the session and returns `{transport_io_type, bool}`.
 
-> **Override `disconnected` carefully.** `io_handler::disconnected(uuid)` erases the session from the pool, releasing the last `shared_ptr`. If you override it to add cleanup logic, you **must** forward to the base (`io_handler<Self, Session>::disconnected(id);`) or the session is never removed and its `shared_ptr` leaks.
+> **Override `disconnected` carefully.** `io_handler::disconnected(uuid)` erases the session from the pool, releasing the last `shared_ptr`. If you override it to add cleanup logic, you **must** forward to the base (`io_handler<Self, Session>::disconnected(id);`) or the session is never removed and its `shared_ptr` leaks. If your code throws before it forwards, the exception is contained and logged, and the registry removes the session itself (3.4, Huly QB-1352).
 
 ### Session class
 

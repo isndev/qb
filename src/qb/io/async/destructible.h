@@ -63,8 +63,9 @@ struct handler_frame_record {
 /// (`handler_destructible`) -- and reads `destroyed()` before it reads the registry again: the registry's destructor
 /// marked the record of every frame it was under. A frame is made by a function that runs ON a registry that lives:
 /// the registry's own (`extractSession()`, the registration hook, `clear_sessions()`, the assignment, a broadcast made
-/// under another) and the acceptor's (its dispatch, its `dispose()`). A SESSION makes none: it cannot know that its
-/// server lives, and is told of its end instead (`server_end_access`).
+/// under another, a session's end told to a `disconnected()` of the program's) and the acceptor's (its dispatch, its
+/// `dispose()`). A SESSION makes none: it cannot know that its server lives, and is told of its end instead
+/// (`server_end_access`).
 ///
 /// A registry has one in its state (`session_registry`), an acceptor one as a PRIVATE MEMBER, reached through
 /// `registry_lifetime_access`. Neither has it as a base, nor a member function that returns it: the program's server
@@ -694,6 +695,55 @@ struct registry_key {
     at_its_end(Server &server, Session &session) -> decltype(server.__key_at_its_end__(session)) {
         return server.__key_at_its_end__(session);
     }
+
+    /// The end of a session told to its server: `tell(server, key)`, written in the io base the session ends on, calls the
+    /// server's `disconnected()` with that base's access. The registry's own, and one that is `noexcept`, is called as it
+    /// is. One of the program's runs the program's code, then the registry's, which takes the session out: what it throws
+    /// is contained by the registry, which takes the session out itself (`session_registry::tell_the_program_()`, Huly
+    /// QB-1352). Of a server with no registry of qb's for this session the exception is contained, and that is all.
+    template <typename Server, typename Session, typename Key, typename Tell>
+    QB_GNU_ALWAYS_INLINE static void
+    tell_its_end(Server &server, Session &session, Key &&key, Tell const &tell) {
+        if constexpr (noexcept(tell(server, std::forward<Key>(key))) || registrys_own<Server>)
+            tell(server, std::forward<Key>(key));
+        else if constexpr (requires { requires holds<decltype(handler_of<Session>(server)), Session>; }) {
+            auto      &handler    = handler_of<Session>(server);
+            const uuid registered = [&]() -> uuid {
+                if constexpr (requires { at_its_end(server, session); })
+                    return key;
+                else
+                    return handler.__key_at_its_end__(session); // a server on several registries is told the session's id()
+            }();
+            handler.__registry__.tell_the_program_(registered, qb::detail::part<tcp::client>(session),
+                                                   [&] { tell(server, std::forward<Key>(key)); });
+        } else
+            run_teardown_hook("a server's disconnected()", [&] { tell(server, std::forward<Key>(key)); });
+    }
+
+private:
+    /// Whether the `disconnected()` of a server's class is its registry's own: no code of the program's runs in it.
+    template <typename Server>
+    static constexpr bool registrys_own = requires {
+        requires std::is_same_v<decltype(&Server::disconnected), decltype(&qb::detail::found_part<Server, io_handler>::disconnected)>;
+    };
+
+    /// The registry a server's class is built on; of one built on several, the one named to `Session`.
+    template <typename Session, typename Server>
+    requires requires { requires !std::is_void_v<qb::detail::found_part<Server, io_handler>>; }
+    [[nodiscard]] static auto &
+    handler_of(Server &server) noexcept {
+        return qb::detail::part<io_handler>(server);
+    }
+    template <typename Session, typename Derived>
+    [[nodiscard]] static io_handler<Derived, Session> &
+    handler_of(io_handler<Derived, Session> &handler) noexcept {
+        return handler;
+    }
+
+    /// Whether the sessions of a registry are built on the part `Session` is built on.
+    template <typename Handler, typename Session>
+    static constexpr bool holds = std::is_same_v<typename std::remove_reference_t<decltype((std::declval<Handler>().__registry__))>::linked_t,
+                                                 qb::detail::part_t<Session, tcp::client>>;
 };
 
 template <typename Part>
