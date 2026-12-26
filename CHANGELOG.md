@@ -326,8 +326,10 @@ policy.
 
 - **With `QB_STDOUT_LOGGING`, a critical line goes to the error stream (Huly QB-1284).** `QB_LOG_CRIT` wrote it to the
   standard output, as every other level: a program that collects its error stream alone never saw a refused connection
-  of qbm-pgsql or a dropped link of qbm-redis, while qbm-http's critical lines were there. The four other levels, the
-  logger of `QB_WITH_LOGGING` and a build without either are as they were.
+  of qbm-pgsql or a dropped link of qbm-redis, while qbm-http's critical lines were there. Three failures write a line
+  of their own to that stream in every build -- an exception that leaves a spawned coroutine, a core that did not start,
+  a QUIC endpoint destroyed under its handler --: here it is now the only one, without the critical line beside it. The
+  four other levels, the logger of `QB_WITH_LOGGING` and a build without either are as they were.
 
 - **A disabled `with_timeout` reads zero (Huly QB-1284).** After `setTimeout(-1s)`, or built with it, the timer was
   stopped and `getTimeout()` answered minus one second, where its documentation says zero.
@@ -932,18 +934,40 @@ policy.
 - **Compression serves an object made before `main` (Huly QB-1284).** Linked with qb's static library, a program that
   asked for an algorithm from an object at namespace scope found none: `algorithm::supported("gzip")` was false and
   `make_compressor("gzip")` null, and HTTP compression options made there kept an empty list and never compressed. One
-  that compressed in a destructor at exit read a table already destroyed. 3.3.0 does the same. The tables are built on
-  first use now, and last until the process ends.
+  that compressed in a destructor at exit read a table already destroyed. 3.3.0 does the same. The tables are built by
+  the first object that compresses, and last until the process ends; `supported()` answers without them.
 
 - **A `qb::batcher` whose `add()` threw still flushes on its window (Huly QB-1284).** The first `add()` of a batch
   starts the window's timer. Refused the memory for it, `add()` threw `std::bad_alloc` with the item buffered and the
-  timer noted as running: what was added next waited for the count, or for ever, in 3.3.0 too. An `add()` that throws
-  now leaves the batcher as it was: the item is not buffered, and the next one starts the window.
+  timer noted as running: what was added next waited for the count, or for ever, in 3.3.0 too. An `add()` refused its
+  memory now leaves the batcher as it was: the item is not buffered, and the next one starts the window. What `on_flush`
+  throws out of `add()` comes after the batch, that item included, was handed over.
+
+- **The window of a `qb::batcher` counts from the first item of its batch (Huly QB-1284).** It counted from the first
+  run of its timer, which a handler that lasts longer than the window puts off: the batch then waited for one window
+  more, in 3.3.0 too. It now leaves as soon as the core is free. A batch whose timer is refused the memory to wait
+  leaves at once; it waited for the count, or for ever.
 
 - **An `on_flush` may end its `qb::batcher` (Huly QB-1284).** A batcher per key, erased from its map as it flushes,
   freed the callable while it ran when the flush came from `add()` or `flush()`: what it read of its captures after
   that was freed memory, in 3.3.0 too. The batcher's state now lasts until the callable has returned, as it did for a
   flush of the time window.
+
+- **`qb::ask_quorum` ends when a target cannot be asked (Huly QB-1284).** Each target is asked by a coroutine of its
+  own. Refused the memory for one, `ask_quorum` threw `std::bad_alloc` and the targets asked before it answered nobody;
+  refused it when that coroutine first ran, the target was neither asked nor counted, and the quorum could wait for
+  ever, in 3.3.0 too. Such a target now counts as one that will not answer: the quorum goes on with the others, or ends
+  once they are too few. It ends with the first failure of a target, as it is: a `timeout_error` for one that did not
+  answer, `std::bad_alloc` for one that could not be asked.
+
+- **`qb::run_saga` undoes its steps without asking for memory first (Huly QB-1284).** The rollback ran in a coroutine
+  whose memory was asked for once the step had failed. Refused it, the caller heard `std::bad_alloc` in place of the
+  step's failure and no compensation ran, in 3.3.0 too. The rollback needs none of its own now. A compensation that is
+  refused memory itself is logged, as one that throws, and the others run.
+
+- **`qb::dedup_map::contains()` lets out what a key's equality throws (Huly QB-1284).** It was `noexcept` over a lookup
+  that runs the hash and the equality of the program's key: one that throws ended the process there, in 3.3.0 too, where
+  `find()` let it out. `noexcept(map.contains(key))` is false now.
 
 - **Under g++ 13, a `char const *` on the left of a `qb::string` is compared (Huly QB-1284).** `text == name` and
   `text != name` called themselves without end and never returned, in 3.3.0 too: C++20 lets the compiler turn a
@@ -2713,6 +2737,12 @@ policy.
   and lists the changes; every one in `uuid.h` carries a `qb local modification` comment, and nanolog's are
   commented with their Huly issue. The notice changes no code; the one change this release makes to `uuid.h` is the
   hash, under Changed.
+
+- **The pages of `qb::answer_idempotent` say how long a request is de-duplicated (Huly QB-1284).** They said that its
+  function runs at most once per key. As in 3.3.0, it is not run again while the key's response is in the `dedup_map`: a
+  key evicted since, or one whose response was not kept because something threw, runs it again. Give the map room for
+  the keys a client may still retry; an effect that must not happen twice records its key with itself, in one
+  transaction.
 
 - **The digest members' Doxygen says what they return: raw bytes, not hex (Huly QB-1148).** `md5`, `sha1`, `sha256`
   and `sha512`, in their string and stream forms, and `evp` said "as a hexadecimal string", while each returns, as in
