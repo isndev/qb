@@ -932,14 +932,14 @@ policy.
   `scripts/check-sanitizer-gtest-provenance.py`, `scripts/check-sanitizer-run.py` and
   `scripts/check-sanitizer-selftest.py`.
 
-- **A QUIC send costs 279 instructions where 3.3.0 spent 201 (g++ 14, x86-64), and what it pays above 3.3.0 is what the
-  rules of this cycle read (Huly QB-1283, QB-1284).** That is a `send_stream_data()` made outside every handler. It is
-  the same call as in 3.3.0, and `after_dispatch_events()` is still called as the outermost drain ends, an empty one
-  included. The difference pays for what a handler may do: throw, close the endpoint or restart it. Destroying the
-  endpoint there stops the process: hand it to `qb::io::async::defer()`. With Apple clang 21 on arm64, a send costs 301
-  instructions against 247, one made under a handler 198 against 187, an acknowledgement told 53 against 42, a stream's
-  data 195 against 179. Through the sessions of `quic::server`, a publish and its flush cost 507 against 321, a stream's
-  data 579 against 479. `sizeof(endpoint)` is 736 bytes against 520.
+- **A QUIC send costs about what it did in 3.3.0, and a `poll()` that tells one event costs more (Huly QB-1283,
+  QB-1310).** A `send_stream_data()` made outside every handler costs 217 instructions against 247 (g++ 14, x86-64), and
+  266 against 259 with Apple clang 21 on arm64; one made under a handler, 162 against 189 there. A `poll()` that tells
+  one event costs 654 against 535, and 768 against 595 on arm64; told by eight, an event costs 228 against 287 on
+  x86-64. Through the sessions of `quic::server`, on arm64, a stream's data costs 843 against 770, a publish and its
+  flush 358 against 309. That pays for what a handler may do: throw, close the endpoint or restart it. Destroying the
+  endpoint there stops the process: hand it to `qb::io::async::defer()`. `after_dispatch_events()` is still called as
+  the outermost drain ends. `sizeof(endpoint)` is 736 bytes against 520.
 
 - **A QUIC read tells its events before it writes, and one packet drain follows each batch (Huly QB-1284).** A handler
   of a read's events now normally runs before that read's own packets are written, its acknowledgements and the
@@ -948,7 +948,7 @@ policy.
   still follows the handshake's last packets, unless the pacer holds them. An event a client read before the write that
   fails its transport is told, then that close: 3.3.0 dropped it. Under a write budget (`udp_tx_batch_size`) a turn that
   tells events flushes twice. A backend of yours whose `drain_events()` never comes back empty is told one batch more a
-  call, two in a read. A `poll()` that tells one event costs 139 instructions more (g++ 14).
+  call, two in a read. A `poll()` that tells one event costs 119 instructions more (g++ 14).
 
 - **A read or a write on a TLS socket no longer empties an OpenSSL error queue that holds nothing (Huly QB-1284).**
   `SSL_get_error()` needs that queue empty before the call it judges. `ssl::socket` now asks first, and empties it only
