@@ -354,7 +354,9 @@ TEST(TlsAcceptQueue, NoTlsCallThatSucceedsLeavesAnEntry) {
 }
 
 /// The code OpenSSL queues when SSL_set_accept_state() (`server`) or SSL_set_connect_state() is refused an allocation:
-/// read from a refusal provoked here, on a session of OpenSSL's own. 0 when none could be provoked.
+/// read from a refusal provoked here, on a session of OpenSSL's own. An OpenSSL whose two calls allocate nothing (3.0)
+/// refuses no state: a code of its TLS library's stands for it, and an old entry that holds it fails no session either.
+/// 0 when none could be provoked.
 unsigned long
 the_code_of_a_refused_state(bool const server) {
     SSL_CTX *const context = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
@@ -373,8 +375,11 @@ the_code_of_a_refused_state(bool const server) {
         refuse_after = -1;
         code         = ERR_peek_last_error();
         SSL_free(session);
-        if (!one_was_refused)
+        if (!one_was_refused) {
+            if (n == 0)
+                code = ERR_PACK(ERR_LIB_SSL, 0, ERR_R_INTERNAL_ERROR);
             break;
+        }
     }
     ERR_clear_error();
     SSL_CTX_free(context);

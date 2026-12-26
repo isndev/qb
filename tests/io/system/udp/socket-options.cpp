@@ -184,14 +184,19 @@ TEST(UDPSocket, SetBufferSizeGrowsReceiveBuffer) {
 }
 
 /// Huly QB-1284: the options were asked of the socket that was not opened, and their EBADF replaced the reason.
+/// The reason is the system's: EAFNOSUPPORT, or what a filter over the system's calls answers (a container's: EPERM).
 TEST(UDPSocket, AnInitThatFailsTellsWhy) {
+    qb::io::socket plain;
+    ASSERT_FALSE(plain.open(0x7ff, SOCK_DGRAM, 0));
+    const int why = qb::io::socket::get_last_errno();
+    ASSERT_TRUE(why == EAFNOSUPPORT || why == EPERM) << why;
     qb::io::udp::socket socket;
     EXPECT_FALSE(socket.init(0x7ff));
-    EXPECT_EQ(qb::io::socket::get_last_errno(), EAFNOSUPPORT);
+    EXPECT_EQ(qb::io::socket::get_last_errno(), why);
     qb::io::endpoint nowhere;
     nowhere.af(0x7ff);
     EXPECT_EQ(socket.bind(nowhere), -1);
-    EXPECT_EQ(qb::io::socket::get_last_errno(), EAFNOSUPPORT) << "a bind() opens the socket first";
+    EXPECT_EQ(qb::io::socket::get_last_errno(), why) << "a bind() opens the socket first";
 }
 
 TEST(UDPSocket, BindRejectsFamilyMismatchForAlreadyOpenSocket) {
