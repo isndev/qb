@@ -11,6 +11,7 @@
 #   else, QB_DEPS_FETCH_FALLBACK = ON (default)
 #       -> FetchContent with FIND_PACKAGE_ARGS: use the system package if present,
 #          otherwise build the pinned tag from source ("system if present, else git").
+#          Never the system package under QB_SANITIZE, nor in a Debug build with Microsoft's library.
 #   else, QB_DEPS_FETCH_FALLBACK = OFF
 #       -> always build the pinned tag from source (reproducible, ignores the system).
 #
@@ -47,6 +48,17 @@ include(FetchContent)
 # module tests can see and link them. (CMAKE_FIND_PACKAGE_TARGETS_GLOBAL: CMake >= 3.24)
 set(CMAKE_FIND_PACKAGE_TARGETS_GLOBAL TRUE)
 
+# A Debug package of the system is compiled at the default iterator level of Microsoft's library, 2, and qb and its
+# tests at level 0 (QB_ENABLE_MSVC_ITERATOR_DEBUG in qbConfig.cmake). A static one does not link, LNK2038; a DLL links
+# without a word, and a std::string or a std::vector that crosses it corrupts memory (Huly QB-1303). So that package is
+# not a candidate where a Debug build may be made: the pinned tag is built with the level of every other target.
+# QB_USE_SYSTEM_GTEST=ON and QB_USE_SYSTEM_BENCHMARK=ON still force it, and say what it takes.
+set(_qb_google_other_iterator_level FALSE)
+if((MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC") AND NOT QB_ENABLE_MSVC_ITERATOR_DEBUG
+   AND (CMAKE_BUILD_TYPE STREQUAL "Debug" OR "Debug" IN_LIST CMAKE_CONFIGURATION_TYPES))
+    set(_qb_google_other_iterator_level TRUE)
+endif()
+
 # -----------------------------------------------------------------------------
 # GoogleTest
 # -----------------------------------------------------------------------------
@@ -64,6 +76,9 @@ if(QB_BUILD_TESTS OR QB_BUILD_BENCHMARKS)
         find_package(GTest CONFIG REQUIRED)
         if(QB_SANITIZE)
             qb_warning_message("QB_USE_SYSTEM_GTEST=ON under QB_SANITIZE='${QB_SANITIZE}': the system GoogleTest is not instrumented, expect sanitizer false positives at the library boundary")
+        endif()
+        if(_qb_google_other_iterator_level)
+            qb_warning_message("QB_USE_SYSTEM_GTEST=ON in a Debug build with Microsoft's library: the system GoogleTest must be compiled with _ITERATOR_DEBUG_LEVEL=0, as qb is; one at the default level does not link (LNK2038), or corrupts memory as a DLL")
         endif()
         qb_status_message("Google Test: system package (QB_USE_SYSTEM_GTEST=ON)")
     else()
@@ -106,10 +121,12 @@ if(QB_BUILD_TESTS OR QB_BUILD_BENCHMARKS)
         # on 3.29+; it only stops 3.24-3.28 from corrupting it. Verified configuring on
         # 3.24.4 / 3.25.3 / 3.26.6 / 3.27.9 / 3.28.6 / 3.29.0 / 3.30.9 / 3.31.9 / 4.0.3 / 4.1.2.
         set(_gtest_fp_args "")
-        if(QB_DEPS_FETCH_FALLBACK AND NOT QB_SANITIZE)
+        if(QB_DEPS_FETCH_FALLBACK AND NOT QB_SANITIZE AND NOT _qb_google_other_iterator_level)
             set(_gtest_fp_args FIND_PACKAGE_ARGS QUIET GLOBAL NAMES GTest)
         elseif(QB_SANITIZE)
             qb_status_message("Google Test: system package not considered under QB_SANITIZE='${QB_SANITIZE}' (it would not be instrumented)")
+        elseif(_qb_google_other_iterator_level)
+            qb_status_message("Google Test: system package not considered in a Debug build with Microsoft's library (its iterator level is not qb's)")
         endif()
 
         FetchContent_Declare(
@@ -157,6 +174,9 @@ if(QB_BUILD_BENCHMARKS)
     # the fetch; under the forced switch it is a configure ERROR (Ubuntu 24.04 ships 1.8.3).
     if(QB_USE_SYSTEM_BENCHMARK)
         find_package(benchmark 1.9.5 CONFIG REQUIRED)
+        if(_qb_google_other_iterator_level)
+            qb_warning_message("QB_USE_SYSTEM_BENCHMARK=ON in a Debug build with Microsoft's library: the system Google Benchmark must be compiled with _ITERATOR_DEBUG_LEVEL=0, as qb is; one at the default level does not link (LNK2038), or corrupts memory as a DLL")
+        endif()
         qb_status_message("Google Benchmark: system package (QB_USE_SYSTEM_BENCHMARK=ON)")
     else()
         set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
@@ -168,10 +188,12 @@ if(QB_BUILD_BENCHMARKS)
         # offending ';' lands after the longer content name `googlebenchmark`). Full mechanism
         # in the GoogleTest block; do not "simplify" this back.
         set(_benchmark_fp_args "")
-        if(QB_DEPS_FETCH_FALLBACK AND NOT QB_SANITIZE)
+        if(QB_DEPS_FETCH_FALLBACK AND NOT QB_SANITIZE AND NOT _qb_google_other_iterator_level)
             set(_benchmark_fp_args FIND_PACKAGE_ARGS 1.9.5 QUIET GLOBAL NAMES benchmark)
         elseif(QB_SANITIZE)
             qb_status_message("Google Benchmark: system package not considered under QB_SANITIZE='${QB_SANITIZE}' (it would not be instrumented)")
+        elseif(_qb_google_other_iterator_level)
+            qb_status_message("Google Benchmark: system package not considered in a Debug build with Microsoft's library (its iterator level is not qb's)")
         endif()
 
         FetchContent_Declare(

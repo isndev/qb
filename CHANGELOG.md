@@ -328,8 +328,9 @@ policy.
   qb defines `_ITERATOR_DEBUG_LEVEL=0`, for the targets that link it through CMake too, and its headers refuse a source
   at another level. Compile the other C++ libraries of your program at level 0 too: in Debug a static one no longer
   links (`LNK2038`), and a DLL links without a word, then corrupts memory where a standard container passes through it.
-  Release does not change. Debug keeps the checks that need no link. `-DQB_ENABLE_MSVC_ITERATOR_DEBUG=ON` keeps
-  Microsoft's default. See `readme/7_reference/building.md`, "Microsoft's iterator checks".
+  Release does not change. Debug keeps the checks that need no link, and builds GoogleTest and Google
+  Benchmark from source there. `-DQB_ENABLE_MSVC_ITERATOR_DEBUG=ON` keeps Microsoft's default. See
+  `readme/7_reference/building.md`, "Microsoft's iterator checks".
 
 - **With `QB_STDOUT_LOGGING`, a critical line goes to the error stream (Huly QB-1284).** `QB_LOG_CRIT` wrote it to the
   standard output, as every other level: a program that collects its error stream alone did not see a refused connection

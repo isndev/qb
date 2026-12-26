@@ -29,7 +29,7 @@ All resolution logic lives in two CMake modules: `cmake/qbDependencies.cmake` (v
 
 ## CMake version floor
 
-The framework requires **CMake 3.24 or newer** (`qb/CMakeLists.txt:31`). 3.24 is the floor because the fetched dependencies use `FetchContent_Declare(... FIND_PACKAGE_ARGS ...)`, which integrates `find_package` into `FetchContent_MakeAvailable` and is only available from 3.24 (`cmake/qbFetchGoogleDeps.cmake:17`). Two integration modes are supported (`qb/CMakeLists.txt:25-28`): `add_subdirectory(path/to/qb)` for embedding, and `find_package(qb)` for an installed copy. Both yield the `qb::core` and `qb::io` aliases.
+The framework requires **CMake 3.24 or newer** (`qb/CMakeLists.txt:31`). 3.24 is the floor because the fetched dependencies use `FetchContent_Declare(... FIND_PACKAGE_ARGS ...)`, which integrates `find_package` into `FetchContent_MakeAvailable` and is only available from 3.24 (`cmake/qbFetchGoogleDeps.cmake:18`). Two integration modes are supported (`qb/CMakeLists.txt:25-28`): `add_subdirectory(path/to/qb)` for embedding, and `find_package(qb)` for an installed copy. Both yield the `qb::core` and `qb::io` aliases.
 
 ## Resolution classes
 
@@ -136,11 +136,11 @@ Consequences worth knowing:
 
 Fetched dependencies build cleanly from source with CMake, so qb can resolve them system-first and fall back to a pinned-tag source build. Three dependencies are fetchable: **GoogleTest**, **Google Benchmark**, and **zlib**.
 
-- **GoogleTest** — resolved in `qbFetchGoogleDeps.cmake:62-147` when tests **or benchmarks** are built: benchmark fixtures also need GoogleTest. Under `QB_SANITIZE` the system package is not a candidate unless explicitly forced: a GoogleTest compiled without the sanitizer disagrees with instrumented TUs on libc++'s container annotations, so the pinned tag is built with the same flags as every other target (`qbFetchGoogleDeps.cmake:53-61,109-112,198-206`); `QB_USE_SYSTEM_GTEST=ON` still forces the system package, with a warning saying what that buys (`qbFetchGoogleDeps.cmake:65-67`). Cache options are forced before the fetch: `BUILD_GMOCK=ON`, `INSTALL_GTEST=OFF`, and the gtest/gmock self-tests off (`qbFetchGoogleDeps.cmake:73-76`). On MSVC, `gtest_force_shared_crt=ON` (`qbFetchGoogleDeps.cmake:70-72`). When built from source under Clang/AppleClang, qb adds `-Wno-character-conversion` to the `gtest` target to silence a third-party `char8_t` warning (`qbFetchGoogleDeps.cmake:137-142`).
-- **Google Benchmark** — resolved in `qbFetchGoogleDeps.cmake:152-194`, only when `QB_BUILD_BENCHMARKS` is ON (off by default). Cache options forced before the fetch: `BENCHMARK_ENABLE_TESTING=OFF`, `BENCHMARK_DOWNLOAD_DEPENDENCIES=OFF` (`qbFetchGoogleDeps.cmake:162-163`).
+- **GoogleTest** — resolved in `qbFetchGoogleDeps.cmake:74-164` when tests **or benchmarks** are built: benchmark fixtures also need GoogleTest. Under `QB_SANITIZE` the system package is not a candidate unless explicitly forced: a GoogleTest compiled without the sanitizer disagrees with instrumented TUs on libc++'s container annotations, so the pinned tag is built with the same flags as every other target (`qbFetchGoogleDeps.cmake:65-73,124-127,220-228`); `QB_USE_SYSTEM_GTEST=ON` still forces the system package, with a warning saying what that buys (`qbFetchGoogleDeps.cmake:77-82`). Cache options are forced before the fetch: `BUILD_GMOCK=ON`, `INSTALL_GTEST=OFF`, and the gtest/gmock self-tests off (`qbFetchGoogleDeps.cmake:88-91`). On MSVC, `gtest_force_shared_crt=ON` (`qbFetchGoogleDeps.cmake:85-87`). When built from source under Clang/AppleClang, qb adds `-Wno-character-conversion` to the `gtest` target to silence a third-party `char8_t` warning (`qbFetchGoogleDeps.cmake:154-159`).
+- **Google Benchmark** — resolved in `qbFetchGoogleDeps.cmake:169-216`, only when `QB_BUILD_BENCHMARKS` is ON (off by default). Cache options forced before the fetch: `BENCHMARK_ENABLE_TESTING=OFF`, `BENCHMARK_DOWNLOAD_DEPENDENCIES=OFF` (`qbFetchGoogleDeps.cmake:182-183`).
 - **zlib** — resolved in `qbDependencies.cmake:169-234`, only when `QB_WITH_COMPRESSION` is ON (the default). zlib is searched with `find_package(ZLIB QUIET)` (through `_qb_find_zlib()`) first; if absent and `QB_DEPS_FETCH_FALLBACK` is ON, it is built from `madler/zlib` at `QB_ZLIB_GIT_TAG`. Because `madler/zlib` exposes `zlib`/`zlibstatic` but no `ZLIB::ZLIB` target, qb normalizes an `ZLIB::ZLIB` alias (`qbDependencies.cmake:186-194`). Resolving zlib defines `QB_HAS_COMPRESSION=1`; if it is requested but cannot be found or built, the build warns and forces `QB_WITH_COMPRESSION` off (`qbDependencies.cmake:231-233`) -- unless this build directory had found one that neither a build from source nor a parent project replaces: lost, it stops the configure (below).
 
-> Note: GoogleTest and Google Benchmark integrate `find_package` into the fetch through `FIND_PACKAGE_ARGS` (`qbFetchGoogleDeps.cmake:108-121,170-184`), so `QB_DEPS_FETCH_FALLBACK=OFF` makes them ignore the system entirely and always build from the pinned tag. zlib uses an explicit `find_package`-then-`FetchContent` sequence, so for zlib, `QB_DEPS_FETCH_FALLBACK=OFF` means "use the system package if present, otherwise disable compression" — it never reaches the source build. See [Resolution policy](#resolution-policy-qb_deps_fetch_fallback) for the exact behavior.
+> Note: GoogleTest and Google Benchmark integrate `find_package` into the fetch through `FIND_PACKAGE_ARGS` (`qbFetchGoogleDeps.cmake:123-138,190-206`), so `QB_DEPS_FETCH_FALLBACK=OFF` makes them ignore the system entirely and always build from the pinned tag. zlib uses an explicit `find_package`-then-`FetchContent` sequence, so for zlib, `QB_DEPS_FETCH_FALLBACK=OFF` means "use the system package if present, otherwise disable compression" — it never reaches the source build. See [Resolution policy](#resolution-policy-qb_deps_fetch_fallback) for the exact behavior.
 
 ### System-only dependencies
 
@@ -170,13 +170,13 @@ A `QB_HAS_*` flag drives the corresponding `QB_HAS_*=1` compile definition on qb
 
 | Setting | GoogleTest / Google Benchmark | zlib |
 |---|---|---|
-| `QB_DEPS_FETCH_FALLBACK=ON` (default) | Use the system package if `find_package` locates it; otherwise build the pinned tag from source. | Same: system if present, else build the pinned tag from source. |
+| `QB_DEPS_FETCH_FALLBACK=ON` (default) | Use the system package if `find_package` locates it; otherwise build the pinned tag from source. From source too under `QB_SANITIZE`, and in a Debug build with `cl` or `clang-cl` ([why](./building.md#microsofts-iterator-checks)). | Same: system if present, else build the pinned tag from source. |
 | `QB_DEPS_FETCH_FALLBACK=OFF` | **Always build the pinned tag from source** — the system package is ignored (no `FIND_PACKAGE_ARGS`). | Use the system package if present; otherwise compression is disabled (no source build is attempted). |
 | `QB_USE_SYSTEM_GTEST=ON` / `QB_USE_SYSTEM_BENCHMARK=ON` | Force `find_package(... CONFIG REQUIRED)` — require a system package, never fetch; configuration fails if missing. | (not applicable) |
 
-The mechanism: for GoogleTest and Google Benchmark, qb appends `FIND_PACKAGE_ARGS QUIET GLOBAL NAMES <pkg>` to the `FetchContent_Declare` **only when `QB_DEPS_FETCH_FALLBACK` is ON** (`qbFetchGoogleDeps.cmake:108-113,170-175`). With the argument present, `FetchContent_MakeAvailable` tries `find_package` first and falls back to the source build; without it, it always builds from source. The `QB_USE_SYSTEM_*` switches short-circuit this entirely with an explicit `find_package(... CONFIG REQUIRED)` (`qbFetchGoogleDeps.cmake:63-68,158-160`).
+The mechanism: for GoogleTest and Google Benchmark, qb appends `FIND_PACKAGE_ARGS QUIET GLOBAL NAMES <pkg>` to the `FetchContent_Declare` **only when `QB_DEPS_FETCH_FALLBACK` is ON** (`qbFetchGoogleDeps.cmake:123-130,190-197`). With the argument present, `FetchContent_MakeAvailable` tries `find_package` first and falls back to the source build; without it, it always builds from source. The `QB_USE_SYSTEM_*` switches short-circuit this entirely with an explicit `find_package(... CONFIG REQUIRED)` (`qbFetchGoogleDeps.cmake:75-83,175-180`).
 
-`QUIET` and `GLOBAL` are part of that argument list deliberately. CMake adds both by itself when they are absent — `QUIET` always, `GLOBAL` because qb sets `CMAKE_FIND_PACKAGE_TARGETS_GLOBAL` (`qbFetchGoogleDeps.cmake:48`) so that the imported targets stay visible inside the `qbm/*` subdirectories — but CMake 3.24.0 through 3.28.x splice them in with `list()` rather than `string()`, which joins them to the preceding bracket-quoted token with a `;` instead of a space and makes CMake fail to parse its own generated code:
+`QUIET` and `GLOBAL` are part of that argument list deliberately. CMake adds both by itself when they are absent — `QUIET` always, `GLOBAL` because qb sets `CMAKE_FIND_PACKAGE_TARGETS_GLOBAL` (`qbFetchGoogleDeps.cmake:49`) so that the imported targets stay visible inside the `qbm/*` subdirectories — but CMake 3.24.0 through 3.28.x splice them in with `list()` rather than `string()`, which joins them to the preceding bracket-quoted token with a `;` instead of a space and makes CMake fail to parse its own generated code:
 
 ```text
 CMake Error at .../Modules/FetchContent.cmake:1202:EVAL:1:
@@ -201,7 +201,7 @@ Four advanced cache variables pin the Git tag (or SHA) used for source builds (`
 Override at configure time:
 
 ```bash
-# src: derived from qb/cmake/qbConfig.cmake:116-121 + qbFetchGoogleDeps.cmake:115-121
+# src: derived from qb/cmake/qbConfig.cmake:116-121 + qbFetchGoogleDeps.cmake:132-138
 cmake -B build -S . -DQB_GOOGLETEST_GIT_TAG=v1.14.0
 ```
 
@@ -210,7 +210,7 @@ cmake -B build -S . -DQB_GOOGLETEST_GIT_TAG=v1.14.0
 The default already prefers a system package when present. To **require** a system GoogleTest/Benchmark and fail (never fetch) when it is absent:
 
 ```bash
-# src: derived from qb/cmake/qbFetchGoogleDeps.cmake:63-68,158-160
+# src: derived from qb/cmake/qbFetchGoogleDeps.cmake:75-83,175-180
 cmake -B build -S . \
   -DQB_USE_SYSTEM_GTEST=ON \
   -DQB_USE_SYSTEM_BENCHMARK=ON
@@ -234,7 +234,7 @@ In every case, QUIC additionally requires `QB_HAS_SSL` — without OpenSSL, QUIC
 
 ## Source layout of fetched dependencies
 
-When a fetchable dependency is built from source, `FetchContent` places its tree under the build directory, for example `build/_deps/googletest-src`, `build/_deps/googlebenchmark-src`, and `build/_deps/zlib-src` (the exact path follows the `FetchContent` naming convention). A system package, by contrast, leaves no `_deps` entry — the per-dependency status message states which path was taken (`qbFetchGoogleDeps.cmake:124-128,186-190`).
+When a fetchable dependency is built from source, `FetchContent` places its tree under the build directory, for example `build/_deps/googletest-src`, `build/_deps/googlebenchmark-src`, and `build/_deps/zlib-src` (the exact path follows the `FetchContent` naming convention). A system package, by contrast, leaves no `_deps` entry — the per-dependency status message states which path was taken (`qbFetchGoogleDeps.cmake:141-145,208-212`).
 
 ## Offline and CI builds
 
