@@ -41,6 +41,7 @@
 #include <qb/io/async.h>
 #include <qb/io/protocol/text.h>
 #include <qb/io/tcp/ssl/error.h>
+#include "../../shared/loopback_fixture.h"
 
 namespace program_transport_names_test {
 
@@ -454,7 +455,7 @@ TYPED_TEST(ProgramTransportNames, AreNotCalledByAnExtraction) {
     EXPECT_TRUE(socket.is_open());
     EXPECT_EQ(socket.write("kept\n", 5), 5);
     char octets[8];
-    EXPECT_EQ(peer.read(octets, sizeof octets), 5);
+    EXPECT_EQ(qb::io::test::read_some_within(peer, octets, sizeof octets), 5);
     EXPECT_EQ(asked, 0);
 }
 
@@ -869,7 +870,7 @@ TYPED_TEST(ProgramTransportNamesOfAWriteCap, IsTheTransportsOrTheSessions) {
     ASSERT_EQ(peer.write("line\n", 5), 5);
     ASSERT_TRUE(this->runs_until([&] { return session.lines == 1 && session.out().empty(); }));
     char octets[8];
-    EXPECT_EQ(peer.read(octets, sizeof octets), 5);
+    EXPECT_EQ(qb::io::test::read_some_within(peer, octets, sizeof octets), 5);
     session.publish("12345678");
     EXPECT_EQ(session.disconnection_reason(), 0) << "the cap's own octets";
     session.publish("9");
