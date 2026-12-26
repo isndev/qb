@@ -27,6 +27,7 @@
  *     value is in, cleared, destroyed with the map or moved over once nothing names it; clear() and the destructor
  *     allocate nothing; a key that cannot be assigned still evicts; a put() out of memory leaves a map that works on.
  *   - a put() that throws, whatever threw, leaves for each key the old reply or the new one, within the capacity.
+ *   - what a key's equality throws leaves `contains` as it leaves `find`.
  *   - a reply whose type says it dies quietly leaves the map the same: a model of it, and what throws, agree.
  */
 
@@ -904,4 +905,40 @@ TEST(DedupMap, AQuietReplyIsNeverLeftEmptyByAPutThatThrows) {
             if (!refused)
                 break;
         }
+}
+
+namespace throwing_equality_test {
+struct Refused {};
+struct Key {
+    int                value;
+    static inline bool throws = false;
+
+    friend bool
+    operator==(Key const &a, Key const &b) {
+        if (throws)
+            throw Refused{};
+        return a.value == b.value;
+    }
+};
+} // namespace throwing_equality_test
+
+template <>
+struct std::hash<throwing_equality_test::Key> {
+    std::size_t
+    operator()(throwing_equality_test::Key const &key) const noexcept {
+        return static_cast<std::size_t>(key.value);
+    }
+};
+
+/// `contains` was noexcept and ended the process there (Huly QB-1284).
+TEST(DedupMap, WhatAKeysEqualityThrowsLeavesEveryLookup) {
+    using throwing_equality_test::Key;
+    qb::dedup_map<Key, int> cache(4);
+    cache.put(Key{1}, 10);
+    Key::throws = true;
+    EXPECT_THROW((void) cache.find(Key{1}), throwing_equality_test::Refused);
+    EXPECT_THROW((void) cache.contains(Key{1}), throwing_equality_test::Refused);
+    Key::throws = false;
+    EXPECT_TRUE(cache.contains(Key{1}));
+    EXPECT_FALSE(cache.contains(Key{2}));
 }

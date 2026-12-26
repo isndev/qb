@@ -191,9 +191,9 @@ public:
         guard.of = nullptr;
     }
 
-    /** @brief True if `key` is cached (does not promote it). */
+    /** @brief True if `key` is cached (does not promote it). Throws what the key's hash or its equality throws. */
     [[nodiscard]] bool
-    contains(const Key &key) const noexcept {
+    contains(const Key &key) const {
         return _index.find(key) != _index.end();
     }
 
