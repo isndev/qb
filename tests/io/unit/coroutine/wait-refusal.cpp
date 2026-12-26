@@ -524,8 +524,9 @@ awaited_again() {
             handle_of(coroutine).resume();
         } else
             wait.end();
-        while (!saw.ended && coro_scheduler().has_work())
-            listener::current.run(EVRUN_ONCE);
+        // A wait that never ends fails the case: a timer of an hour keeps the loop at work whatever happens.
+        for (auto const late = std::chrono::steady_clock::now() + 5s; !saw.ended && std::chrono::steady_clock::now() < late;)
+            listener::current.run_once_for(10ms);
         settle();
         EXPECT_TRUE(saw.ended);
         EXPECT_EQ(wait.ran, Wait::runs_in_all);
