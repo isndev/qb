@@ -883,8 +883,9 @@ public:
             // with no cancel): the detached task_runner still holds `state` and would later
             // queue the continuation of our freed frame. Tear it down and null
             // the continuation so nothing resumes a dead frame. This mirrors the cancel hook's
-            // teardown; the task_done guard makes it a no-op on normal completion / after a cancel.
-            if (state && !state->task_done) {
+            // teardown; the task_done guard makes it a no-op on normal completion / after a cancel. A wait that never
+            // began -- its start was refused memory -- leaves the operation its task: it may be awaited again.
+            if (!state->task_done && state->continuation.handle) {
                 state->task_done           = true;
                 state->continuation.handle = {};
                 // Destroy the runner FIRST (inner_task's continuation_ points at the runner frame),
@@ -1040,7 +1041,7 @@ public:
             // Destroyed while the inner op is still in flight (when_any/race loser reclaim, no
             // cancel): tear down the detached runner + inner task and null the continuation so the
             // runner's late completion cannot resume our freed frame. See the non-void overload.
-            if (state && !state->task_done) {
+            if (!state->task_done && state->continuation.handle) {
                 state->task_done           = true;
                 state->continuation.handle = {};
                 if (state->runner_handle)

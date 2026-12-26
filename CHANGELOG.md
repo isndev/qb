@@ -1069,8 +1069,8 @@ policy.
   read-write lock, an event, a latch, a barrier and a `shared_task` begin in several steps. Refused at one of them, the
   `co_await` threw and left the others done: a branch already started woke the coroutine later, while it waited for
   something else, and an awaiter kept in a local could not be awaited again; in 3.3.0 too. The steps are undone now, no
-  branch has run, and the same awaiter can be awaited again. `recv_for()` and `send_for()` return a `task`, which has
-  ended with the exception: the call is made again.
+  branch has run, and the same awaiter can be awaited again; so can the operation `make_cancellable()` returned, kept in
+  a local. `recv_for()` and `send_for()` return a `task`, which has ended with the exception: the call is made again.
 
 - **`qb::Spawner` answers when there is no memory to wait for the actor it made (Huly QB-1306).** The actor existed and
   its asker heard nothing before its deadline; it is told of the actor as it is, as it is when the `Spawner` ends.
