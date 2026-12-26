@@ -27,7 +27,8 @@
 
 #include <cstring> // For std::memset
 #include <functional>
-#include <new>     // std::launder
+#include <new> // std::launder
+#include <string_view>
 #include <utility> // std::forward
 
 #if defined(QB_HAS_COMPRESSION)
@@ -47,7 +48,7 @@
 #define _XPLATSTR(x) x
 
 static bool
-iequals(const std::string &a, const std::string &b) {
+iequals(std::string_view a, std::string_view b) {
     return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](char ca, char cb) {
         // Cast to unsigned char: tolower() with a negative
         // char is UB per the C standard.
@@ -735,17 +736,28 @@ decompress_factories() {
 
 bool
 supported() {
-    return !compress_factories().empty();
+#if defined(QB_HAS_COMPRESSION)
+    return true;
+#else
+    return false;
+#endif
 }
 
 bool
-algorithm::supported(const std::string &algorithm) {
-    for (auto &factory : compress_factories()) {
-        if (iequals(algorithm, factory->algorithm())) {
-            return true;
-        }
-    }
-
+algorithm::supported([[maybe_unused]] const std::string &algorithm) {
+    // The names of the tables above, and not the tables, which the first to need them builds: a question asks for no memory.
+#if defined(QB_HAS_COMPRESSION)
+    if (iequals(algorithm, GZIP) || iequals(algorithm, DEFLATE))
+        return true;
+#if defined(QB_HAS_ZSTD)
+    if (iequals(algorithm, ZSTD))
+        return true;
+#endif
+#if defined(QB_HAS_BROTLI)
+    if (iequals(algorithm, BROTLI))
+        return true;
+#endif
+#endif // QB_HAS_COMPRESSION
     return false;
 }
 

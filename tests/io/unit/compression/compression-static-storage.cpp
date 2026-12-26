@@ -18,10 +18,13 @@
  * compression options for one, kept an empty list of encodings for its whole life -- and a destructor that compressed at
  * exit read a table already destroyed.
  *
+ * Whether an algorithm is supported is a question: it asks for no memory, the first time as any other.
+ *
  * This file is linked before the static library, so its objects come first and its destructors last. With a shared
  * library the library's initialisers run first, and the cases hold there without proving anything.
  */
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -31,6 +34,17 @@
 #include <gtest/gtest.h>
 
 #include <qb/io/compression.h>
+#include "qb_test_global_allocation.h"
+
+namespace compression_static_storage_test {
+std::size_t made = 0; ///< allocations of the process, for what is asked before main: one thread
+} // namespace compression_static_storage_test
+
+bool
+qb::test::global_allocation::admit(std::size_t) noexcept {
+    ++compression_static_storage_test::made;
+    return true;
+}
 
 namespace compression_static_storage_test {
 
@@ -77,6 +91,14 @@ all_serve() {
     return !builtin::algorithm::supported("no such algorithm");
 }
 
+/// What the first questions of the process ask of the allocator: nothing, the tables being built by the first to need them.
+const std::size_t asked_by_the_first_questions = [] {
+    const std::string gzip(builtin::algorithm::GZIP), other("no such algorithm");
+    const auto        before = compression_static_storage_test::made;
+    const bool        right  = builtin::supported() && builtin::algorithm::supported(gzip) && !builtin::algorithm::supported(other);
+    return right ? compression_static_storage_test::made - before : std::size_t(-1);
+}();
+
 // Before main: the initialiser of this file.
 const bool served_before_main = all_serve();
 
@@ -93,6 +115,12 @@ struct after_main {
     }
 };
 const after_main destroyed_after_main;
+
+TEST(CompressionStaticStorage, WhetherAnAlgorithmIsSupportedAsksForNoMemory) {
+    if (!qb::test::global_allocation::replaced)
+        GTEST_SKIP() << "this sanitizer's runtime defines every global allocation form: none is counted";
+    EXPECT_EQ(asked_by_the_first_questions, 0u);
+}
 
 TEST(CompressionStaticStorage, AnObjectMadeBeforeMainFindsEveryAlgorithm) {
     EXPECT_TRUE(served_before_main);
