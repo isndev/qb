@@ -1083,7 +1083,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
 - **A port is shared only by name (3.3): `listen(ep, qb::io::tcp::listen_options{.reuse_port = true})`.**
   _(tcp/listener.h:32-46)_ Every listener that asks shares the port and, on Linux, the kernel balances the accept
   across them -- one listener per core, each serving its own connections. Windows refuses the listen with
-  `ENOPROTOOPT`, from `reuse_port` _(sys__socket.cpp:506-513)_; `socket::reuse_address` sets `SO_REUSEADDR` only.
+  `ENOPROTOOPT`, from `reuse_port` _(sys__socket.cpp:540-547)_; `socket::reuse_address` sets `SO_REUSEADDR` only.
 - **OCSP goes through the Context too (3.3): `on_ocsp_staple` (server) / `on_ocsp_response` (client).** The
   client check asks every server for a staple and judges it through `OcspContext` (`response()` DER, `native()`
   for `OCSP_basic_verify`); `false` fails the handshake, an empty response means nothing was stapled. A typed
@@ -1328,7 +1328,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   event/disconnected.h:51-57; quic/endpoint.h:390-467; quic/io_handler.h:909-998)_
 - **Server bind is exclusive on Windows.** `socket::pserve` sets `SO_EXCLUSIVEADDRUSE` on Windows (`#ifdef _WIN32`)
   so an in-use bind fails fast with `WSAEADDRINUSE` and no other process can hijack/shadow the port; POSIX keeps
-  `SO_REUSEADDR` (TIME_WAIT rebind). _(sys__socket.cpp:474-495)_
+  `SO_REUSEADDR` (TIME_WAIT rebind). _(sys__socket.cpp:508-529)_
 - **`compression.h` hard-`#error`s without `QB_HAS_COMPRESSION`; `crypto.h` does not — its OpenSSL gate is
   per-member.** Including `crypto.h` in a no-SSL build compiles: `qb::crypto` still declares everything that
   needs no OpenSSL (the hex codec the pgsql `bytea` wire format depends on), and the OpenSSL-only members are

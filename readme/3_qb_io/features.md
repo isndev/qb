@@ -61,7 +61,7 @@ Two limits to know before you plan around this layer. **Cancellation is opt-in p
 
 Cross-platform sockets, the buffered transports built on them, and addressing.
 
-- **Socket API (`qb::io::socket`)** — a cross-platform (POSIX and Winsock) abstraction over raw socket descriptors.
+- **Socket API (`qb::io::socket`)** — a cross-platform (POSIX and Winsock) abstraction over raw socket descriptors. The constructor and the destructor of a global object open a socket and resolve a name as `main` does: on Windows the first call that needs Winsock starts it, and qb-io does not end it (3.4, Huly QB-1331).
 - **TCP (`qb::io::tcp::socket`, `qb::io::tcp::listener`)** — connection-oriented client and server primitives. Asynchronous connect via `qb::io::async::tcp::connect` and accept via `qb::io::async::tcp::acceptor`; buffered framing via `qb::io::transport::tcp`.
 - **UDP (`qb::io::udp::socket`)** — connectionless datagram sockets with multicast group membership and per-peer endpoint tracking (`qb::io::transport::udp::identity`); buffered datagram I/O via `qb::io::transport::udp`.
 - **Addressing** — `qb::io::endpoint` represents IPv4, IPv6, and Unix-domain addresses; `qb::io::uri` parses and manipulates RFC 3986 URIs; the `qb::io::socket::resolve` family performs synchronous hostname resolution over `getaddrinfo` (`resolve`, `resolve_v4`, `resolve_v6`).

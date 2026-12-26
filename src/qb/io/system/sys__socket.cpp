@@ -31,6 +31,7 @@
 #include <stdio.h>
 #endif
 #include <algorithm>
+#include <atomic>
 #include <cstring> // For memset
 #include <cstdlib> // For strerror
 #include <cstdint>
@@ -119,6 +120,37 @@ suppress_sigpipe(socket_type s) {
 #endif
 }
 
+#if defined(_WIN32)
+// Winsock serves no call before WSAStartup(). Only an object of this file with static storage made it: a global object of the
+// program, constructed before that one, opened no socket and resolved no name (10093, WSANOTINITIALISED; Huly QB-1331).
+// Each call that needs Winsock asks for its start now: a socket's creation, a name's resolution, the host's own addresses.
+// Every other call is about a socket, which says Winsock was started. A constant from the start, never destroyed: a flag any
+// thread reads at any moment of the process.
+constinit std::atomic<bool> winsock_started{false};
+
+// Out of line and without a lock: two threads that come first both start it, and Winsock counts its starts. A start refused
+// is not kept: the next call asks again. Never ended by WSACleanup(), which would close the sockets of an object destroyed
+// after this file's: they are the system's to close, with the process.
+QB_NOINLINE QB_COLD int
+start_winsock() noexcept {
+    WSADATA   about;
+    const int refused = ::WSAStartup(MAKEWORD(2, 2), &about);
+    if (refused == 0)
+        winsock_started.store(true, std::memory_order_release);
+    else
+        ::WSASetLastError(refused); // WSAStartup() returns its error and leaves none
+    return refused;
+}
+
+// 0 when Winsock is started, by this call when no other did; else why it is not, the thread's last error too.
+[[nodiscard]] inline int
+winsock_refused() noexcept {
+    if (winsock_started.load(std::memory_order_acquire)) [[likely]]
+        return 0;
+    return start_winsock();
+}
+#endif
+
 // A socket qb opens or accepts is not given to a program this process launches (Huly QB-1284). A child that had them kept,
 // once this process was gone, the port of its listener and the connections of its peers, who did not see their end; on
 // Windows it kept the port of a listener this process had closed, too. A socket the program gives qb stays as it is.
@@ -130,6 +162,8 @@ suppress_sigpipe(socket_type s) {
 socket_type
 open_kept_here(int af, int type, int protocol) {
 #if defined(_WIN32)
+    if (winsock_refused() != 0) [[unlikely]]
+        return invalid_socket;
     return ::WSASocketW(af, type, protocol, nullptr, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
 #elif defined(SOCK_CLOEXEC)
     return ::socket(af, type | SOCK_CLOEXEC, protocol);
@@ -592,6 +626,8 @@ socket::traverse_local_address(std::function<bool(const ip::endpoint &)> handler
       at unix/linux the gethostname always return "localhost"
       */
 #if defined(_WIN32)
+    if (winsock_refused() != 0)
+        return;
     char hostname[256] = {0};
     ::gethostname(hostname, sizeof(hostname));
 
@@ -761,6 +797,8 @@ socket::open_ex(int af, int type, int protocol) {
     if (invalid_socket == this->fd) {
         invalidate_peer_ip();
         SOCKET sock = open_kept_here(af, type, protocol);
+        if (sock == INVALID_SOCKET) // the questions below would replace the error that says why (Huly QB-1331)
+            return false;
 
         DWORD dwBytes = 0;
         if (nullptr == __accept_ex) {
@@ -1537,8 +1575,14 @@ socket::tcp_rtt(socket_type s) {
     return 0;
 }
 
-void
-socket::init_ws32_lib(void) {}
+int
+socket::init_ws32_lib(void) {
+#if defined(_WIN32)
+    return winsock_refused();
+#else
+    return 0;
+#endif
+}
 
 int
 socket::get_last_errno(void) {
@@ -1671,7 +1715,7 @@ static_assert(sizeof(power_throttling_state) == sizeof(PROCESS_POWER_THROTTLING_
 // Windows that does not know the bit (before Windows 11, which honoured the request anyway) refuses the call: its
 // failure is ignored. Both functions are resolved at run time, as ev_win32.c resolves
 // GetSystemTimePreciseAsFileTime, so the library still loads where kernel32 lacks them. A process-wide policy kept for
-// the process's life: ~ws2_32_gc ends the period, not the opt-out. A program that writes its own power throttling after
+// the process's life: ~windows_process ends the period, not the opt-out. A program that writes its own power throttling after
 // qb-io's static initialisation replaces this one unless its control mask carries the bit.
 void
 opt_out_of_timer_resolution_throttling() noexcept {
@@ -1696,11 +1740,12 @@ opt_out_of_timer_resolution_throttling() noexcept {
     (void) set(::GetCurrentProcess(), process_power_throttling, &state, sizeof(state));
 }
 
-struct ws2_32_gc {
-    WSADATA dat = {0};
-
-    ws2_32_gc(void) {
-        WSAStartup(0x0202, &dat);
+// What qb-io asks of the process as it is initialized, in a program that opens no socket too.
+struct windows_process {
+    windows_process() noexcept {
+        // qb's own calls start Winsock when they come first; a program that calls it by itself finds it started from main()
+        // on, as it always did. Refused here, it is refused again to the first call that needs it, which says so.
+        (void) qb::io::socket::init_ws32_lib();
         // Raise the system timer resolution to 1ms. By default Windows quantizes
         // timers, Sleep() and the wait timeouts used by the event loop (select /
         // GetQueuedCompletionStatusEx) to ~15.6ms. That coarse granularity rounds
@@ -1712,15 +1757,12 @@ struct ws2_32_gc {
         opt_out_of_timer_resolution_throttling();
         timeBeginPeriod(1);
     }
-    ~ws2_32_gc(void) {
-        timeEndPeriod(1);
-#ifndef QB_HAS_SSL
-        WSACleanup();
-#endif // QB_HAS_SSL
+    ~windows_process() {
+        timeEndPeriod(1); // and Winsock stays started: start_winsock() says why
     }
 };
 
-ws2_32_gc __ws32_lib_gc;
+windows_process this_windows_process;
 } // namespace
 #endif
 

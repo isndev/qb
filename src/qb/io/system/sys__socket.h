@@ -1504,10 +1504,15 @@ public:
 
 public:
     /**
-     * @brief this function just for windows platform
+     * @brief Starts Windows' socket library, Winsock, unless it is started; nothing to do on another system
      *
+     * A call of qb's that needs Winsock starts it, at any moment of the process: the constructor of a global object opens a
+     * socket and resolves a name as main() does (3.4, Huly QB-1331). It is for a program that calls Winsock itself from
+     * such a constructor; from main() on, qb-io has started it.
+     *
+     * @return 0, or the error of WSAStartup(), then the thread's last error too; the next call asks again (void in 3.3)
      */
-    QB__DECL static void init_ws32_lib();
+    QB__DECL static int init_ws32_lib();
 
     QB__DECL static int  get_last_errno();
     QB__DECL static void set_last_errno(int error);
@@ -1622,7 +1627,8 @@ public:
      * @param af Address family (AF_INET, AF_INET6)
      * @param flags Flags for getaddrinfo
      * @param socktype Socket type (SOCK_STREAM, SOCK_DGRAM)
-     * @return getaddrinfo()'s answer: 0, or an EAI_* code (EAI_NONAME for an empty name) -- not a count (3.4)
+     * @return getaddrinfo()'s answer: 0, or an EAI_* code (EAI_NONAME for an empty name) -- not a count (3.4); on Windows
+     *         init_ws32_lib()'s error when Winsock does not start
      */
     template <typename _Fty>
     inline static int
@@ -1640,6 +1646,10 @@ public:
             snprintf(buffer, QB_MAX_CHAR_USHORT, "%u", port);
             service = buffer;
         }
+#if defined(_WIN32)
+        if (const int refused = socket::init_ws32_lib(); refused != 0) // it resolves nothing before its start (Huly QB-1331)
+            return refused;
+#endif
         int error = hostname && !*hostname ? EAI_NONAME : getaddrinfo(hostname, service, &hint, &answerlist); // 3.4, QB-1284
         if (nullptr == answerlist)
             return error;

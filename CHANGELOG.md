@@ -1034,6 +1034,14 @@ policy.
   ECONNABORTED when it left none. An awaited `starttls_connect()` resumes without a socket, and its `error()` says the
   same.
 
+- **A global object opens a socket or resolves a name on Windows, before `main` and after it (Huly QB-1331).** Linked
+  with qb's static library, a program that did either from the constructor of a global object was refused:
+  `socket::open()`, `tcp::socket::init()` and `udp::socket::init()` failed with 10093 (WSANOTINITIALISED), and no name
+  resolved. qb-io started Winsock from an object of its own, constructed later. In a build without TLS that object also
+  ended Winsock at exit, which closed the sockets of the objects destroyed after it. 3.3.0 does the same. The first call
+  that needs Winsock starts it now, and qb-io does not end it. When Windows refuses to start it, the call leaves Windows'
+  error as the last error, and the next call tries again; `open_ex()` keeps the reason of any refusal.
+  `socket::init_ws32_lib()`, which did nothing, starts Winsock and returns 0 or that error.
 - **Compression serves an object made before `main` (Huly QB-1284).** Linked with qb's static library, a program that
   asked for an algorithm from an object at namespace scope found none: `algorithm::supported("gzip")` was false and
   `make_compressor("gzip")` null, and HTTP compression options made there kept an empty list and never compressed. One

@@ -406,6 +406,11 @@ if(QB_WITH_LOGGING)
     qb_add_test(MODULE qb-io TIER unit NAME logger-before-main-own SOURCES core/logger-before-main.cpp DEPENDS ${PROJECT_NAME}
                 DEFINES QB_TEST_OWN_LOG)
 endif()
+# winsock-start (Huly QB-1331): a Winsock that does not start says why to each call that needs it. It answers qb-io's
+# WSAStartup() itself, in the import table's place: a static qb-io alone, and the name that entry has on a 64-bit target.
+if(WIN32 AND NOT QB_BUILD_SHARED_LIBS AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    qb_add_test(MODULE qb-io TIER unit NAME winsock-start SOURCES core/winsock-start.cpp DEPENDS ${PROJECT_NAME})
+endif()
 # target-arch (Huly QB-1004): QB_ARCH / QB_ARCH_ARM64 and the definitions follow the COMPILER's target -- an MSVC-family
 # compiler's CMAKE_CXX_COMPILER_ARCHITECTURE_ID, else CMAKE_SYSTEM_PROCESSOR -- not the host's processor. A languageless
 # fixture CONFIGURED with the toolchain identity fabricated per case, like find-gperftools: no compiler, no build.
