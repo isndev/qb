@@ -395,7 +395,7 @@ deadline_in([[maybe_unused]] qb::ScopedCoroContext ctx, qb::duration dur) noexce
     return deadline{qb::detail::pass_mono_nanos() + (dur.count() > 0 ? static_cast<std::uint64_t>(dur.count()) : 0u)}; // never a date: no check
 }
 
-/** @brief Time left until `dl` on the core's monotonic sample of this pass (clamped to zero — never negative). */
+/** @brief Time left until `dl` on this pass's monotonic sample, zero once spent. A timeout of zero is no limit: test it before that. */
 [[nodiscard]] inline qb::duration
 remaining(deadline dl, [[maybe_unused]] qb::ScopedCoroContext ctx) noexcept {
     const auto now = qb::detail::pass_mono_nanos();

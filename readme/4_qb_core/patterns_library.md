@@ -229,7 +229,8 @@ spawn([mkt](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
 ```cpp
 spawn([fast](qb::ScopedCoroContext c) -> qb::io::async::task<void> {
     const auto dl = qb::deadline_in(c, 100ms);            // whole budget
-    // remaining(dl, c) reads back exactly 100'000'000 ns in the same loop pass (one monotonic sample a pass).
+    // remaining(dl, c) reads back exactly 100'000'000 ns in the same loop pass. Zero there is a SPENT budget, and no limit to a call that
+    // takes a timeout: test it before you pass it on, as ask_by does.
 
     try {                                                  // already-spent budget → fail fast
         (void) co_await qb::ask_by(c, fast, Probe{5}, qb::deadline{0});
