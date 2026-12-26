@@ -213,10 +213,10 @@ public:
      * @param dest Pointer to the buffer for received data.
      * @param len Maximum number of bytes to read.
      * @param peer Output parameter for the sender's endpoint.
-     * @param timeout Maximum time to wait for data. If the timeout expires before data arrives,
-     *                an error (typically `ETIMEDOUT` or equivalent) is returned.
-     * @return Number of bytes read, or a negative value on error or timeout.
-     * @details Uses `qb::io::socket::recv_n` which internally uses `select` for timeout handling.
+     * @param timeout Maximum time to wait for a datagram.
+     * @return Number of bytes read, `-ETIMEDOUT` when none came within `timeout`, -1 on another error.
+     * @details Waits for the socket to be readable, then reads one datagram. The socket is non-blocking meanwhile, and
+     *          gets back the mode it had.
      */
     int read_timeout(void *dest, std::size_t len, qb::io::endpoint &peer, const qb::duration &timeout) const noexcept;
 
