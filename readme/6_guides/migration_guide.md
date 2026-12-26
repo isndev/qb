@@ -766,6 +766,7 @@ Then read the two tables. The first holds what stops your build, with the edit t
 | the same of a QUIC session named `id()`, `connection_id()`, `append()`, `process()` or `dispose()` | qb answers these itself | rename the member |
 | `ch.register_select_waiter(state, idx)` on a `qb::io::async::channel`, in an awaiter of yours | the node and the state are the caller's: the channel keeps no share of them | a `channel<T>::select_entry entry` beside the state, `ch.register_select_waiter(entry, *state, idx)`, and `ch.unregister_select_waiter(entry)` before either goes away |
 | OpenSSL older than 3.0, LibreSSL, BoringSSL or AWS-LC | qb never compiled with them; the configure now says so | OpenSSL 3.0 or later |
+| in a Debug build with `cl` or `clang-cl`, a static C++ library, or a source built outside qb's CMake targets, at Microsoft's default `_ITERATOR_DEBUG_LEVEL` | qb is compiled at level 0, so that an event may hold a `std::vector` by value in Debug too; the linker answers `LNK2038`, qb's headers an `#error` | `_ITERATOR_DEBUG_LEVEL=0` for the whole program: [the three cases](../7_reference/building.md#microsofts-iterator-checks). Release does not change |
 | `find_package(qb)` beside an OpenSSL of another major than qb's, or a libngtcp2 older than the one qb was built with | the program failed at its link or when it ran; qb now reports itself not found, with the reason | the command that the message gives, or build qb again |
 
 ### 6.2 Functions that may now throw
@@ -807,6 +808,8 @@ Four functions that judge something no longer answer "refused" when they could n
 | `PubSub::subscribe()` with an id of another core | was added, and dropped later without a word | returns `false` | add a bus on that core |
 | `endpoint` of a Unix path too long for an address | `true`, and it named another socket | `false`; `path_too_long()` tells it from an empty one | test the endpoint |
 | an event that holds a `std::deque`, a `std::map`, a `std::list`, an unordered container or a `std::function` by value | the pages allowed it | unchanged in the code, and wrong with one standard library or another | hold it behind a smart pointer: [the table](../4_qb_core/messaging.md#payloads-must-be-trivially-relocatable-not-merely-copyable) |
+| a C++ DLL compiled in Debug at Microsoft's default `_ITERATOR_DEBUG_LEVEL`, whose functions take or return standard containers | laid them out as your program did | lays them out otherwise, and nothing tells: memory is corrupted | compile the DLL with `_ITERATOR_DEBUG_LEVEL=0` |
+| in a Debug build with `cl` or `clang-cl`, an iterator used after its container changed | stopped on an assertion | is not detected; an index out of range still is | `-DQB_ENABLE_MSVC_ITERATOR_DEBUG=ON` keeps Microsoft's checks, and then no event may hold a container by value |
 
 ### 6.4 The modules
 
