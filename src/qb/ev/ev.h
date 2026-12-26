@@ -673,8 +673,8 @@ ev_is_default_loop (void) EV_NOEXCEPT
     /* you can actually call it at any time, anywhere :) */
     EV_DECLARE_(void, ev_loop_fork, (EV_P) EV_NOEXCEPT, (EV_A));
 
-    /* backend in use by loop -- now: an io_uring or linux aio loop refused one of its calls answers EVBACKEND_EPOLL
-       from its next pass on, so the answer can change during a loop's life */
+    /* backend in use by loop -- now: an io_uring or linux aio loop refused one of its calls goes on as an epoll loop and
+       answers EVBACKEND_EPOLL once it has changed, so the answer can change during a loop's life */
     EV_DECLARE_(unsigned int, ev_backend, (EV_P) EV_NOEXCEPT, (EV_A));
 
     EV_DECLARE_(void, ev_now_update, (EV_P) EV_NOEXCEPT, (EV_A)); /* update event loop time */
