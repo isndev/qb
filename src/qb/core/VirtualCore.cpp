@@ -40,7 +40,7 @@
 #include <qb/system/time.h>
 
 namespace qb {
-VirtualCore::VirtualCore(CoreId const id, SharedCoreCommunication &engine) noexcept
+VirtualCore::VirtualCore(CoreId const id, SharedCoreCommunication &engine)
     : _index(id)
     , _resolved_index(engine._core_set.resolve(id))
     , _engine(engine)
@@ -76,6 +76,17 @@ VirtualCore::VirtualCore(CoreId const id, SharedCoreCommunication &engine) noexc
     }(static_cast<std::tuple<detail::WatchRequest, detail::UnwatchRequest, detail::WatchDown, detail::CoreStopping> *>(nullptr));
 }
 
+namespace {
+// What a core that ends still owes a peer, straight into its mailbox: a full ring empties, or its reader stops. This core says
+// first that it stops: two cores that end together do not wait for each other.
+void
+send_at_the_end(SharedCoreCommunication &engine, CoreId const from, CoreId const to, Event const &event) noexcept {
+    engine.mark_core_stopped(from);
+    while (!engine.is_core_stopped(to) && !engine.send(from, event))
+        std::this_thread::yield();
+}
+} // namespace
+
 VirtualCore::~VirtualCore() noexcept {
     _tearing_down = true;
     // This runs while Main still keeps the owning-thread TLS context, router,
@@ -101,7 +112,6 @@ VirtualCore::~VirtualCore() noexcept {
             for (auto &buckets : activation.stash)
                 _router.dispose(*reinterpret_cast<Event *>(buckets.data()));
         }); // the activation, its frame with it, dies here, out of the table
-        _dying_with_frame.clear();
     };
     drain_activations();
 
@@ -123,10 +133,15 @@ VirtualCore::~VirtualCore() noexcept {
                 removeActor(actor->id(), DownReason::core_stopped);
             }
     assert(_actor_count == 0 && _activating.empty());
+    if (_pending_withdrawals)
+        __finish_withdrawals__();
 
     // Pipes contain placement-constructed events. Freeing their segments alone
     // loses non-trivial payloads (including a self-push from failed onInit).
-    for (auto &pipe : _pipes) {
+    // What an exception left there is not sent, but for the withdrawals of a watch: the
+    // target's core would keep the registration of a watcher that is gone.
+    for (std::size_t to = 0; to < _pipes.size(); ++to) {
+        auto &pipe = _pipes[to];
         for (auto segment = pipe.front(); !segment.empty(); segment = pipe.front()) {
             auto       *cur = segment.data();
             auto *const end = cur + segment.size();
@@ -135,6 +150,8 @@ VirtualCore::~VirtualCore() noexcept {
                 const auto width = event.bucket_size;
                 if (unlikely(width == 0))
                     break; // malformed width: no safe way to find following events
+                if (unlikely(event.getID() == Event::type_to_id<detail::UnwatchRequest>()))
+                    send_at_the_end(_engine, _resolved_index, static_cast<CoreId>(to), event);
                 _router.dispose(event);
                 cur += width;
             }
@@ -185,10 +202,19 @@ void
 VirtualCore::__install_id_pool__(detail::ActorIdPool &pool) {
     _ids       = pool.take();
     _ids_owner = &pool;
+    __reserve_removals__(_ids.slot_count());
     if (_ids.ordinary_slot_count() != 0)
         allocator::detail::region_resize(_actors, _ids.ordinary_slot_count(), ActorId::MaxOrdinarySlot + 1u);
     if (_ids.service_slot_count() != 0)
         allocator::detail::region_resize(_service_actors, _ids.service_slot_count(), std::numeric_limits<ServiceId>::max());
+}
+
+// Room for a kill of every actor admitted, so that a kill asks for no memory. In both queues: the reap swaps them, and a kill
+// may come from a constructor or a destructor.
+void
+VirtualCore::__reserve_removals__(std::size_t const count) {
+    allocator::detail::region_reserve(_actor_to_remove, count, ActorId::BroadcastSid);
+    allocator::detail::region_reserve(_actor_remove_batch, count, ActorId::BroadcastSid);
 }
 
 void
@@ -196,11 +222,13 @@ VirtualCore::__prepare_actor_slot__(ActorId const id) {
     auto             &bank  = id.is_service() ? _service_actors : _actors;
     const std::size_t slot  = id.is_service() ? id.service_tag() : id.slot();
     const std::size_t limit = id.is_service() ? std::numeric_limits<ServiceId>::max() : ActorId::MaxOrdinarySlot + 1u;
-    if (slot >= bank.size())
-        // Grow the logical registry geometrically as well as its allocation. Fresh
-        // admissions then initialise/check the extended pointer range once per doubling,
-        // rather than invoking vector growth for every successive ordinary slot.
-        allocator::detail::region_resize(bank, std::max(slot + 1u, bank.size() * 2u), limit);
+    if (slot >= bank.size()) {
+        const auto size = std::min(limit, std::max(slot + 1u, bank.size() * 2u));
+        // Grow the logical registry geometrically as well as its allocation: fresh admissions then initialise the extended range
+        // once per doubling. The kill queues first: a bank that has grown says that they have.
+        __reserve_removals__(size + (id.is_service() ? _actors.size() : _service_actors.size()));
+        allocator::detail::region_resize(bank, size, limit);
+    }
 }
 
 ActorId
@@ -214,7 +242,17 @@ VirtualCore::__generate_id__() noexcept {
         // A nonempty promise is a reserved instance: slot and generation are already nonzero.
         // Still refuse a service promise consumed by an ordinary Actor base constructor.
         return id.slot() < ActorId::ServiceBand ? id : ActorId{};
-    return _ids.reserve_ordinary();
+    ActorId fresh;
+    try {
+        fresh = _ids.reserve_ordinary();
+        if (fresh.is_valid())
+            __prepare_actor_slot__(fresh);
+        return fresh;
+    } catch (std::bad_alloc const &) {
+        if (fresh.is_valid())
+            _ids.release(fresh);
+        return {};
+    }
 }
 
 ActorId
@@ -223,7 +261,17 @@ VirtualCore::__generate_service_id__(ServiceId const tag) noexcept {
     _factory_actor_id = {};
     if (id.is_valid())
         return id.is_service_instance() && id.service_tag() == tag ? id : ActorId{};
-    return _ids.reserve_service(tag);
+    ActorId fresh;
+    try {
+        fresh = _ids.reserve_service(tag);
+        if (fresh.is_valid())
+            __prepare_actor_slot__(fresh);
+        return fresh;
+    } catch (std::bad_alloc const &) {
+        if (fresh.is_valid())
+            _ids.release(fresh);
+        return {};
+    }
 }
 
 ActorId
@@ -653,7 +701,6 @@ VirtualCore::__init__(std::span<unsigned const> const cpus) {
     // the mask it inherited. Affinity is best-effort: a refused pin loses a placement, never the core, so it only warns.
     if (const int error = detail::pin_current_thread(cpus); error != 0)
         QB_LOG_WARN("set thread affinity failed: " << std::system_category().message(error));
-    _actor_to_remove.reserve(_actor_count);
     // Publish this thread's io loop to the mailbox so a producer can end a park taken INSIDE
     // it (`Mailbox::wait(listener &)`, below in `__workflow__`). Before the start barrier,
     // hence before any peer can enqueue — and withdrawn by `Main::start_thread`'s exit guard
@@ -740,16 +787,16 @@ VirtualCore::__drive_init__(Actor &actor, qb::io::async::task<bool> &init) noexc
 }
 
 void
-VirtualCore::__begin_activation__(Actor &actor, qb::io::async::task<bool> &&init) noexcept {
+VirtualCore::__begin_activation__(Actor &actor, qb::io::async::task<bool> &&init) {
     // Any immediate completion during __drive_init__'s resume was queued on this loop's
     // scheduler (bound lazily by the queueing path), so listener::run() drains it. Keep the frame
     // alive here until that loop drains the continuation and the activation pump
     // observes its verdict; never resume it inline from this activation path.
     // In particular, a ready continuation still owns the suspended init frame.
     // The actor is now Activating: gate its inbound unicast and keep its frame alive.
-    actor._activated = false;
-    const auto now   = qb::detail::mono_nanos();
+    const auto now = qb::detail::mono_nanos();
     _activating.emplace(actor.id(), std::move(init), activation_deadline_ns ? now + activation_deadline_ns : 0); // 0 ⇒ no deadline
+    actor._activated = false;
     QB_LOG_VERB(actor << " activating (async onInit in flight)");
 }
 
@@ -789,23 +836,26 @@ VirtualCore::__stash_event__(ActorId const dest, Event *event) noexcept {
     Activation *const act = _activating.find(dest);
     if (unlikely(act == nullptr))
         return false; // not actually activating — caller already filtered, defensive only
+    // Byte-copy the event's buckets out of the transient receive buffer into owned storage, replayed verbatim (FIFO) once the
+    // actor becomes active. The ownership of a non-trivial payload moves to the copy, disposed on replay (route) or on drop
+    // (__pump_activations__).
     auto &stash = act->stash;
-    if (unlikely(stash.size() >= kActivationStashCap)) {
-        // A wedged-in-init actor must not OOM the core: drop the overflow and fail the activation on the next pump,
-        // whatever its onInit() does meanwhile, by forcing its deadline to kStashOverflowed -- in the past, and a value
-        // no clock gives -- before the hook runs, which holds no pointer into the table. The caller disposes the event.
-        act->deadline_ns = kStashOverflowed; // the pump cancels it, or fails it done (Activation::overflowed())
-        __dead_letter__(*event, DeadLetterReason::stash_overflow);
-        return false;
+    if (stash.size() < kActivationStashCap) {
+        auto *buckets = reinterpret_cast<EventBucket *>(event);
+        try {
+            stash.emplace_back(buckets, buckets + event->bucket_size);
+            event->__retire__(); // AFTER the copy (which keeps alive == 0): a teardown walk of the batch skips it
+            return true;
+        } catch (std::bad_alloc const &) {
+            // Not taken: an overflow like the other.
+        }
     }
-    // Byte-copy the event's buckets out of the transient receive buffer into owned
-    // storage; replayed verbatim (FIFO) once the actor becomes active. Ownership of any
-    // non-trivial payload moves to the stash copy (the original is not disposed by the
-    // caller); the copy is disposed either on replay (route) or on drop (__pump_activations__).
-    auto *buckets = reinterpret_cast<EventBucket *>(event);
-    stash.emplace_back(buckets, buckets + event->bucket_size);
-    event->__retire__(); // AFTER the copy (which keeps alive == 0): a teardown walk of the batch skips it
-    return true;
+    // A wedged-in-init actor must not OOM the core: drop the overflow and fail the activation on the next pump, whatever its
+    // onInit() does meanwhile, by forcing its deadline to kStashOverflowed -- in the past, and a value no clock gives -- before
+    // the hook runs, which holds no pointer into the table. The caller disposes the event.
+    act->deadline_ns = kStashOverflowed; // the pump cancels it, or fails it done (Activation::overflowed())
+    __dead_letter__(*event, DeadLetterReason::stash_overflow);
+    return false;
 }
 
 void
@@ -816,15 +866,20 @@ VirtualCore::__pump_activations__() {
 
     // One walk collects the activations whose onInit() is over, in the order they began. It runs no actor's code and
     // looks nothing up: an activation still in flight costs the pass the reads of its frame's state and its deadline
-    // (Huly QB-1284). What a completion below adds is considered on the next pump.
+    // (Huly QB-1306). What a completion below adds is considered on the next pump, and so is what this one is refused the
+    // memory to collect: it stays in the table, over.
     _init_done.clear();
     bool expired = false;
-    _activating.for_each([&](ActorId const id, Activation const &act) {
-        if (act.init.done())
-            _init_done.push_back(id);
-        else if (act.deadline_ns && now >= act.deadline_ns && !act.cancelling)
-            expired = true;
-    });
+    try {
+        _activating.for_each([&](ActorId const id, Activation const &act) {
+            if (act.init.done())
+                _init_done.push_back(id);
+            else if (act.deadline_ns && now >= act.deadline_ns && !act.cancelling)
+                expired = true;
+        });
+    } catch (std::bad_alloc const &) {
+        expired = false; // collected again, and in order, with the rest
+    }
     if (unlikely(expired))
         __expire_activations__(now);
 
@@ -834,7 +889,7 @@ VirtualCore::__pump_activations__() {
             continue;
         Activation &act = *taken;
 
-        const bool dying      = !_dying_with_frame.empty() && _dying_with_frame.erase(id) != 0;
+        const bool dying      = act.dying;
         const bool overflowed = act.overflowed(); // the stash overflowed: failed, whatever it returned
         // Read the init verdict (frame is done): a `co_return false`, a throw or a cancellation is "not successful".
         bool ok    = false;
@@ -912,8 +967,14 @@ void
 VirtualCore::__expire_activations__(std::uint64_t const now) {
     // The ids first: a cancellation hook runs an actor's code, which may add an actor whose onInit() suspends, growing
     // `_activating`, or end another one's. No pointer into it spans that call, and what was collected is collected again.
+    // Refused the memory of either list, nothing is cancelled on this pass: the next one finds the same deadlines past.
     allocator::region_vector<ActorId> ids;
-    ids.reserve(_activating.size());
+    try {
+        ids.reserve(_activating.size());
+        _init_done.reserve(_activating.size());
+    } catch (std::bad_alloc const &) {
+        return;
+    }
     _activating.for_each([&ids](ActorId const id, Activation const &) { ids.push_back(id); });
     _init_done.clear();
     for (auto const id : ids) {
@@ -1230,29 +1291,27 @@ VirtualCore::__dispose_residual_to_stopped_cores__() noexcept {
 // Actor Management
 bool
 VirtualCore::initActor(Actor &actor, bool const doInit) noexcept {
-    if (doInit) {
-        qb::io::async::task<bool> init = actor.onInit();
+    if (!doInit)
+        return true;
+    qb::io::async::task<bool> init;
+    try {
+        init = actor.onInit();
         switch (__drive_init__(actor, init)) {
             case InitOutcome::ReadyTrue:
-                break; // completed synchronously → already active (identical to before)
-            case InitOutcome::ReadyFalse: {
-                const auto h     = init.handle();
-                const bool threw = h && qb::io::async::detail::promise_of(h).has_exception();
-                killActor(actor.id()); // what the scope's hooks are told of it; the admission's rollback takes it back
-                actor.__cancel_coro_scope__();
-                removeActor(actor.id(), threw ? DownReason::init_threw : DownReason::init_failed);
-                return false;
-            }
+                return true;
             case InitOutcome::Suspended:
-                // Dynamic (`addRefActor`) async init: the actor exists and is addressable
-                // now, but is not yet active. Admission succeeds; inbound unicast
-                // is stashed until it activates (gate), the deadline bounds the window.
+                // Dynamic (`addRefActor`) async init: the actor exists and is addressable now, but is not yet active. Admission
+                // succeeds; inbound unicast is stashed until it activates (gate), the deadline bounds the window.
                 __begin_activation__(actor, std::move(init));
+                return true;
+            case InitOutcome::ReadyFalse:
                 break;
         }
+    } catch (std::bad_alloc const &) {
+        // No frame, or no place among the activations: an init that failed. What it started is cancelled below, its frame last.
     }
-
-    return true;
+    actor.kill();
+    return false; // the admission guard retracts the id and every registration
 }
 
 bool
@@ -1327,7 +1386,7 @@ VirtualCore::__prepare_activating_removal__(ActorId const id) noexcept {
     Activation *const ait = _activating.find(id);
     if (ait != nullptr) {
         if (!ait->init.done()) {
-            _dying_with_frame.insert(id);
+            ait->dying = true;
             __unregisterCallback(id); // killed: no tick while its frame unwinds
             return false;
         }
@@ -1342,7 +1401,6 @@ VirtualCore::__prepare_activating_removal__(ActorId const id) noexcept {
             __dead_letter__(*ev, DeadLetterReason::init_failed);
             _router.dispose(*ev);
         }
-        _dying_with_frame.erase(id);
     }
     return true;
 }
@@ -1408,6 +1466,10 @@ VirtualCore::removeActor(ActorId const id, DownReason const reason) noexcept {
         const std::size_t slot    = service ? id.service_tag() : id.slot();
         // The full-id registry lookup (repeated after a cancellation hook) proved this
         // live owner. No user code runs between retiring it and detaching its registry slot.
+        // Killed, then removed by its failed init before the reap: its place among the dead goes with it, or the next actor of
+        // this slot would find none.
+        if (reason != DownReason::killed && !actor->is_alive())
+            std::erase(_actor_to_remove, id);
         _ids.begin_retirement(service, slot);
         std::unique_ptr<Actor> dying = std::move(bank[slot]);
         --_actor_count;
@@ -1446,6 +1508,10 @@ VirtualCore::isActorAlive(ActorId const id) const noexcept {
 
 void
 VirtualCore::killActor(ActorId const id) noexcept {
+    // A destructor that kills its own actor: the actor is leaving already.
+    if (!__actor_slot__(id) && !_ids.owns_reservation(id))
+        return;
+    assert(_actor_to_remove.size() < _actor_to_remove.capacity());
     _actor_to_remove.push_back(id);
     _ticks_end = _callback_snapshot.data(); // a tick phase in progress asks from now on (`__tick__`)
 }
@@ -1693,8 +1759,8 @@ VirtualCore::__fire_activation_waiters__(Activation &act, bool const ok) noexcep
 // Cold, and defined at the end of the file for the same layout reason as the function above: the
 // pass calls it only when a signal was raised or a stop requested.
 unsigned int
-VirtualCore::__deliver_signals__() noexcept {
-    auto const deliver = [this](int const signum) noexcept {
+VirtualCore::__deliver_signals__() {
+    auto const deliver = [this](int const signum) {
         SignalEvent sig_event;
         fill_event<SignalEvent>(sig_event, BroadcastId(_index), BroadcastId(_index));
         sig_event.signum = signum;
@@ -1828,14 +1894,33 @@ Event::__undelivered__(Event &event) noexcept {
 // becomes a `DownEvent` only where it closes that record: two answers to one watch deliver one,
 // none follows `unwatch()`, and none closes a later watch of the same, reused, id.
 void
-VirtualCore::__watch__(ActorId const watcher, ActorId const target) noexcept {
+VirtualCore::__watch__(ActorId const watcher, ActorId const target) {
     if (target == watcher)
         return; // watching oneself would announce a death to the dead
     // Appended after the watcher's other open watches: the order it opened them is the order kept.
+    // A withdrawal still owed for this pair goes first, by the same pipe: the target's core would take it for this watch's.
+    // In a teardown neither is sent: the record becomes this watch's, whose own withdrawal, when its watcher ends, is owed again.
+    if (_pending_withdrawals) {
+        if (auto *old = _watching.find(watcher, target); old && !*old) {
+            if (!_tearing_down && !__withdraw__(watcher, target, *old))
+                throw std::bad_alloc{};
+            _watching.withdraw(watcher, target);
+        }
+    }
     const std::uint64_t ticket = _watch_tickets + 1;
     if (!_watching.open(watcher, target, ticket))
         return; // open already: its one answer is on its way, or will be (one lookup, Huly QB-1284)
-    _watch_tickets    = ticket;
+    try {
+        __post_watch__(watcher, target, ticket);
+        _watch_tickets = ticket;
+    } catch (...) {
+        _watching.withdraw(watcher, target);
+        throw;
+    }
+}
+
+void
+VirtualCore::__post_watch__(ActorId const watcher, ActorId const target, std::uint64_t const ticket) {
     const CoreId core = target.index();
     if (core == _index) {
         __register_watch__(target, watcher, ticket);
@@ -1859,25 +1944,124 @@ VirtualCore::__watch__(ActorId const watcher, ActorId const target) noexcept {
         push<detail::WatchRequest>(BroadcastId(core), watcher, target, ticket);
 }
 
+namespace {
+// The key of a target's watchers: its exact instance, all targets being of this core, so the byte of the core says whether they
+// watch the instance or the address of its service. The answer names what the watcher asked for.
+constexpr std::uint64_t address_watch = 1u << 24;
+
+std::uint64_t
+watch_key(ActorId instance, bool address) noexcept {
+    return (std::uint64_t{instance.generation()} << 32) | instance.slot() | (address ? address_watch : 0);
+}
+
+ActorId
+watch_target(std::uint64_t key, CoreId core) noexcept {
+    if (key & address_watch)
+        return ActorId::service_address(static_cast<ServiceId>(key), core);
+    return ActorId::from_parts(static_cast<ActorSlotId>(key), core, static_cast<std::uint32_t>(key >> 32));
+}
+} // namespace
+
+// A millisecond, not the next pass: memory that is short stays short for a while, and a pass that owes something with no
+// delay is a core that never rests.
 void
-VirtualCore::__unwatch__(ActorId const watcher, ActorId const target) noexcept {
-    if (!_watching.withdraw(watcher, target))
-        return; // not open: never watched, or answered already
-    // Found by the watcher, then by its target, the watcher's other watches left in the order it opened
-    // them: one lookup each, whatever their number (Huly QB-1284). The target's core withdraws its side
-    // of the watch, here or on an `UnwatchRequest`.
-    const CoreId core = target.index();
+VirtualCore::__retry_later__() noexcept {
+    if (!_tearing_down && !_watch_retry.armed())
+        detail::deadline_arm(
+            _watch_retry, std::chrono::milliseconds{1}, [](void *p) noexcept { static_cast<VirtualCore *>(p)->__retry_watches__(); }, this);
+}
+
+bool
+VirtualCore::__post_down__(ActorId watcher, ActorId target, DownReason reason, std::uint64_t ticket) noexcept {
+    if (_tearing_down)
+        return true; // no more dispatch here, CoreStopping answers the peers
+    if (watcher.index() == _index) {
+        Actor const *actor = __actor_slot__(watcher);
+        if (!actor || !actor->is_alive())
+            return true;
+    } else if (_engine.is_core_stopped(_engine._core_set.resolve(watcher.index())))
+        return true;
+    try {
+        push<detail::WatchDown>(watcher, target, reason, ticket);
+        return true;
+    } catch (std::bad_alloc const &) {
+        __retry_later__();
+        return false;
+    }
+}
+
+bool
+VirtualCore::__withdraw__(ActorId watcher, ActorId target, std::uint64_t &ticket) noexcept {
+    const auto core = target.index();
     if (core == _index)
         __unregister_watch__(target, watcher);
-    else if (_engine._core_set.raw().contains(core) && !_engine.is_core_stopped(_engine._core_set.resolve(core)))
-        push<detail::UnwatchRequest>(BroadcastId(core), watcher, target);
+    else if (_engine._core_set.raw().contains(core) && !_engine.is_core_stopped(_engine._core_set.resolve(core))) {
+        // No pipe is flushed in the teardown: `__finish_withdrawals__` sends it, once every actor is gone.
+        if (!_tearing_down) {
+            try {
+                push<detail::UnwatchRequest>(BroadcastId(core), watcher, target);
+                return true;
+            } catch (std::bad_alloc const &) {
+                __retry_later__();
+            }
+        }
+        ticket               = 0; // closed locally, retained solely for the remote withdrawal
+        _pending_withdrawals = true;
+        return false;
+    }
+    return true;
 }
 
 void
-VirtualCore::__register_watch__(ActorId const target, ActorId const watcher, std::uint64_t const ticket) noexcept {
+VirtualCore::__retry_watches__() noexcept {
+    _watchers_of.retry([this](std::uint64_t key, DownReason reason, ActorId watcher, std::uint64_t ticket) {
+        auto target = watch_target(key, _index);
+        if (watcher.index() == _index) {
+            auto *open = _watching.find(watcher, target);
+            if (!open || *open != ticket)
+                return true;
+        }
+        return __post_down__(watcher, target, reason, ticket);
+    });
+    if (_pending_withdrawals) {
+        _pending_withdrawals = false;
+        _watching.remove_if([this](ActorId watcher, ActorId target, std::uint64_t &ticket) noexcept {
+            return !ticket && __withdraw__(watcher, target, ticket);
+        });
+    }
+    if (!_pending_stops.bits().none())
+        for (auto core : _engine._core_set.raw())
+            if (_pending_stops.contains(core))
+                __on_core_stopping__(core);
+}
+
+void
+VirtualCore::__finish_withdrawals__() noexcept {
+    // Every actor is gone.
+    _watching.for_each([this](ActorId watcher, ActorId target, std::uint64_t ticket) {
+        if (ticket)
+            return;
+        constexpr auto                            bytes = allocator::getItemSize<detail::UnwatchRequest, EventBucket>() * sizeof(EventBucket);
+        alignas(detail::UnwatchRequest) std::byte storage[bytes];
+        detail::prepare_event_storage(storage, bytes);
+        auto &event = *new (storage) detail::UnwatchRequest(target);
+        fill_event(event, BroadcastId(target.index()), watcher);
+        send_at_the_end(_engine, _resolved_index, _engine._core_set.resolve(target.index()), event);
+    });
+}
+
+void
+VirtualCore::__unwatch__(ActorId watcher, ActorId target) noexcept {
+    _watching.withdraw_if(watcher, target,
+                          [&](std::uint64_t &ticket) noexcept { return ticket != 0 && __withdraw__(watcher, target, ticket); });
+}
+
+void
+VirtualCore::__register_watch__(ActorId const target, ActorId const watcher, std::uint64_t const ticket) {
     // An actor killed but not yet reaped still holds its slot: registering then is right, its
     // removal at the end of this pass answers. No actor at all: it never existed or is gone.
-    if (__actor_slot__(__resolve_destination__(target)) == nullptr) {
+    const auto instance = __resolve_destination__(target);
+    if (__actor_slot__(instance) == nullptr) {
         push<detail::WatchDown>(watcher, target, DownReason::unknown, ticket);
         return;
     }
@@ -1887,7 +2071,7 @@ VirtualCore::__register_watch__(ActorId const target, ActorId const watcher, std
     // replaces the ticket of the registration it finds, a first one adds its own. The table is
     // `detail::watcher_table` (DeathWatch.h), which holds no entry for an actor nobody watches;
     // its cost does not depend on how many other watchers the target has, on this core or any.
-    _watchers_of.open(target, watcher, ticket);
+    _watchers_of.open(watch_key(instance, target.is_service_address()), watcher, ticket);
 }
 
 void
@@ -1897,7 +2081,11 @@ VirtualCore::__unregister_watch__(ActorId const target, ActorId const watcher) n
     // entry, so a long-lived target never keeps one for watchers that are gone. No registration
     // (never opened here, answered already, withdrawn twice): nothing changes. Reached from
     // `unwatch()`, from an `UnwatchRequest` of another core, and from the watcher's removal.
-    _watchers_of.withdraw(target, watcher);
+    // Watchers whose target is gone wait for their notice: that queue owns them, and a notice sent late fails the ticket check
+    // of the watcher, a new service at the address or not.
+    const auto instance = __resolve_destination__(target);
+    if (__actor_slot__(instance))
+        _watchers_of.withdraw(watch_key(instance, target.is_service_address()), watcher);
 }
 
 void
@@ -1922,15 +2110,28 @@ VirtualCore::__on_watch_down__(ActorId const watcher, ActorId const target, Down
 }
 
 void
-VirtualCore::__on_core_stopping__(CoreId const core) noexcept {
+VirtualCore::__on_core_stopping__(CoreId const core) {
     // Every answer `core` sent was received before this notice (one ordered pipe): a watch still
     // open on it is one it never received. Answered through the same `WatchDown` as any other, so
     // a watch answered already but not yet delivered (stashed for an activating watcher, or seen
-    // stopped by `__watch__`) still delivers one `DownEvent`.
-    _watching.for_each([this, core](ActorId const watcher, ActorId const target, std::uint64_t const ticket) {
-        if (target.index() == core) // each watcher's in the order it opened them
-            push<detail::WatchDown>(watcher, target, DownReason::core_stopped, ticket);
+    // stopped by `__watch__`) still delivers one `DownEvent`. The first answer refused its memory ends
+    // the walk; the next one (`__retry_watches__`) skips those posted, which wait in the watcher's stash
+    // with their watch open: a stash holds one answer of this core's for each, not one a millisecond.
+    constexpr auto answered = decltype(_watching)::answered;
+    bool           refused  = false;
+    _watching.remove_if([this, core, &refused](ActorId watcher, ActorId target, std::uint64_t &ticket) noexcept {
+        if (!refused && ticket && !(ticket & answered) && target.index() == core) {
+            if (__post_down__(watcher, target, DownReason::core_stopped, ticket))
+                ticket |= answered;
+            else
+                refused = true;
+        }
+        return false;
     });
+    if (refused)
+        _pending_stops.insert(core);
+    else
+        _pending_stops.remove(core);
 }
 
 void
@@ -1967,37 +2168,21 @@ VirtualCore::__is_watch_control__(EventId const id) noexcept {
 
 void
 VirtualCore::__on_actor_down__(ActorId const id, DownReason const reason) noexcept {
-    // Logical service watches retain the requested address as their ticket key, while
-    // instance watches retain the exact generation. Retiring blocks replacement until teardown.
-    auto notify = [this, reason](ActorId const target) {
-        // Its watchers leave the table first, then each is told: one answer each, in the order
-        // their watches were registered on this core.
-        // A watcher of this core that is gone, or dying, is told nothing: its watch closes with it.
-        _watchers_of.take(target, [this, reason, target](ActorId const watcher, std::uint64_t const ticket) {
-            if (watcher.index() == _index) {
-                Actor const *const actor = __actor_slot__(watcher);
-                if (actor == nullptr || !actor->is_alive())
-                    return;
-            }
-            push<detail::WatchDown>(watcher, target, reason, ticket);
+    // Its watchers are told, one answer each, in the order their watches were registered on this core -- those of the instance,
+    // then those of a service's address, which retiring keeps from a new instance until the teardown --, and what cannot be
+    // sent stays queued, in that order. No entry for an actor nobody watches: nothing to tell.
+    auto notify = [this, id, reason](ActorId target) {
+        _watchers_of.retire(watch_key(id, target.is_service_address()), reason, [this, reason, target](ActorId watcher, std::uint64_t ticket) {
+            return __post_down__(watcher, target, reason, ticket);
         });
-        // Not watched: no entry, nothing to tell.
     };
     notify(id);
     if (id.is_service_instance())
         notify(ActorId::service_address(id.service_tag(), id.index()));
-    // Its own watches: closed and withdrawn, so a long-lived target never accumulates dead watchers.
-    // They leave the table before any is withdrawn, so that nothing reached from here finds one of
-    // them; then one walk reads each once, in the order the watcher opened them, whatever their
-    // number (Huly QB-1284), and withdraws it on its target's core: here at once, elsewhere by a
-    // request.
-    _watching.take(id, [this, id](ActorId const target, std::uint64_t) {
-        const CoreId core = target.index();
-        if (core == _index)
-            __unregister_watch__(target, id);
-        else if (_engine._core_set.raw().contains(core) && !_engine.is_core_stopped(_engine._core_set.resolve(core)))
-            push<detail::UnwatchRequest>(BroadcastId(core), id, target);
-    });
+    // Its own watches: closed and withdrawn, so a long-lived target never accumulates dead watchers. One walk reads each once,
+    // in the order the watcher opened them, whatever their number (Huly QB-1306), and withdraws it on its target's core: here at
+    // once, elsewhere by a request; one that cannot be sent stays, closed, until it is.
+    _watching.remove_if(id, [this, id](ActorId target, std::uint64_t &ticket) noexcept { return __withdraw__(id, target, ticket); });
 }
 
 // The service registry (Huly QB-1007). Cold, and at the END of the file like the other cold bodies here: a tag
@@ -2027,10 +2212,9 @@ VirtualCore::__register_service__(std::atomic<ServiceId> &slot, TypeId const tag
     if (ServiceId const sid = slot.load(std::memory_order_relaxed); sid != 0)
         return sid;
     // Another image registered it (its own slot, the same type id): one id per tag per process, not a second one.
-    auto &services = getServices();
-    if (auto const it = services.find(tag); it != services.end()) {
-        slot.store(it->second, std::memory_order_release);
-        return it->second;
+    if (const ServiceId known = _services[tag]) {
+        slot.store(known, std::memory_order_release);
+        return known;
     }
     auto const registered = _nb_service.load(std::memory_order_relaxed);
     if (unlikely(_live_cores != 0)) {
@@ -2049,7 +2233,7 @@ VirtualCore::__register_service__(std::atomic<ServiceId> &slot, TypeId const tag
         return 0;
     }
     auto const sid = static_cast<ServiceId>(registered + 1);
-    services.emplace(tag, sid);
+    _services[tag] = sid;
     _nb_service.store(sid, std::memory_order_relaxed);
     slot.store(sid, std::memory_order_release);
     return sid;
@@ -2218,7 +2402,11 @@ VirtualCore::__tick__() {
     // never reads the clock). Delivered by a direct virtual call (not routed), from a snapshot: a
     // tick handler may register or unregister actors during the dispatch (e.g. via `addRefActor`).
     const qb::LoopEvent loop_ev{time(), _loop_count};
-    _callback_snapshot = _callback_list;
+    try {
+        _callback_snapshot = _callback_list;
+    } catch (std::bad_alloc const &) {
+        return false; // the first tick after a registration, refused its memory: this pass ticks nobody, the next one asks again
+    }
     // Skip the callback of an actor killed earlier in this same dispatch pass (e.g. by an earlier actor's
     // tick). The object is still alive -- destruction is deferred to the reap -- so this is purely a
     // semantics fix: a killed actor must not get another tick, matching the event-kill path which skips the
@@ -2254,14 +2442,16 @@ VirtualCore::__tick__() {
 bool
 VirtualCore::__reap__() noexcept {
     while (!_actor_to_remove.empty()) {
-        _actor_remove_batch.clear();
         _actor_remove_batch.swap(_actor_to_remove);
-        for (auto const actor : _actor_remove_batch) {
+        // By index: a destructor may admit an actor, and the queues then grow.
+        const auto  count = _actor_remove_batch.size();
+        std::size_t i     = 0;
+        do {
             ++_others; // each destructor is a run of its own (`detail::current_run()`)
-            removeActor(actor);
-        }
+            removeActor(_actor_remove_batch[i++]);
+        } while (i != count);
+        _actor_remove_batch.clear();
     }
-    _actor_remove_batch.clear(); // drop the last batch's ids (capacity is kept for reuse)
     return _actor_count == 0;
 }
 

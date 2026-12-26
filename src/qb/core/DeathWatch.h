@@ -25,8 +25,10 @@
 #ifndef QB_DEATH_WATCH_H
 #define QB_DEATH_WATCH_H
 
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string_view>
 #include <type_traits>
@@ -49,7 +51,8 @@ enum class DownReason : std::uint8_t {
     /// Its `onInit()` threw.
     init_threw,
     /// Its core had stopped when the watch reached it, so the actor cannot be there; or the core
-    /// ended on an exception that escaped a handler, and its actors with it.
+    /// ended on an exception that escaped a handler, and its actors with it; or it stopped before it
+    /// had the memory to send the notice of a death.
     core_stopped,
     /// No actor held the id when the watch reached its core: it never existed, or it was gone.
     unknown,
@@ -163,15 +166,19 @@ class watch_peers {
 
     static constexpr std::uint32_t kFew = 32;
 
-    entry                  _one; ///< the first place
-    entry                 *_at    = &_one;
-    std::uint32_t          _count = 1; ///< the peers from `_at` on; none once `_many` holds them
-    std::uint32_t          _room  = 1; ///< the places from `_at` on; none once `_many` holds the peers
-    std::unique_ptr<table> _many;
+    // The first place, or the table once there is one: a list that took the table keeps it, so the two share their bytes, and the
+    // node is no larger for the link of a batch still to be told (`watcher_table`).
+    union {
+        entry  _one;
+        table *_many;
+    };
+    entry       *_at;        ///< `&_one`, or the array
+    std::uint8_t _count = 1; ///< the peers from `_at` on; none once `_many` holds them
+    std::uint8_t _room  = 1; ///< the places from `_at` on; 0: `_many` holds the peers
 
     void
     drop_array() noexcept {
-        if (std::allocator<entry> memory; _at != &_one)
+        if (std::allocator<entry> memory; _room > 1)
             places::deallocate(memory, _at, _room);
         _at = &_one;
     }
@@ -179,8 +186,6 @@ class watch_peers {
     // allocation that fails changes nothing.
     QB_NOINLINE bool
     grow(Id const &peer, Ticket const ticket) {
-        if (_many != nullptr)
-            return _many->insert(peer, ticket);
         if (_room == kFew) {
             auto many = std::make_unique<table>();
             many->reserve(2 * kFew);
@@ -189,11 +194,11 @@ class watch_peers {
             many->append(peer, ticket); // `insert()` has looked
             drop_array();
             _count = _room = 0;
-            _many          = std::move(many);
+            _many          = many.release();
             return true;
         }
         std::allocator<entry> memory;
-        const std::uint32_t   room  = _room == 1 ? 4 : _room * 2;
+        const auto            room  = static_cast<std::uint8_t>(_room == 1 ? 4 : _room * 2);
         entry *const          array = places::allocate(memory, room);
         std::uninitialized_copy(_at, _at + _count, array);
         std::construct_at(array + _count, entry{peer, ticket});
@@ -205,30 +210,46 @@ class watch_peers {
     }
 
 public:
+    DownReason reason = DownReason::killed; ///< what a batch still to be told says; here, in the bytes the counts leave
+
     watch_peers(Id const &peer, Ticket const ticket) noexcept
-        : _one{peer, ticket} {}
+        : _one{peer, ticket} {
+        _at = &_one;
+    }
     /// The peers go with it: the one moved from holds none.
     watch_peers(watch_peers &&other) noexcept
-        : _one(other._one)
-        , _at(other._at == &other._one ? &_one : std::exchange(other._at, &other._one))
-        , _count(std::exchange(other._count, 0))
+        : _count(std::exchange(other._count, 0))
         , _room(std::exchange(other._room, 1))
-        , _many(std::move(other._many)) {}
+        , reason(other.reason) {
+        _at = other._at == &other._one ? &_one : other._at;
+        if (!_room)
+            _many = other._many;
+        else if (_room == 1)
+            std::construct_at(&_one, other._one);
+        other._at = &other._one;
+    }
     watch_peers &operator=(watch_peers &&) = delete;
     ~watch_peers() {
-        drop_array();
+        if (!_room)
+            delete _many;
+        else
+            drop_array();
     }
     /// The ticket of @p peer's watch, or null.
     [[nodiscard]] Ticket *
     find(Id const &peer) noexcept {
+        if (!_room)
+            return _many->find(peer);
         for (entry *held = _at, *const end = _at + _count; held != end; ++held)
             if (held->peer == peer)
                 return &held->ticket;
-        return _many != nullptr ? _many->find(peer) : nullptr;
+        return nullptr;
     }
     /// Appends @p peer; one held already stays as it is: false then.
     bool
     insert(Id const &peer, Ticket const ticket) {
+        if (!_room) [[unlikely]]
+            return _many->insert(peer, ticket);
         entry *held = _at;
         for (entry *const end = held + _count; held != end; ++held)
             if (held->peer == peer)
@@ -242,32 +263,69 @@ public:
     /// What `erase()` found: nothing of @p peer; its watch, others left; its watch, the last one -- the object is then
     /// the caller's to drop.
     enum class erased { none, one, last };
-    /// Removes @p peer, the others keeping their order. Looked for from the last one back: a watch opened for a moment
-    /// is the last, and the entries passed on the way are the ones to move.
+    /// Removes @p peer, the others keeping their order.
     [[nodiscard]] erased
     erase(Id const &peer) noexcept {
+        if (!_room) {
+            if (!_many->erase(peer))
+                return erased::none;
+            return _many->empty() ? erased::last : erased::one;
+        }
+        return erase_if(peer, [](Ticket const &) noexcept { return true; });
+    }
+    /// `erase()` when `let_go(ticket)` says so of @p peer's watch, `none` when it does not: the call may change the ticket
+    /// it keeps. Looked for from the last one back: a watch opened for a moment is the last, and the entries passed on the
+    /// way are the ones to move.
+    template <typename LetGo>
+    [[nodiscard]] erased
+    erase_if(Id const &peer, LetGo &&let_go) noexcept {
+        if (!_room) {
+            Ticket *const held = _many->find(peer);
+            return held != nullptr && let_go(*held) ? erase(peer) : erased::none;
+        }
         entry *const end = _at + _count;
         for (entry *held = end; held != _at;) {
             if (!((--held)->peer == peer))
                 continue;
+            if (!let_go(held->ticket))
+                return erased::none;
             if (--_count == 0)
                 return erased::last;
             for (; held + 1 != end; ++held)
                 *held = held[1];
             return erased::one;
         }
-        if (_many == nullptr || !_many->erase(peer))
-            return erased::none;
-        return _many->empty() ? erased::last : erased::one;
+        return erased::none;
+    }
+    /// Removes the peers for which `remove(peer, ticket)` holds, the others keeping their order; true when none is left. The
+    /// predicate may change the ticket of a peer it keeps, and adds none.
+    template <typename F>
+    bool
+    remove_if(F &&remove) noexcept {
+        if (!_room) {
+            _many->erase_if(remove);
+            return _many->empty();
+        }
+        std::uint8_t keep = 0;
+        for (std::uint8_t i = 0; i != _count; ++i) {
+            if (remove(_at[i].peer, _at[i].ticket))
+                continue;
+            if (i != keep)
+                _at[keep] = _at[i];
+            ++keep;
+        }
+        _count = keep;
+        return keep == 0;
     }
     /// Visits `f(peer, ticket)` for each, in the order they came; the callback changes nothing of what it walks.
     template <typename F>
     void
     for_each(F &&f) const {
-        for (entry const *held = _at, *const end = _at + _count; held != end; ++held)
-            f(static_cast<Id const &>(held->peer), static_cast<Ticket const &>(held->ticket));
-        if (_many != nullptr)
+        if (!_room)
             _many->for_each([&f](Id const &peer, Ticket const &ticket) { f(peer, ticket); });
+        else
+            for (entry const *held = _at, *const end = _at + _count; held != end; ++held)
+                f(held->peer, held->ticket);
     }
 };
 
@@ -279,13 +337,18 @@ public:
  *          were a vector, searched for the watcher before each push and walked whole by each withdrawal. One
  *          registration per watcher: a second request replaces its ticket where it stands. A withdrawal leaves the
  *          others in their order; the last one drops the actor's entry, so the table holds nothing for an actor nobody
- *          watches. `take()` hands an actor's watchers over once it is gone, in the order they registered. `Map` is
+ *          watches. `retire()` tells an actor's watchers once it is gone, in the order they registered. `Map` is
  *          `qb::unordered_map`; a test instantiates the table with ids that count what it reads.
  */
-template <typename Id, typename Ticket, template <typename...> class Map>
+template <typename Id, typename Ticket, template <typename...> class Map, typename Key = Id>
 class watcher_table {
     using peers = watch_peers<Id, Ticket>;
-    Map<Id, peers> _of;
+    struct batch : peers {
+        using peers::peers;
+        Key next{};
+    };
+    Map<Key, batch> _of;
+    Key             _head{}, _tail{}; ///< the batches still to be told, first and last: by key, which the map's growth leaves valid
 
 public:
     [[nodiscard]] bool
@@ -294,30 +357,90 @@ public:
     }
     /// Registers @p watcher's watch of @p target under @p ticket, or replaces the ticket of the one it holds.
     void
-    open(Id const &target, Id const &watcher, Ticket const ticket) {
+    open(Key const &target, Id const &watcher, Ticket const ticket) {
         const auto it = _of.find(target);
         if (it == _of.end())
             _of.try_emplace(target, watcher, ticket);
         else if (!it->second.insert(watcher, ticket))
             *it->second.find(watcher) = ticket;
     }
-    /// Withdraws @p watcher's watch of @p target, if it holds one.
+    /// Withdraws @p watcher's watch of @p target, if it holds one. Of a target not retired: a batch still to be told is
+    /// `retry()`'s, by its key.
     void
-    withdraw(Id const &target, Id const &watcher) noexcept {
-        if (const auto it = _of.find(target); it != _of.end() && it->second.erase(watcher) == peers::erased::last)
-            _of.erase(it);
-    }
-    /// Removes @p target's watchers from the table, then hands each to `visit(watcher, ticket)`, in the order they
-    /// registered.
-    template <typename Visit>
-    void
-    take(Id const &target, Visit &&visit) {
+    withdraw(Key const &target, Id const &watcher) noexcept {
         const auto it = _of.find(target);
         if (it == _of.end())
             return;
-        const peers watchers = std::move(it->second);
-        _of.erase(it);
-        watchers.for_each(visit);
+        assert(!pending() || (!(_tail == target) && it->second.next == Key{}));
+        if (it->second.erase(watcher) == peers::erased::last)
+            _of.erase(it);
+    }
+    /// Tells @p key's watchers through `post(watcher, ticket)`, in the order they registered, and drops them. At the first that
+    /// `post` refuses, or behind a batch already waiting, they wait their turn (`retry`), in their own node: nothing is
+    /// allocated, and a later death does not pass an earlier one.
+    template <typename Post>
+    void
+    retire(Key key, DownReason reason, Post &&post) noexcept {
+        auto it = _of.find(key);
+        if (it == _of.end())
+            return;
+        auto &group = it->second;
+        if (_head == Key{}) {
+            // One walk and one erase when all are told.
+            std::size_t sent    = 0;
+            bool        blocked = false;
+            group.for_each([&](Id watcher, Ticket ticket) {
+                if (blocked)
+                    return;
+                if (post(watcher, ticket))
+                    ++sent;
+                else
+                    blocked = true;
+            });
+            if (!blocked) {
+                _of.erase(it);
+                return;
+            }
+            if (sent)
+                group.remove_if([&](Id, Ticket) noexcept {
+                    if (!sent)
+                        return false;
+                    --sent;
+                    return true;
+                });
+            _head = key;
+        } else {
+            _of.find(_tail)->second.next = key;
+        }
+        group.reason = reason;
+        _tail        = key;
+    }
+
+    /// Whether a batch waits to be told.
+    [[nodiscard]] bool
+    pending() const noexcept {
+        return !(_head == Key{});
+    }
+
+    /// Tells the batches that wait through `post(key, reason, watcher, ticket)`, in order, until one is refused again.
+    template <typename Post>
+    void
+    retry(Post &&post) noexcept {
+        while (pending()) {
+            auto  it      = _of.find(_head);
+            auto &group   = it->second;
+            bool  blocked = false;
+            if (!group.remove_if([&](Id watcher, Ticket ticket) noexcept {
+                    if (blocked)
+                        return false;
+                    blocked = !post(_head, group.reason, watcher, ticket);
+                    return !blocked;
+                }))
+                return;
+            _head = group.next;
+            _of.erase(it);
+        }
+        _tail = {};
     }
 };
 
@@ -328,24 +451,27 @@ public:
  *          expected, amortized, whatever the number of the watcher's other watches -- where its watches were a vector,
  *          scanned before each opening and walked whole by each withdrawal and each answer. An answer closes a watch
  *          only when the ticket it carries is the open watch's. What reads every watch of a watcher still does, in the
- *          order they were opened: its removal (`take()`) and a core's stop (`for_each()`). `Map` is `qb::unordered_map`;
- *          a test instantiates the table with ids that count what it reads.
+ *          order they were opened: its removal and a core's stop (`remove_if()`). A watch whose answer that stop has posted bears
+ *          `answered` in its ticket until the answer closes it. `Map` is `qb::unordered_map`; a test instantiates the table with
+ *          ids that count what it reads.
  */
 template <typename Id, typename Ticket, template <typename...> class Map>
 class open_watches {
     using peers = watch_peers<Id, Ticket>;
     Map<Id, peers> _of;
 
-    // The watcher's entry leaves the map with its last watch.
+    // The watcher's entry leaves the map with its last watch. Whether a watch was removed.
     bool
-    remove(typename Map<Id, peers>::iterator const it, Id const &target) noexcept {
-        const auto erased = it->second.erase(target);
-        if (erased == peers::erased::last)
+    removed(typename Map<Id, peers>::iterator const it, typename peers::erased const what) noexcept {
+        if (what == peers::erased::last)
             _of.erase(it);
-        return erased != peers::erased::none;
+        return what != peers::erased::none;
     }
 
 public:
+    /// The highest bit of a held ticket, which no ticket reaches: its answer is posted, not to be posted again.
+    static constexpr Ticket answered = Ticket{1} << (std::numeric_limits<Ticket>::digits - 1);
+
     [[nodiscard]] bool
     empty() const noexcept {
         return _of.empty();
@@ -362,30 +488,52 @@ public:
     bool
     withdraw(Id const &watcher, Id const &target) noexcept {
         const auto it = _of.find(watcher);
-        return it != _of.end() && remove(it, target);
+        return it != _of.end() && removed(it, it->second.erase(target));
     }
-    /// Closes @p watcher's watch of @p target when its ticket is @p ticket: false when no such watch is open.
+    /// Withdraws @p watcher's watch of @p target when `let_go(ticket)` says so: each is looked up once. The call may
+    /// change the ticket, and nothing else of these tables.
+    template <typename LetGo>
+    void
+    withdraw_if(Id const &watcher, Id const &target, LetGo &&let_go) noexcept {
+        if (const auto it = _of.find(watcher); it != _of.end())
+            (void) removed(it, it->second.erase_if(target, let_go));
+    }
+    /// The ticket of @p watcher's watch of @p target, or null.
+    [[nodiscard]] Ticket *
+    find(Id watcher, Id target) noexcept {
+        auto it = _of.find(watcher);
+        return it == _of.end() ? nullptr : it->second.find(target);
+    }
+
+    /// Removes the watches of @p watcher for which `remove(target, ticket)` holds, in the order it opened them.
+    template <typename Remove>
+    void
+    remove_if(Id watcher, Remove &&remove) noexcept {
+        auto it = _of.find(watcher);
+        if (it != _of.end() && it->second.remove_if(remove))
+            _of.erase(it);
+    }
+
+    /// The same for every watcher: `remove(watcher, target, ticket)`.
+    template <typename Remove>
+    void
+    remove_if(Remove &&remove) noexcept {
+        for (auto it = _of.begin(); it != _of.end();) {
+            auto &row = *it++;
+            if (row.second.remove_if([&](Id target, Ticket &ticket) noexcept { return remove(row.first, target, ticket); }))
+                _of.erase(row.first);
+        }
+    }
+
+    /// Closes @p watcher's watch of @p target when its ticket is @p ticket, `answered` or not: false when no such watch is open.
     bool
     close(Id const &watcher, Id const &target, Ticket const ticket) noexcept {
         const auto it = _of.find(watcher);
-        if (it == _of.end())
-            return false;
-        Ticket const *const held = it->second.find(target);
-        return held != nullptr && *held == ticket && remove(it, target);
-    }
-    /// Removes @p watcher's watches from the table, then hands each to `visit(target, ticket)`, in the order opened.
-    template <typename Visit>
-    void
-    take(Id const &watcher, Visit &&visit) {
-        const auto it = _of.find(watcher);
-        if (it == _of.end())
-            return;
-        const peers open = std::move(it->second);
-        _of.erase(it);
-        open.for_each(visit);
+        return it != _of.end()
+               && removed(it, it->second.erase_if(target, [&](Ticket const &held) noexcept { return (held & ~answered) == ticket; }));
     }
     /// Visits `visit(watcher, target, ticket)` for each open watch: each watcher's in the order it opened them. The
-    /// visit changes nothing of these tables -- no open, no withdrawal, no close: it pushes, as a core's stop does.
+    /// visit changes nothing of these tables -- no open, no withdrawal, no close: it sends, as the end of a core does.
     template <typename Visit>
     void
     for_each(Visit &&visit) const {

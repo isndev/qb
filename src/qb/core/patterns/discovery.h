@@ -33,6 +33,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -64,6 +65,7 @@ struct discovery_state {
     bool                                               done   = false;
     qb::io::async::cancellation_token                  token; ///< actor scope (cancel-on-kill)
     std::coroutine_handle<>                            waiter{};
+    std::exception_ptr                                 failure;
     qb::detail::ask_slot                               slot{}; ///< entry in the continuation registry
 
     void
@@ -85,7 +87,14 @@ struct discovery_state {
     deliver_thunk(void *self, qb::Event &ev) noexcept {
         auto *st = static_cast<discovery_state *>(self);
         auto &re = static_cast<qb::RequireEvent &>(ev); // type registered ⇒ derives CorrelatedEvent
-        st->deliver(re.type, re.getSource());
+        // An answer there is no memory to keep ends the discovery with its exception: a part of the actors reads as all of them.
+        try {
+            st->deliver(re.type, re.getSource());
+        } catch (...) {
+            st->failure = std::current_exception();
+            st->done    = true;
+            st->wake();
+        }
     }
 };
 
@@ -131,6 +140,8 @@ struct discovery_awaiter {
         _hook.unlink();
         st->waiter = {};
         qb::detail::ask_unregister(id); // leave the continuation registry
+        if (st->failure)
+            std::rethrow_exception(st->failure);
         if (st->token.is_cancelled())
             throw qb::io::async::cancelled_error{}; // killed mid-discovery
         // else: st->found holds the responders (empty on timeout)
@@ -151,13 +162,14 @@ private:
 
 /// Take the registry entry for a discovery owned by `owner`, bound to `st`; returns its id.
 [[nodiscard]] inline std::uint64_t
-take_discovery(discovery_state &st, qb::ActorId owner) noexcept {
+take_discovery(discovery_state &st, qb::ActorId owner) {
+    // Bound before the request is sent: refused here, nothing was asked.
     st.slot.owner   = owner;
     st.slot.done    = false;
     st.slot.self    = &st;
     st.slot.deliver = &discovery_state::deliver_thunk;
     // Make `RequireEvent` recognisable to the activation gate so replies reach an Activating asker.
-    qb::detail::ask_register_type(qb::Event::template type_to_id<qb::RequireEvent>());
+    qb::detail::ask_register_type<qb::RequireEvent>();
     return qb::detail::ask_take(owner, &st.slot);
 }
 
@@ -171,6 +183,7 @@ take_discovery(discovery_state &st, qb::ActorId owner) noexcept {
  * @param timeout Max time to wait for the reply (defaults to 1 s).
  * @return `task<bool>` — `true` if `target` replied in time, `false` otherwise.
  * @throws qb::io::async::cancelled_error if the probing actor is killed while waiting.
+ * @throws std::bad_alloc when there is no memory to wait for the reply, or to keep it.
  * @details Sends a wildcard `PingEvent` (any live actor replies regardless of type). Works inside
  *          `onInit()` too — the reply is delivered through the continuation registry even while the
  *          asker is Activating. No `on(RequireEvent&)` handler needed (Actor routes it by default).
@@ -195,6 +208,7 @@ ping(qb::ScopedCoroContext ctx, qb::ActorId target, qb::duration timeout = std::
  * @param timeout Collection window (defaults to 200 ms) — replies arriving within it are gathered.
  * @return `task<std::vector<qb::ActorId>>` — the responders' ids (empty if none).
  * @throws qb::io::async::cancelled_error if the requesting actor is killed while waiting.
+ * @throws std::bad_alloc when there is no memory to wait for the replies, or to keep one: never a part of them.
  * @details Broadcasts a typed `PingEvent` to every core and collects the `RequireEvent` replies for
  *          the whole window. Awaitable replacement for the legacy `require<_Actor>()` + the
  *          `on(RequireEvent&)` / `is<_Actor>()` dance. Works inside `onInit()` (discover-before-

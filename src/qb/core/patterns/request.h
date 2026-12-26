@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <optional>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <qb/core/Actor.h>
 #include <qb/io/async/coroutine.h>
@@ -130,7 +131,7 @@ public:
     ask_operation &operator=(const ask_operation &) = delete;
     ask_operation &operator=(ask_operation &&)      = delete;
     /// Movable only while not yet awaited: the registry holds the engaged awaiter by address.
-    ask_operation(ask_operation &&o) noexcept
+    ask_operation(ask_operation &&o) noexcept(std::is_nothrow_move_constructible_v<E>)
         : _ctx(std::move(o._ctx))
         , _target(o._target)
         , _timeout(o._timeout)
@@ -175,8 +176,13 @@ private:
     QB_NOINLINE bool
     engage_self(std::coroutine_handle<> h) {
         auto &aw = _aw.emplace(_ctx.id(), _timeout, _ctx.token());
-        if (qb::detail::ask_self_begin(aw.id, aw.slot))
-            return true;
+        try {
+            if (qb::detail::ask_self_begin(aw.id, aw.slot))
+                return true;
+        } catch (...) {
+            _aw.reset(); // nothing was sent: an operation kept in a local can be awaited again
+            throw;
+        }
         aw.refuse(h);
         return false;
     }
@@ -216,7 +222,7 @@ public:
     ask_emplace_operation &operator=(const ask_emplace_operation &) = delete;
     ask_emplace_operation &operator=(ask_emplace_operation &&)      = delete;
     /// Movable only while not yet awaited: the registry holds the engaged awaiter by address.
-    ask_emplace_operation(ask_emplace_operation &&o) noexcept
+    ask_emplace_operation(ask_emplace_operation &&o) noexcept(std::is_nothrow_move_constructible_v<std::tuple<Args...>>)
         : _ctx(std::move(o._ctx))
         , _target(o._target)
         , _timeout(o._timeout)
@@ -260,8 +266,13 @@ private:
     QB_NOINLINE bool
     engage_self(std::coroutine_handle<> h) {
         auto &aw = _aw.emplace(_ctx.id(), _timeout, _ctx.token());
-        if (qb::detail::ask_self_begin(aw.id, aw.slot))
-            return true;
+        try {
+            if (qb::detail::ask_self_begin(aw.id, aw.slot))
+                return true;
+        } catch (...) {
+            _aw.reset(); // nothing was sent: an operation kept in a local can be awaited again
+            throw;
+        }
         aw.refuse(h);
         return false;
     }
@@ -309,6 +320,7 @@ operator qb::io::async::task<E>() && {
  * @throws qb::io::async::timeout_error if no reply arrives in time.
  * @throws qb::io::async::cancelled_error if the actor is killed while waiting.
  * @throws std::logic_error for an ask of the actor ITSELF while it is still in its `onInit()`, at once.
+ * @throws std::bad_alloc when there is no memory to wait for the answer, or no entry left; and what the move of an answer throws.
  * @details Correlation, timeout and cancel-on-kill are handled by a single awaiter (no detached
  *          helper). The responder fills `on(E&)` and `reply()`s it back (preserving the
  *          correlation id); the asker routes responses with `resolve_ask(e)` in its own `on(E&)`.
@@ -465,7 +477,8 @@ ask_by(qb::ScopedCoroContext ctx, qb::ActorId target, deadline dl, Args... args)
  * void on(Quote &q) { qb::answer(*this, q, [](Quote const &r){ return lookup(r.symbol); }); }
  * @endcode
  * @warning `fn` runs synchronously inside the responder's message handler and **must not throw**.
- *          If it throws, `answer` (which is `noexcept` iff `fn` is) propagates the exception out of
+ *          If it throws, or the assignment of the response does, `answer` (which is `noexcept` iff neither can) propagates
+ *          the exception out of
  *          `on(E&)` into the event dispatch, which — like any throwing actor handler — terminates
  *          the worker core (there is no per-event exception containment on the steady-state dispatch
  *          path). `reply()` is also skipped, so the asker would only ever observe its `ask` timeout.
@@ -474,7 +487,7 @@ ask_by(qb::ScopedCoroContext ctx, qb::ActorId target, deadline dl, Args... args)
  */
 template <class E, class Fn>
 void
-answer(qb::Actor &self, E &e, Fn &&fn) noexcept(noexcept(std::forward<Fn>(fn)(e))) {
+answer(qb::Actor &self, E &e, Fn &&fn) noexcept(noexcept(e.response = std::forward<Fn>(fn)(e))) {
     if (self.resolve_ask(e))
         return; // own response: delivered to a live operation, or discarded as obsolete.
     e.response = std::forward<Fn>(fn)(e);

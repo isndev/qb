@@ -345,14 +345,14 @@ public:
     }
     /// Removes every entry for which `pred(key, value)` holds, the others keeping their order: one walk, which packs.
     template <typename Pred>
-    requires(std::is_nothrow_invocable_r_v<bool, Pred &, Key const &, Value const &> && std::is_trivially_destructible_v<Value>)
+    requires(std::is_nothrow_invocable_r_v<bool, Pred &, Key const &, Value &> && std::is_trivially_destructible_v<Value>)
     std::size_t
     erase_if(Pred &&pred) noexcept {
         std::size_t to = 0, removed = 0;
         for (std::size_t from = _first; from < _keys.size(); ++from) {
             if (!_values[from])
                 continue;
-            if (pred(static_cast<Key const &>(_keys[from]), static_cast<Value const &>(*_values[from]))) {
+            if (pred(static_cast<Key const &>(_keys[from]), *_values[from])) {
                 _at.erase(_keys[from]);
                 ++removed;
                 continue;
@@ -421,14 +421,10 @@ public:
     template <typename F>
     void
     take_each(F &&f) {
-        std::vector<Key> keys;
         while (!empty()) {
-            keys.clear();
-            for_each([&keys](Key const &key, Value const &) { keys.push_back(key); });
-            for (Key const &key : keys) {
-                if (std::optional<Value> taken = take(key)) // else taken by a destructor of one taken before
-                    f(key, *taken);
-            }
+            const Key key   = _keys[_first]; // take can pack the table, and the visitor can change it
+            auto      taken = take(key);
+            f(key, *taken);
         }
     }
     void

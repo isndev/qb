@@ -63,7 +63,8 @@ namespace detail {
 /// Apply `policy.jitter` to a backoff: uniform in `[d*(1-jitter), d]`. Thread-local RNG
 /// (mono-thread per VirtualCore; thread_local keeps it correct from any context).
 [[nodiscard]] inline qb::duration
-apply_retry_jitter(qb::duration d, double jitter) noexcept {
+apply_retry_jitter(qb::duration d, double jitter) {
+    // The generator of a thread is seeded by its first use there, and that may throw.
     if (jitter <= 0.0)
         return d;
     jitter = (std::min) (jitter, 1.0);

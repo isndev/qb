@@ -742,6 +742,21 @@ TEST(DedupMap, APutThatThrowsLeavesTheOldReplyOrTheNewOneWithinTheCapacity) {
     }
 }
 
+// contains() asks the program's hash: what it throws reaches the caller, and the map holds what it held.
+TEST(DedupMap, WhatTheHashThrowsReachesTheCallerOfContains) {
+    using namespace dedup_map_throw_test;
+    qb::dedup_map<Key, int> m(4);
+    m.put(Key(1), 10);
+    const Key held(1), other(2);
+    for (Key const *key : {&held, &other}) {
+        g_until = 1;
+        EXPECT_THROW((void) m.contains(*key), Refused);
+        EXPECT_EQ(std::exchange(g_until, 0), 0);
+    }
+    EXPECT_TRUE(m.contains(held));
+    EXPECT_FALSE(m.contains(other));
+}
+
 // A reply of the standard library's, in a memory resource with a budget: its assignment allocates in it.
 TEST(DedupMap, AReplyKeptInAMemoryResourceThatRunsOutIsNeverLeftEmpty) {
     struct Budget final : std::pmr::memory_resource {

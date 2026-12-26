@@ -38,6 +38,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <qb/system/container/unordered_map.h>
 #include <span>
 #include <thread>
@@ -46,6 +47,7 @@
 #include <qb/system/lockfree/mpsc.h>
 #include <qb/system/time.h>
 #include <qb/utility/compat.h>
+#include "Actor.h"
 #include "CoreSet.h"
 #include "DeadLetter.h"
 #include "Event.h"
@@ -174,6 +176,7 @@ public:
          * @attention This function is only available before the engine is running.
          *            If actor creation fails (e.g. duplicate ServiceActor, max actors reached),
          *            the `valid()` state of the builder will become false.
+         *            Memory refused is such a failure; the ids created before it stay in `idList()`.
          */
         template <typename _Actor, typename... _Args>
         ActorBuilder &addActor(_Args &&...args) noexcept;
@@ -241,7 +244,7 @@ public:
      * @tparam _Args Arguments to forward to the constructor of the _Actor.
      * @param args Arguments to forward to the _Actor's constructor.
      * @return `ActorId` of the created _Actor. Returns `ActorId::NotFound` on failure
-     *         (e.g., duplicate ServiceActor, max actors reached).
+     *         (e.g., duplicate ServiceActor, max actors reached, memory refused): nothing is reserved then.
      * @details
      * Creates a new _Actor instance scheduled to run on the VirtualCore associated
      * with this CoreInitializer.
@@ -736,10 +739,12 @@ private:
     // object keeps its size and its allocation's place (Huly QB-203: 8 KiB of bits inside it moved where the heap put it
     // and the mailboxes after it, and the cells that read them moved with that).
     std::unique_ptr<std::atomic<std::uint64_t>[]> _watched_by;
+    std::unique_ptr<EventBucket[]>                _drain; ///< one contiguous batch, shared by all mailboxes after join
 
 public:
     SharedCoreCommunication() = delete;
-    explicit SharedCoreCommunication(CoreInitializerMap const &core_initializers) noexcept;
+    /// Builds every mailbox, and the drain's buffer, before a core is launched: what is refused here reaches who calls `start()`.
+    explicit SharedCoreCommunication(CoreInitializerMap const &core_initializers);
 
     ~SharedCoreCommunication() noexcept;
 
@@ -972,7 +977,7 @@ class Main {
 
     std::atomic<uint64_t> _sync_start;
     static void           onSignal(int signal) noexcept;
-    static void           start_thread(CoreSpawnerParameter const &params) noexcept;
+    void                  start_thread(CoreSpawnerParameter const &params) noexcept;
     /// Install the documented default signal dispositions at engine start, before the first core is
     /// launched (Huly QB-1070): SIGINT + SIGTERM everywhere, plus — on Windows — the console-control
     /// bridge (SIGBREAK, i.e. CTRL_BREAK and CTRL_CLOSE as the CRT raises them, translated to SIGTERM so
@@ -1004,8 +1009,8 @@ private:
 public:
     using ActorIdList = CoreInitializer::ActorBuilder::ActorIdList;
 
-    /** @brief Default constructor. Initializes the main engine structure. */
-    Main() noexcept;
+    /** @brief Default constructor. Initializes the main engine structure. Throws `std::bad_alloc` when refused its stop state. */
+    Main();
     /** @brief Destructor. Ensures graceful shutdown of the engine if running. */
     ~Main() noexcept;
 
@@ -1016,6 +1021,9 @@ public:
      *              A pre-loop startup failure joins failed workers before returning; later runtime errors do not join live peers.
      *              If `false`, the calling thread becomes one of the VirtualCore workers and normally blocks until it stops.
      *              Use `join()` after a successful asynchronous start to wait for every worker.
+     * @throws std::bad_alloc, or the `std::system_error` of a thread the system would not start (Huly QB-1306): no core has
+     *         run then and no factory of an actor was called, so the same engine can be started again.
+     * @note What a core is refused once it runs is a start that failed: `hasError()`, under `start(false)` too.
      * @note All actors and core configurations (affinity, latency) must be set up *before* calling `start()`.
      * @note `start()` warns, on stderr and in the log, when more cores run at latency 0 than this process can run at
      *       once -- its inherited affinity mask and, on Linux, a cgroup v2 `cpu.max` quota: such cores never yield their
@@ -1023,7 +1031,7 @@ public:
      *       With `async == false` the calling thread's affinity, which its core pinned, is put back when `start()`
      *       returns, after a failed init as after a run (Huly QB-1083).
      */
-    void start(bool async = true) noexcept;
+    void start(bool async = true);
 
     /*!
      * @brief Check if any VirtualCore encountered an error and terminated prematurely.
@@ -1175,26 +1183,6 @@ using engine = Main;
 // They shipped as `core/Main.tpp` through 2.6.0 and moved here in 3.0 -- `.h` is now the only
 // header extension in qb.
 //
-// The `#include "Actor.h"` below is deliberate in BOTH its presence and its position.
-//   * Presence: the bodies need `TActorFactory` (Actor.h:2921), the `service_type` concept
-//     (Actor.h:237) and `Service` (Actor.h:2470). Main.h's own DECLARATIONS need none of
-//     them -- `IActorFactory` is forward-declared in this header -- which is why this header
-//     still compiles alone and why the include was never needed above.
-//   * Position: at the tail, not in the include block at the top. Main.h is one of the most
-//     densely cited headers in the readme book (31 `Main.h:NNN` citations across seven
-//     pages, measured; it was written "~18 across five"); hoisting one line into the include
-//     block would shift every one of them and force a re-point-by-offset, which is exactly
-//     how a wrong citation gets propagated. Appending shifts nothing.
-//     The `qb::NoAffinity` block above WAS extended in 3.0 -- because the old text implied
-//     that `setAffinity()` pins on every platform, which is false on macOS -- and all 31
-//     were then re-derived AT THE NEW COORDINATES rather than offset. Nine of them turned
-//     out to have been wrong beforehand (off-by-one onto a closing `*/`, or pointing at an
-//     unrelated line entirely), which is the argument for re-reading rather than shifting.
-//   * NOT VirtualCore.h. Main.tpp used to pull it, and nothing here needs it: `Main::addActor`
-//     goes through `core(cid)`, a `CoreInitializer` declared above. Adding it would also make
-//     `<qb/core/Main.h>` alone drag <windows.h>/WIN32_LEAN_AND_MEAN/NOMINMAX into every TU,
-//     and it would close a cycle (VirtualCore.h:67 includes this header).
-//
 // TEMPLATES ONLY, and the reason outlives the extension: this header is reached both by
 // libqb-core's single amalgamated TU and by every consumer TU, and the include guard stops
 // double inclusion only WITHIN one TU. Every definition below is a template, which gives it
@@ -1202,7 +1190,6 @@ using engine = Main;
 // symbol between the archive and any consumer object. `inline` is not the workaround -- it
 // leaves N definitions of one entity in the program. Anything non-template belongs in Main.cpp.
 // ============================================================================================
-#include "Actor.h"
 
 namespace qb {
 class Main;
@@ -1210,42 +1197,56 @@ class Main;
 template <typename _Actor, typename... _Args>
 ActorId
 CoreInitializer::addActor(_Args &&...args) noexcept {
-    ActorId id;
-    if constexpr (service_type<_Actor>) {
-        // getServiceId, never ServiceIndex: a tag refused at registration is 0 (QB-1007).
-        const ServiceId tag = Actor::getServiceId<detail::service_tag_t<_Actor>>(_index).service_tag();
-        if (tag != 0 && _registered_services.insert(tag).second) {
-            id = _ids.reserve_service(tag);
-            if (!id.is_valid())
-                _registered_services.erase(tag);
+    ActorId   id;
+    ServiceId claimed = 0;
+    try {
+        if constexpr (service_type<_Actor>) {
+            const ServiceId tag = Actor::getServiceId<detail::service_tag_t<_Actor>>(_index).service_tag();
+            if (tag != 0 && _registered_services.insert(tag).second) {
+                claimed = tag;
+                id      = _ids.reserve_service(tag);
+                if (!id.is_valid())
+                    _registered_services.erase(tag);
+            }
+            if (!id.is_valid()) {
+                QB_LOG_CRIT("[Start Sequence] Failed to add Service Actor(" << typeid(_Actor).name() << ") in Core(" << _index
+                                                                            << ") : Already registered, or its tag was refused");
+                return id;
+            }
+        } else {
+            id = _ids.reserve_ordinary();
+            if (unlikely(!id.is_valid())) {
+                QB_LOG_CRIT("[Start Sequence] Failed to add Actor(" << typeid(_Actor).name() << ") in Core(" << _index
+                                                                    << ") : Max number of Actors reached");
+                return id;
+            }
         }
-        if (!id.is_valid()) {
-            QB_LOG_CRIT("[Start Sequence] Failed to add Service Actor(" << typeid(_Actor).name() << ")"
-                                                                        << " in Core(" << _index << ")"
-                                                                        << " : Already registered, or its tag was refused");
-            return id;
-        }
-    } else {
-        id = _ids.reserve_ordinary();
-        if (unlikely(!id.is_valid())) {
-            QB_LOG_CRIT("[Start Sequence] Failed to add Actor(" << typeid(_Actor).name() << ")"
-                                                                << " in Core(" << _index << ")"
-                                                                << " : Max number of Actors reached");
-            return id;
-        }
+        _actor_factories.push_back(std::make_unique<TActorFactory<_Actor, _Args...>>(id, std::forward<_Args>(args)...));
+        return id;
+    } catch (std::bad_alloc const &) {
+        if (id.is_valid())
+            _ids.release(id);
+        if (claimed)
+            _registered_services.erase(claimed);
+        return {};
     }
-    _actor_factories.push_back(std::make_unique<TActorFactory<_Actor, _Args...>>(id, std::forward<_Args>(args)...));
-    return id;
 }
 
 template <typename _Actor, typename... _Args>
 CoreInitializer::ActorBuilder &
 CoreInitializer::ActorBuilder::addActor(_Args &&...args) noexcept {
+    const auto position = _ret_ids.size();
+    try {
+        _ret_ids.emplace_back();
+    } catch (std::bad_alloc const &) {
+        _valid = false;
+        return *this;
+    }
     auto id = _initializer.template addActor<_Actor, _Args...>(std::forward<_Args>(args)...);
     if (!id.is_valid())
         _valid = false;
 
-    _ret_ids.push_back(id);
+    _ret_ids[position] = id;
     return *this;
 }
 

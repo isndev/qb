@@ -483,7 +483,12 @@ class Asker : public qb::Actor {
         auto it = std::find_if(_watched.begin(), _watched.end(), [probe](watched const &w) { return w.probe == probe; });
         if (it == _watched.end()) {
             it = _watched.insert(_watched.end(), watched{probe, std::make_shared<detail::watch_state>()});
-            watch(probe);
+            try {
+                watch(probe);
+            } catch (...) {
+                _watched.pop_back();
+                throw;
+            }
         }
         return it->state;
     }
