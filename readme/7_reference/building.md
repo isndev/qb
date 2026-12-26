@@ -485,7 +485,8 @@ covered by an installed-entry-point link test. The umbrellas remain the usual en
   cross-platform Release matrix. Dedicated GitHub Actions workflows cover ASan/UBSan
   (`sanitize`), TSan (`sanitize-thread`), coverage, and clang-format on changed C++
   files. clang-tidy is not run in CI — run it locally via `scripts/clang-tidy.sh`
-  before submitting.
+  before submitting. A warning in the library fails every one of these builds; `-DCMAKE_COMPILE_WARNING_AS_ERROR=ON`
+  does the same locally.
 
 ## See also
 

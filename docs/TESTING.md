@@ -158,7 +158,8 @@ option(QB_TESTS_WERROR "Treat warnings as errors in test/benchmark targets" ${QB
 ```
 
 Default **ON in CI** (`CI` env set), **OFF** for casual local builds. The per-phase "0-warning"
-gate is verified with `-DQB_TESTS_WERROR=ON`.
+gate is verified with `-DQB_TESTS_WERROR=ON`. The option is the tests' and the benchmarks'. For the library's own
+units, every CI lane configures with CMake's `-DCMAKE_COMPILE_WARNING_AS_ERROR=ON`, and a user's build does not.
 
 ## Standalone vs monorepo
 

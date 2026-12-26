@@ -51,7 +51,8 @@ jobs:
       # looked at a compile line. A guard that cannot find its subject is not a guard.
       #
       # The sanitizers are the preset's: this step gives no QB_SANITIZE, so what a local
-      # `cmake --preset sanitize` checks is what this lane checks (Huly QB-1284).
+      # `cmake --preset sanitize` checks is what this lane checks (Huly QB-1284). A warning in the library is an error,
+      # as on every row of cmake.yml: an instrumented Debug build is a configuration of its own (Huly QB-1325).
       - name: Configure
         run: |
           set -euo pipefail
@@ -63,6 +64,7 @@ jobs:
             -DQB_BUILD_EXAMPLES=OFF \
             -DQB_USE_SYSTEM_GTEST=OFF \
             -DQB_ENABLE_NATIVE_ARCH=OFF \
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
             -DOPENSSL_EXECUTABLE="${OPENSSL_EXECUTABLE}" 2>&1 | tee "${RUNNER_TEMP}/configure.log"
           builddir="$(sed -n 's/^-- Build files have been written to: //p' "${RUNNER_TEMP}/configure.log" | tail -1)"
           if [ -z "${builddir}" ] || [ ! -d "${builddir}" ]; then

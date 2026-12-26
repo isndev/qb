@@ -44,12 +44,14 @@ jobs:
       - name: Check static ngtcp2 link order
         run: bash scripts/check-ngtcp2-static-link.sh
 
+      # Every build of qb in this workflow makes a warning of the library an error (Huly QB-1325): the configurations it
+      # installs -- without SSL, with QUIC, by g++ 13 -- are built by few other lanes, or by none.
       # ── Mode 1: install, then find_package(qb) from a separate project ──────
       - name: Build and install qb
         run: |
           cmake -S . -B build-install -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="$PWD/_prefix" \
+            -DCMAKE_INSTALL_PREFIX="$PWD/_prefix" -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
             -DQB_BUILD_TESTS=OFF -DQB_BUILD_EXAMPLES=OFF \
             -DQB_WITH_ZSTD=ON -DQB_WITH_BROTLI=ON
           cmake --build build-install --parallel
@@ -235,9 +237,9 @@ jobs:
           cat > main.cpp <<'EOF'
           #include <qb/actor.h>
           #include <qb/main.h>
-          int main() { qb::Main main; main.core(0); return 0; }
+          int main() { qb::Main main; (void) main.core(0); return 0; }
           EOF
-          cmake -S . -B b -G Ninja
+          cmake -S . -B b -G Ninja -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
           cmake --build b --parallel
           ./b/consumer
 
@@ -278,7 +280,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="clang-${LLVM_VERSION}" \
             -DCMAKE_CXX_COMPILER="clang++-${LLVM_VERSION}" \
-            -DCMAKE_INSTALL_PREFIX="$PFX" \
+            -DCMAKE_INSTALL_PREFIX="$PFX" -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
             -DQB_BUILD_TESTS=OFF -DQB_BUILD_EXAMPLES=OFF
           cmake --build build-gates --parallel
           cmake --install build-gates
@@ -432,7 +434,7 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S . -B b-nossl -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="$PWD/_nossl" \
+            -DCMAKE_INSTALL_PREFIX="$PWD/_nossl" -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
             -DQB_BUILD_TESTS=OFF -DQB_BUILD_EXAMPLES=OFF -DQB_WITH_SSL=OFF
           cmake --build b-nossl --parallel
           cmake --install b-nossl
@@ -512,7 +514,7 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S . -B b-fp -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="$PWD/_fp" \
+            -DCMAKE_INSTALL_PREFIX="$PWD/_fp" -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
             -DQB_BUILD_TESTS=OFF -DQB_BUILD_EXAMPLES=OFF
           cmake --build b-fp --parallel
           cmake --install b-fp
@@ -578,7 +580,7 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S . -B build-quic -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/_prefix_quic" \
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/_prefix_quic" -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
             -DQB_BUILD_TESTS=OFF -DQB_BUILD_EXAMPLES=OFF \
             -DQB_WITH_QUIC=ON -DQB_REQUIRE_FEATURES=ON
           cmake --build build-quic --parallel

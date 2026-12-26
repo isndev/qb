@@ -146,8 +146,8 @@ jobs:
             benchmarks: 'OFF'
 
           # qb built without its logger (QB_WITH_LOGGING, ON by default): every QB_LOG_* line is then no code at all, and what
-          # only such a line reads is unused. No row built it (Huly QB-1284). Warnings are errors in the library too here, not
-          # in the tests alone: an unused name is all this configuration has to say of it.
+          # only such a line reads is unused. No row built it (Huly QB-1284). An unused name is all this configuration has to
+          # say of the library, and a warning is an error in it, as on every row (see Configure).
           - name: ubuntu-clang-cxx20-release-nolog
             os: ubuntu-24.04
             c_compiler: clang-22
@@ -155,7 +155,6 @@ jobs:
             build_type: Release
             cxx_standard: 20
             logging: 'OFF'
-            library_werror: 'ON'
             benchmarks: 'OFF'
 
     steps:
@@ -213,7 +212,10 @@ jobs:
             # OFF but on the timerfd row; the step after Configure asserts the generated loop header agrees.
             -DQB_EV_USE_TIMERFD=${{ matrix.ev_timerfd || 'OFF' }}
             -DQB_WITH_LOGGING=${{ matrix.logging || 'ON' }}
-            -DCMAKE_COMPILE_WARNING_AS_ERROR=${{ matrix.library_werror || 'OFF' }}
+            # A warning in the library stops the row, as one in a test does (QB_TESTS_WERROR, ON in CI, is the tests' and
+            # the benchmarks' alone). One row had it: on the others a new warning of qb's was a line of a green log
+            # (Huly QB-1325). The step before Build reads it back from the commands.
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
             # The suite can otherwise pass with TLS tests silently unregistered when OpenSSL
             # is unavailable: QB_WITH_SSL defaults to ON but its historical fallback is OFF.
             # QUIC stays AUTO: an absent ngtcp2 OpenSSL helper does not fail this matrix (one on another major would).
@@ -430,6 +432,24 @@ jobs:
             exit 1
           fi
           echo 'layout oracle registration: its control (--require-floors flipped) is refused'
+
+      # Read from the commands of the two libraries, never from the variable: a target that turns the property off, or a
+      # CMake that does not know it, would leave a green row whose warnings nobody reads. Five units: each library is an
+      # amalgamation (HAZARD, src/qb/io/CMakeLists.txt).
+      - name: Assert a warning stops every unit of the library
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          units="${RUNNER_TEMP}/library-units.txt"
+          ninja -C "${{ steps.build.outputs.dir }}" -t commands qb-io qb-core | grep -E ' -c [^ ]*/src/qb/[^ ]*\.cpp' > "$units" || true
+          all="$(wc -l < "$units" | tr -d ' ')"
+          lax="$(grep -cvE ' -Werror( |$)' "$units" || true)"
+          echo "units of qb-io and qb-core: ${all}, ${lax} without -Werror"
+          if [ "$all" -lt 5 ] || [ "$lax" -ne 0 ]; then
+            grep -vE ' -Werror( |$)' "$units" | sed -E 's/.* -c ([^ ]+).*/  \1/' || true
+            echo "::error::${lax} of ${all} units of the library compile without -Werror (5 units at least)"; exit 1
+          fi
 
       - name: Build
         run: >

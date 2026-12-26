@@ -40,6 +40,7 @@ jobs:
           ./scripts/ci-install-linux-dependencies.sh --profile coverage
           gcc-14 --version
 
+      # A warning in the library is an error, as on every row of cmake.yml: no other lane builds g++ 14's Debug.
       - name: Configure
         run: >
           cmake --preset coverage -G Ninja
@@ -49,6 +50,7 @@ jobs:
           -DQB_BUILD_EXAMPLES=OFF
           -DQB_USE_SYSTEM_GTEST=ON
           -DQB_ENABLE_NATIVE_ARCH=OFF
+          -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
           -DQB_WITH_ZSTD=ON -DQB_WITH_BROTLI=ON
           -DGCOV_PATH="${GCOV_PATH}"
           -DOPENSSL_EXECUTABLE="${OPENSSL_EXECUTABLE}"
