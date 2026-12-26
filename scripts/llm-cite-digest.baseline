@@ -93,7 +93,7 @@ llm/qb.llm.api.md	generator.h:356-356	3afa8eb31568	promise_type() noexcept = def
 llm/qb.llm.api.md	generator.h:412-412	882d0e02a5aa	yield_value(std::type_identity_t<U> value) {
 llm/qb.llm.api.md	generator.h:93-93	09bccb7c2dbd	frame_alignment() noexcept {
 llm/qb.llm.api.md	generator.h:98-98	cbf342ea7cd4	operator new(std::size_t size) {
-llm/qb.llm.api.md	listener.h:2469-2483	614075d9b9a2	inline void
+llm/qb.llm.api.md	listener.h:2471-2485	614075d9b9a2	inline void
 llm/qb.llm.api.md	metrics.h:108-108	664921c42466	is_integer() const noexcept {
 llm/qb.llm.api.md	metrics.h:158-158	7f0ed0f59cf3	struct histogram_sample {
 llm/qb.llm.api.md	metrics.h:175-175	4fec3c2dbb3e	class family {
@@ -359,10 +359,10 @@ llm/qb.llm.md	lingering_close.cpp:46-46	3fb443641aec	constexpr std::size_t socke
 llm/qb.llm.md	lingering_close.cpp:58-58	7f93e02c4e88	constexpr std::size_t byte_budget = std::size_t{16} << 20;
 llm/qb.llm.md	lingering_close.h:59-59	e5bda16cdb06	void close_after_peer(::socket_type socket, qb::duration bound, bool ...
 llm/qb.llm.md	lingering_close.h:68-68	39764eb52022	std::size_t release_closing_sockets() noexcept;
-llm/qb.llm.md	listener.h:2449-2461	9bb119dec73f	inline void
-llm/qb.llm.md	listener.h:2469-2483	614075d9b9a2	inline void
-llm/qb.llm.md	listener.h:2524-2524	cc6b74b785e4	defer(_Func &&func) {
-llm/qb.llm.md	listener.h:2558-2558	d3424619f351	run_until(bool const &status) {
+llm/qb.llm.md	listener.h:2451-2463	9bb119dec73f	inline void
+llm/qb.llm.md	listener.h:2471-2485	614075d9b9a2	inline void
+llm/qb.llm.md	listener.h:2526-2526	cc6b74b785e4	defer(_Func &&func) {
+llm/qb.llm.md	listener.h:2560-2560	d3424619f351	run_until(bool const &status) {
 llm/qb.llm.md	metrics.h:208-208	7a5b17981653	class snapshot {
 llm/qb.llm.md	metrics.h:283-283	c90dbf2c7516	void describe_dispatch(snapshot &snap, qb::TimingStats const &stats, ...
 llm/qb.llm.md	metrics_registry.h:198-198	33a57aecca79	class Registry final : public detail::basic_registry<detail::registry...
@@ -398,8 +398,8 @@ llm/qb.llm.md	src/qb/core/ActorId.h:479-542	572c5de39c0d	[[nodiscard]] constexpr
 llm/qb.llm.md	src/qb/core/ActorId.h:704-710	690a03a23553	std::size_t
 llm/qb.llm.md	src/qb/core/VirtualCore.cpp:2555-2571	8436d11ac4ed	detail::ActorIdPool::release_slow(ActorId const id) noexcept {
 llm/qb.llm.md	src/qb/core/detail/actor_id_pool.h:41-90	7da172c80143	class ActorIdPool {
-llm/qb.llm.md	src/qb/io/async/listener.h:2619-2630	7e53fb119646	/// Whether the loop reported an error for a watcher it stopped: libe...
-llm/qb.llm.md	src/qb/io/async/listener.h:2641-2644	396e8495ab19	/// or a write that failed reported its own error first): EBADF (WSAE...
+llm/qb.llm.md	src/qb/io/async/listener.h:2621-2632	7e53fb119646	/// Whether the loop reported an error for a watcher it stopped: libe...
+llm/qb.llm.md	src/qb/io/async/listener.h:2643-2646	396e8495ab19	/// or a write that failed reported its own error first): EBADF (WSAE...
 llm/qb.llm.md	src/qb/io/async/quic/endpoint.h:1820-1828	a1c4380f4ec5	/// Per-peer RTT estimate; id zero names a client's connection or a s...
 llm/qb.llm.md	src/qb/io/async/quic/endpoint.h:2052-2087	388cbb23469e	extend_stream_credit(std::uint64_t connection_id, std::uint64_t strea...
 llm/qb.llm.md	src/qb/io/async/quic/endpoint.h:2557-2559	16e2cdddc522	handle_io(const detail::endpoint_own_mark frame, qb::io::async::event...
