@@ -292,7 +292,8 @@ private:
  * @param self  The responding actor.
  * @param e     The received request event.
  * @param cache The responder's `dedup_map` keyed by `idempotency_key`.
- * @param fn    Computes the response; **runs at most once per distinct key**.
+ * @param fn    Computes the response; **runs at most once per distinct key**. It ends neither `e` nor `cache`, which
+ *              takes the response once `fn` has returned.
  * @details
  * Call from the responder's `on(E&)`. It (1) consumes live or obsolete responses to `self`'s own asks
  * via `resolve_ask(e)`, (2) for a non-default key already in `cache`, replies the cached response

@@ -72,6 +72,8 @@ public:
      *       killed), the rollback **stops** rather than spinning through the remaining
      *       compensations — every subsequent one would immediately re-throw `cancelled_error`
      *       anyway (the scope is already cancelled), wasting resumes.
+     * @note The scope outlives the task: it is read again after each compensation, which may register another. No
+     *       compensation ends it. `run_saga` holds its own in its frame.
      */
     qb::io::async::task<void>
     compensate() {

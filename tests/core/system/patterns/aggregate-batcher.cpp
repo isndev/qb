@@ -25,6 +25,8 @@
  *     does not hang;
  *   - MANUAL flush(): drains the buffer immediately and a second flush() on an empty buffer is a
  *     no-op (no double-flush).
+ *   - ENDED by its own flush: an `on_flush` that destroys its batcher (one per key, erased as it
+ *     flushes) runs to its end, its captures whole, by the count trigger and by flush().
  *
  * De-flaked vs the monolith: each run's shutdown is event-driven — the count/window/manual cases
  * stop the engine from inside the flush callback (the observable completion), and the kill cases
@@ -42,6 +44,8 @@
 #include <qb/io/async.h>
 #include <atomic>
 #include <chrono>
+#include <memory>
+#include <optional>
 #include <vector>
 
 using namespace qb;
@@ -197,4 +201,57 @@ TEST(Batcher, ManualFlushDrains) {
     EXPECT_FALSE(main.hasError());
     EXPECT_EQ(g_batch_flushes.load(), 1) << "exactly one flush (the second flush() was an empty no-op)";
     EXPECT_EQ(g_batch_items.load(), 3) << "all three buffered items drained";
+}
+
+// ===========================================================================
+// An on_flush may end the batcher it belongs to -- a batcher per key, erased from its map as it flushes: the callable that
+// runs, and what it captured, last until it has returned (Huly QB-1284). The token is held by the callable alone.
+// ===========================================================================
+class BatchEndedByItsFlushActor : public qb::Actor {
+    std::optional<qb::batcher<int>> _batch;
+    std::weak_ptr<int>              _token;
+    bool                            _by_count;
+
+public:
+    static inline int  items = 0;
+    static inline bool whole = false;
+
+    explicit BatchEndedByItsFlushActor(bool by_count)
+        : _by_count(by_count) {}
+
+    qb::io::async::task<bool>
+    onInit() override {
+        auto token = std::make_shared<int>(7);
+        _token     = token;
+        _batch.emplace(_by_count ? 2u : 100u, qb::duration::zero(), [this, token = std::move(token)](std::vector<int> &&b) {
+            auto *self = this; // read before the end: the closure may be gone after it
+            items += static_cast<int>(b.size());
+            self->_batch.reset();
+            whole = !self->_token.expired();
+        });
+        _batch->add(context(), 1);
+        if (_by_count)
+            _batch->add(context(), 2);
+        else
+            _batch->flush();
+        EXPECT_FALSE(_batch.has_value());
+        EXPECT_TRUE(_token.expired()) << "nothing keeps the callable once it has returned";
+        kill();
+        co_return true;
+    }
+};
+
+TEST(Batcher, AFlushMayEndItsBatcher) {
+    for (const bool by_count : {true, false}) {
+        SCOPED_TRACE(by_count ? "by the count" : "by flush()");
+        BatchEndedByItsFlushActor::items = 0;
+        BatchEndedByItsFlushActor::whole = false;
+        qb::Main main;
+        main.addActor<BatchEndedByItsFlushActor>(0, by_count);
+        main.start(false);
+        main.join();
+        EXPECT_FALSE(main.hasError());
+        EXPECT_EQ(BatchEndedByItsFlushActor::items, by_count ? 2 : 1);
+        EXPECT_TRUE(BatchEndedByItsFlushActor::whole) << "the captures of the callable ended while it was running";
+    }
 }

@@ -89,7 +89,7 @@ public:
      * @brief Create a batcher.
      * @param max Flush when this many items are buffered (clamped to >= 1).
      * @param window Flush this long after the first item of a batch (`<= 0` ⇒ size-only, no timer).
-     * @param on_flush Invoked with the whole batch on each flush.
+     * @param on_flush Invoked with the whole batch on each flush. It may end this batcher (Huly QB-1284).
      */
     batcher(std::size_t max, qb::duration window, std::function<void(std::vector<T> &&)> on_flush)
         : _s(std::make_shared<state>()) {
@@ -107,7 +107,7 @@ public:
     add(qb::ScopedCoroContext ctx, T item) {
         _s->buf.emplace_back(std::move(item));
         if (_s->buf.size() >= _s->max) {
-            _s->do_flush();
+            flush();
             return;
         }
         if (!_s->timer_armed && _s->window > qb::duration::zero())
@@ -117,7 +117,8 @@ public:
     /** @brief Flush the current buffer now (no-op if empty); invalidates the pending window timer. */
     void
     flush() {
-        _s->do_flush();
+        const auto s = _s; // on_flush may end this batcher: its state, the callable included, lasts until it returned
+        s->do_flush();
     }
 
     /** @brief Items currently buffered (not yet flushed). */

@@ -1952,6 +1952,10 @@ policy.
 
 ### Fixed
 
+- **An `on_flush` may end its `qb::batcher` (Huly QB-1284).** A batcher per key, erased from its map as it flushes, freed
+  the callable while it ran when the flush came from `add()` or `flush()`: what it read of its captures after that was
+  freed memory, in 3.3.0 too. The batcher's state now lasts until the callable has returned, as it did for a flush of the
+  time window.
 - **Under g++ 13, a `char const *` on the left of a `qb::string` is compared (Huly QB-1284).** `text == name` and
   `text != name` called themselves without end and never returned, in 3.3.0 too: C++20 lets the compiler turn a comparison
   round, and g++ 13 turned the one inside the operator back into the operator. An array on the left, a pointer on the

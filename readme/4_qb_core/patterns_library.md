@@ -412,17 +412,17 @@ fails, the registered compensations run in reverse order before the failure prop
 
 | Symbol | Signature | Source |
 |---|---|---|
-| `qb::SagaScope` | `class SagaScope { void on_compensate(Comp&&); std::size_t pending() const; task<void> compensate(); }` | `saga.h:45-105` |
-| `qb::run_saga` | `task<void> run_saga(ScopedCoroContext ctx, Body body)` | `saga.h:132-149` |
+| `qb::SagaScope` | `class SagaScope { void on_compensate(Comp&&); std::size_t pending() const; task<void> compensate(); }` | `saga.h:45-107` |
+| `qb::run_saga` | `task<void> run_saga(ScopedCoroContext ctx, Body body)` | `saga.h:135-152` |
 
 - `run_saga` runs `body(ctx, saga)`. On success it returns with nothing to compensate. On a
   **non-cancellation** failure it captures the exception, runs `saga.compensate()` (the registered
-  compensations in LIFO order), then re-throws the original failure (`saga.h:133-150`).
+  compensations in LIFO order), then re-throws the original failure (`saga.h:137-152`).
 - A **`cancelled_error`** (the actor is being killed) is re-thrown **without** compensation — abort
-  hard (`saga.h:141-142`).
+  hard (`saga.h:143-144`).
 - `compensate()` is best-effort: an exception thrown by one compensation is contained -- logged at WARN with its `what()` since 3.4 -- so the rest
   still run; but if a compensation throws `cancelled_error` (kill mid-rollback) the remaining
-  compensations are skipped (`saga.h:66-90`). A compensation is any callable returning
+  compensations are skipped (`saga.h:66-92`). A compensation is any callable returning
   `task<void>` — typically another `qb::ask(...)` (`saga.h:39-44`).
 
 ### Example
@@ -795,7 +795,7 @@ once.
 | `qb::idempotent_event` | `concept` — an `ask_event_type` that also has `e.response` and `e.idempotency_key` | `idempotency.h:51-55` |
 | `qb::dedup_map<Key,Resp>` | `class { explicit dedup_map(std::size_t capacity = 1024); const Resp* find(const Key&); void put(const Key&, Resp); bool contains(const Key&) const; std::size_t size() const; std::size_t capacity() const; void clear(); }` | `idempotency.h:92-283` |
 | `qb::dedup_reply_dies_quietly<Reply>` | `template <typename Reply> inline constexpr bool` — a program specialises it to `true` for its own reply | `idempotency.h:57-77` |
-| `qb::answer_idempotent` | `void answer_idempotent(Actor &self, E &e, Cache &cache, Fn &&fn)` | `idempotency.h:309-330` |
+| `qb::answer_idempotent` | `void answer_idempotent(Actor &self, E &e, Cache &cache, Fn &&fn)` | `idempotency.h:310-331` |
 
 Because `ask_retry` re-sends a request with a fresh correlation id per attempt, a reply lost to a
 timeout would make the responder run its effect twice. Carry a **stable** `idempotency_key` on the
@@ -806,7 +806,7 @@ request (added to your `Request<Resp>` subtype) and let the responder de-duplica
   before cache lookup, effect or reply, (2) for a non-default key already in
   the cache, replies the cached response **without** running `fn`, otherwise (3) runs `fn`, caches
   the result, and replies. A default-valued key (`{}`) bypasses the cache — always runs `fn`
-  (`idempotency.h:286-330`).
+  (`idempotency.h:286-331`).
 - `dedup_map` is a bounded **LRU** cache (`find` promotes to most-recently-used; inserting past
   `capacity` evicts the least-recently-used entry). Core-local, no locking — use it as a responder
   member (`idempotency.h:79-284`). Copies rebuild their index against their own LRU list, so source and copy can be changed independently. Copy assignment requires a hash index whose swap cannot throw; copy construction remains available with other copyable key types. A cached value dies with the map whole -- an evicted or a replaced one at the end of `put()`, the new value in; a cleared one, or one moved over or destroyed with the map, once nothing names it and the list has let its node go -- so a value whose destructor calls `find()` or `put()` meets a consistent map; what it puts while the map is cleared or destroyed goes too, and `clear()` allocates nothing (`idempotency.h:131-146`, `:167-192`, `:212-237`, `:248-271`).
@@ -846,7 +846,7 @@ amortize a costly per-item action.
 
 | Symbol | Signature | Source |
 |---|---|---|
-| `qb::batcher<T>` | `class { batcher(std::size_t max, qb::duration window, std::function<void(std::vector<T>&&)> on_flush); void add(ScopedCoroContext ctx, T item); void flush(); std::size_t pending() const; }` | `aggregate.h:65-149` |
+| `qb::batcher<T>` | `class { batcher(std::size_t max, qb::duration window, std::function<void(std::vector<T>&&)> on_flush); void add(ScopedCoroContext ctx, T item); void flush(); std::size_t pending() const; }` | `aggregate.h:65-150` |
 
 `batcher` flushes the whole buffered vector (running `on_flush(std::vector<T>&&)` once) as soon as
 either `max` items are buffered or `window` elapses since the first item of the batch — whichever
@@ -858,7 +858,8 @@ not flushed — call `flush()` from a shutdown handler to drain). Core-local, no
 Hold it as an **actor member**. Unlike the resilience helpers (captured by value into a coroutine), a
 `batcher` is used synchronously from handlers and `on_flush` **may safely reference the actor**
 (`[this]`): the scope-bound timer guarantees the flush never fires after the actor is gone
-(`aggregate.h:53-63`).
+(`aggregate.h:53-63`). It may also end its own batcher -- one per key, erased as it flushes: what it captured lasts until
+it has returned.
 
 ### Example
 
@@ -874,7 +875,7 @@ public:
     }
 };
 ```
-<!-- src: qb/tests/core/system/patterns/aggregate-batcher.cpp:66-81 -->
+<!-- src: qb/tests/core/system/patterns/aggregate-batcher.cpp:70-85 -->
 
 ---
 
@@ -1009,7 +1010,7 @@ qb::io::async::task<bool> onInit() override {
 | Fan an event to many subscribers (per core) | pub/sub | `qb::PubSub<Topic>` (`pubsub.h:268`) |
 | Restart child actors on failure | supervision | `qb::Supervisor` + `qb::SupervisedActor` (`supervisor.h:147,88`); `qb::supervision::watch` also restarts a child that died without `stop()` (`:56`) |
 | Distribute work across workers | routing | `qb::WorkerPool` (`routing.h:48`) |
-| Run a retried side effect at most once | idempotency | `qb::answer_idempotent` + `qb::dedup_map` (`idempotency.h:311,94`) |
+| Run a retried side effect at most once | idempotency | `qb::answer_idempotent` + `qb::dedup_map` (`idempotency.h:312,94`) |
 | Batch small items into one costly action | aggregation | `qb::batcher` (`aggregate.h:66`) |
 | Create an actor on another core while the engine runs | run-time creation | `qb::spawn_on` + `qb::Spawner` (`spawn.h:553,321`) |
 
