@@ -1038,8 +1038,9 @@ read_until(int const file, std::string_view const end) {
 }
 
 // Two threads: each says it is about to open a log on a pipe, opens it, says it came back, and waits where it can be ended.
+// `left`: the stack of the one in initialize() was unwound.
 struct Opening {
-    std::atomic<bool> about{false}, back{false};
+    std::atomic<bool> about{false}, back{false}, left{false};
 };
 
 void *
@@ -1055,6 +1056,12 @@ logs_the_first_line(void *const argument) {
 void *
 initializes(void *const argument) {
     auto &opening = *static_cast<Opening *>(argument);
+    struct Leaving {
+        Opening &opening;
+        ~Leaving() {
+            opening.left.store(true);
+        }
+    } const leaving{opening};
     opening.about.store(true);
     nanolog::initialize(nanolog::GuaranteedLogger(), "named", 1);
     opening.back.store(true);
@@ -1063,9 +1070,11 @@ initializes(void *const argument) {
 }
 
 // Runs `opens` on a thread cancelled before the open of `name` -- a pipe nobody reads yet -- can return, then reads that
-// pipe: its descriptor, or -1.
+// pipe: its descriptor, or -1. `ends_there`: the cancellation ends the thread in that open, so the pipe is read once it did
+// -- an open the reader lets succeed while the cancellation is on its way keeps its result (glibc 2.41 and later), and the
+// thread goes on to its next cancellation point. Waited for 30 s at most: a thread that does not end there comes back.
 int
-cancel_inside_the_open(char const *const name, void *(*const opens)(void *), Opening &opening) {
+cancel_inside_the_open(char const *const name, void *(*const opens)(void *), Opening &opening, bool const ends_there) {
     if (::mkfifo(name, 0600) != 0)
         return -1;
     pthread_t thread;
@@ -1075,6 +1084,9 @@ cancel_inside_the_open(char const *const name, void *(*const opens)(void *), Ope
         std::this_thread::yield();
     if (::pthread_cancel(thread) != 0)
         return -1;
+    for (auto const until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+         ends_there && !opening.left.load() && std::chrono::steady_clock::now() < until;)
+        std::this_thread::yield();
     int const file   = ::open(name, O_RDONLY | O_NONBLOCK);
     void     *result = nullptr;
     EXPECT_EQ(::pthread_join(thread, &result), 0);
@@ -1095,7 +1107,7 @@ TEST(NanoLogDefaultLog, AThreadCancelledInsideItsOpenEndsAndTheProcessLogsOn) {
     nanolog_record_test::InDirectory const in(dir.path());
     ASSERT_EQ(nanolog::atomic_nanologger.load(), nullptr) << "a logger is published already";
     nanolog_record_test::Opening opening;
-    int const file = nanolog_record_test::cancel_inside_the_open("qb.1.log", &nanolog_record_test::logs_the_first_line, opening);
+    int const file = nanolog_record_test::cancel_inside_the_open("qb.1.log", &nanolog_record_test::logs_the_first_line, opening, false);
     ASSERT_GE(file, 0);
     NANO_LOG(nanolog::LogLevel::CRIT) << "a second line";
     std::string const text = nanolog_record_test::read_until(file, "a second line\n");
@@ -1116,7 +1128,12 @@ TEST(NanoLogDefaultLog, AThreadCancelledInsideInitializeHoldsNoOneBack) {
     nanolog_record_test::ScratchDir const  dir;
     nanolog_record_test::InDirectory const in(dir.path());
     nanolog_record_test::Opening           opening;
-    int const file = nanolog_record_test::cancel_inside_the_open("named.1.log", &nanolog_record_test::initializes, opening);
+#ifdef __GLIBC__
+    constexpr bool ends_there = true;
+#else
+    constexpr bool ends_there = false; // held until the open returned, which needs a reader
+#endif
+    int const file = nanolog_record_test::cancel_inside_the_open("named.1.log", &nanolog_record_test::initializes, opening, ends_there);
     ASSERT_GE(file, 0);
     EXPECT_FALSE(opening.back.load()) << "the thread came back from initialize()";
     nanolog::initialize(nanolog::GuaranteedLogger(), "another", 1);
