@@ -45,6 +45,7 @@
 #include <memory>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -857,18 +858,15 @@ TEST_F(CoroutineAwaiterTests, ASocketWaitResumedByItsHandleLeavesTheSuspendedSet
  *        watch ends the wait with EV_ERROR, and a coroutine resumed by its handle reads no event.
  */
 TEST_F(CoroutineAwaiterTests, ASocketWaitTellsWhatEndedIt) {
-    int fds[2], refused[2];
+    int fds[2];
     ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
-    ASSERT_EQ(::pipe(refused), 0);
-    ::close(refused[0]);
-    ::close(refused[1]); // a number no descriptor has: the loop's backend refuses it
 
     std::vector<int>                            events;
     socket_awaiter                             *parked  = nullptr;
     auto                                        told    = &events;
     auto                                        waiting = &parked;
     const qb::io::test::coroutine_scope_cleanup cleanup_events;
-    coro_scheduler().spawn([told, waiting, own = fds[0], peer = fds[1], none = refused[0]]() -> task<void> {
+    coro_scheduler().spawn([told, waiting, own = fds[0], peer = fds[1]]() -> task<void> {
         auto either = wait_for_io(own, EV_READ | EV_WRITE);
         co_await either;
         told->push_back(either.revents_);
@@ -877,15 +875,22 @@ TEST_F(CoroutineAwaiterTests, ASocketWaitTellsWhatEndedIt) {
         auto both = wait_for_io(own, EV_READ | EV_WRITE);
         co_await both;
         told->push_back(both.revents_);
-        auto gone = wait_readable(none);
-        co_await gone;
-        told->push_back(gone.revents_);
-        auto silent = wait_readable(peer); // nothing comes
+        auto killed = wait_readable(peer); // nothing comes
+        *waiting    = &killed;
+        co_await killed;
+        told->push_back(killed.revents_);
+        auto silent = wait_readable(peer); // nor here
         *waiting    = &silent;
         co_await silent;
         told->push_back(silent.revents_);
     });
 
+    ASSERT_TRUE(pump_until([&] { return parked != nullptr; }));
+    // What the loop does to a watcher whose descriptor its backend refuses (`fd_kill()`). Made here: a build with the loop's
+    // assertions stops at such a descriptor.
+    auto *const loop = static_cast<struct ev_loop *>(listener::current.loop());
+    ev_io_stop(loop, &parked->watcher_);
+    ev_feed_event(loop, &std::exchange(parked, nullptr)->watcher_, EV_ERROR | EV_READ | EV_WRITE);
     ASSERT_TRUE(pump_until([&] { return parked != nullptr; }));
     coro_scheduler().schedule_resume(parked->handle_);
     ASSERT_TRUE(pump_until([&] { return events.size() == 4; }));
