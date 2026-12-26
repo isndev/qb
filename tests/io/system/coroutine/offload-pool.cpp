@@ -92,7 +92,7 @@ TEST_F(OffloadPool, NoThreadBeforeTheFirstOffloadAndTheSizeIsTakenOnlyBeforeIt) 
                 together.fetch_add(1);
             done.fetch_add(1);
         });
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return done.load() == 3; }, 10s)) << "the three offloads never completed";
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return done.load() == 3; })) << "the three offloads never completed";
     EXPECT_EQ(together.load(), 3) << "the three calls never ran at once: the pool does not have the three threads it was given";
     EXPECT_EQ(current_offload_stats().threads, 3u);
     EXPECT_FALSE(set_offload_threads(4)) << "the pool was resized after it started";

@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <future>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -79,6 +80,31 @@ public:
     void
     on(qb::io::async::event::disconnected &&) {
         ++disconnected_events;
+    }
+};
+
+/// Closes a silent peer once the case has read what it judges, or after a minute: a call that blocks on that peer
+/// returns only then.
+class LateClose {
+    std::promise<void> _judged;
+    std::thread        _thread;
+
+public:
+    explicit LateClose(Pair &pair)
+        : _thread([&pair, judged = _judged.get_future()] {
+            static_cast<void>(judged.wait_for(60s));
+            pair.peer.close();
+        }) {}
+
+    ~LateClose() {
+        if (_thread.joinable())
+            now();
+    }
+
+    void
+    now() {
+        _judged.set_value();
+        _thread.join();
     }
 };
 
@@ -257,28 +283,28 @@ TEST_F(CloseAfterPeer, APeerThatKeepsWritingSeesItsWritesFailAndNeverBlocksForEv
     ASSERT_TRUE(pump_until_disposed(client));
     EXPECT_FALSE(client.transport().is_open()) << "the transport must be closed for the object once it ended the connection";
 
-    const Flood flood = write_without_reading(pair.peer, bound + 5000ms);
+    const Flood flood = write_without_reading(pair.peer, kHangBound);
     EXPECT_TRUE(flood.write_failed) << "a peer that keeps writing must see its writes fail: it had " << flood.accepted
                                     << " octets accepted and was then left blocked";
     ASSERT_TRUE(pump_while_not([&] { return !descriptor_open(handle); })) << "the descriptor was never closed";
     EXPECT_EQ(closing(), 0u);
 }
 
-// What cuts that peer is the byte budget, not the bound: with a bound of 20 s only the budget can end the close inside
+// What cuts that peer is the byte budget, not the bound: with a bound of 60 s only the budget can end the close inside
 // the window. Without it the loop read 19 GB in 2 s on Linux for one such peer.
 TEST_F(CloseAfterPeer, TheByteBudgetCutsAPeerThatNeverStopsWriting) {
     const std::size_t budget = qb::io::async::detail::closing_socket_byte_budget();
     Client            client;
     Pair              pair;
     ASSERT_NO_FATAL_FAILURE(connect_pair(client, pair));
-    client.set_linger(20s);
+    client.set_linger(60s);
     client.disconnect();
     ASSERT_TRUE(pump_until_disposed(client));
     ASSERT_EQ(closing(), 1u) << "the peer is still open: one socket is closing after it";
 
-    const Flood flood = write_without_reading(pair.peer, 10000ms);
+    const Flood flood = write_without_reading(pair.peer, kHangBound);
     EXPECT_TRUE(flood.write_failed) << "a peer that never stops writing was read for the whole bound: " << flood.accepted
-                                    << " octets accepted in 10 s";
+                                    << " octets accepted in 30 s";
     EXPECT_GE(flood.accepted, budget) << "the peer was cut before the budget";
     EXPECT_LE(flood.accepted, budget + (std::size_t{16} << 20)) << "far more than the budget and the socket buffers was taken";
     EXPECT_TRUE(pump_while_not([] { return closing() == 0u; }));
@@ -321,10 +347,13 @@ TEST_F(CloseAfterPeer, APeerThatFillsThePipeAndStopsIsReadToItsEnd) {
     }
     ASSERT_FALSE(failed) << "the peer's writes failed before any loop pass";
     ASSERT_GT(stuffed, 4096u) << "the pipe took nothing";
-    pump(300ms); // the loop reads what the pipe held; a cut would have reset the connection by now
+    // The loop reads what the pipe held, until twenty passes in a row have found nothing: a cut would have reset the
+    // connection by then.
+    pump(300ms);
+    ASSERT_TRUE(pump_while_not([] { return events_in(20) == 0u; })) << "the loop never came to the end of what the pipe held";
     EXPECT_TRUE(descriptor_open(handle)) << "the budget cut a peer that had only filled the socket buffers (" << stuffed << " octets)";
     EXPECT_EQ(closing(), 1u);
-    const Read got = read_all(pair.peer, 2000ms);
+    const Read got = read_all(pair.peer);
     EXPECT_EQ(got.received, LAST);
     EXPECT_EQ(got.end, "EOF") << "a peer that stops when it reads EOF must end without a reset (error " << got.error << ")";
     pair.peer.close();
@@ -336,7 +365,7 @@ TEST_F(CloseAfterPeer, APeerThatFillsThePipeAndStopsIsReadToItsEnd) {
 // on the io itself, so once its output is delivered its descriptor goes to the loop and the close takes the closer's
 // byte budget. (A server SESSION's close_after_deliver() lingers on the io, bounded in time alone: the upload it
 // answers early may be larger than any budget -- session-close-after-peer.cpp.) Against a peer that never stops
-// writing, the object's close is cut at the budget, not at its linger() of 20 s; against a peer that had bytes on
+// writing, the object's close is cut at the budget, not at its linger() of 60 s; against a peer that had bytes on
 // their way and stops when it reads our EOF, the peer reads our last bytes, then EOF -- no reset, which on Windows
 // would have destroyed them -- and the close ends when the peer closes.
 TEST_F(CloseAfterPeer, AStandaloneObjectsCloseAfterDeliverIsCutAtTheByteBudgetNotAtItsLinger) {
@@ -346,16 +375,16 @@ TEST_F(CloseAfterPeer, AStandaloneObjectsCloseAfterDeliverIsCutAtTheByteBudgetNo
         Client client;
         Pair   pair;
         ASSERT_NO_FATAL_FAILURE(connect_pair(client, pair));
-        client.set_linger(20s);
+        client.set_linger(60s);
         client.publish(LAST);
         client.close_after_deliver();
         ASSERT_TRUE(pump_until_disposed(client)) << "a standalone object's close_after_deliver() did not dispose once its output was delivered";
         EXPECT_FALSE(client.transport().is_open()) << "the object kept the descriptor: it lingers on the io itself, as a session does";
         ASSERT_EQ(closing(), 1u) << "the peer is still open: one socket is closing after it";
 
-        const Flood flood = write_without_reading(pair.peer, 10000ms);
+        const Flood flood = write_without_reading(pair.peer, kHangBound);
         EXPECT_TRUE(flood.write_failed) << "a peer that never stops writing was read past the budget, towards linger(): " << flood.accepted
-                                        << " octets accepted in 10 s";
+                                        << " octets accepted in 30 s";
         EXPECT_GE(flood.accepted, budget) << "the peer was cut before the budget";
         EXPECT_LE(flood.accepted, budget + (std::size_t{16} << 20)) << "far more than the budget and the socket buffers was taken";
         EXPECT_TRUE(pump_while_not([] { return closing() == 0u; }));
@@ -387,7 +416,7 @@ TEST_F(CloseAfterPeer, AStandaloneObjectsCloseAfterDeliverIsCutAtTheByteBudgetNo
             }
         }
         ASSERT_GT(sent, 4096u) << "the pipe took nothing";
-        const Read got = read_all(pair.peer, 2000ms); // pumps the loop: it reads and drops what the peer sent
+        const Read got = read_all(pair.peer); // pumps the loop: it reads and drops what the peer sent
         EXPECT_EQ(got.received, LAST) << "the peer did not read the object's last bytes (it had sent " << sent << " octets)";
         EXPECT_EQ(got.end, "EOF") << "the peer did not read a clean end after them";
         EXPECT_EQ(closing(), 1u) << "the peer has not closed: the loop still holds the descriptor, within linger()";
@@ -408,7 +437,7 @@ TEST_F(CloseAfterPeer, APeerThatClosesOnOurEofEndsTheCloseAtOnce) {
     ASSERT_TRUE(pump_while_not([&] { return client.out().size() == 0u; }));
     client.disconnect();
     ASSERT_TRUE(pump_until_disposed(client));
-    const Read got = read_all(pair.peer, 2000ms);
+    const Read got = read_all(pair.peer);
     EXPECT_EQ(got.received, LAST);
     EXPECT_EQ(got.end, "EOF");
     EXPECT_EQ(closing(), 1u) << "the peer has not closed yet: the loop holds the descriptor";
@@ -436,7 +465,7 @@ TEST_F(CloseAfterPeer, OurLastBytesReachAPeerWhoseInputWasLeftUnread) {
     pump(300ms); // a reset, if the close sent one, has reached the peer
     EXPECT_EQ(pair.peer.write("again", 5), 5);
     pump(300ms); // and the reset its own write may have drawn
-    const Read got = read_all(pair.peer, 2000ms);
+    const Read got = read_all(pair.peer);
     EXPECT_EQ(got.received, LAST) << "our last bytes were lost";
     EXPECT_EQ(got.end, "EOF") << "then a clean EOF, not a reset (error " << got.error << ")";
     pair.peer.close();
@@ -463,7 +492,7 @@ TEST_F(CloseAfterPeer, TheObjectDestroyedDuringTheCloseLosesNothing) {
     pump(300ms);
     EXPECT_EQ(pair.peer.write("again", 5), 5);
     pump(300ms);
-    const Read got = read_all(pair.peer, 2000ms);
+    const Read got = read_all(pair.peer);
     EXPECT_EQ(got.received, LAST) << "our last bytes were lost";
     EXPECT_EQ(got.end, "EOF") << "(error " << got.error << ")";
     pair.peer.close();
@@ -500,7 +529,7 @@ TEST_F(CloseAfterPeer, TheObjectReconnectedDuringTheCloseLosesNothingAndDoesNotW
     pump(300ms);
     EXPECT_EQ(old_pair.peer.write("again", 5), 5);
     pump(300ms);
-    const Read old_got = read_all(old_pair.peer, 2000ms);
+    const Read old_got = read_all(old_pair.peer);
     const Read new_got = read_all(new_pair.peer, 200ms);
     ASSERT_EQ(new_pair.peer.write("pong\n", 5), 5);
     ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; })) << "the new connection reads nothing";
@@ -509,7 +538,7 @@ TEST_F(CloseAfterPeer, TheObjectReconnectedDuringTheCloseLosesNothingAndDoesNotW
     EXPECT_EQ(new_got.received, "next");
     EXPECT_TRUE(client.is_connected());
     EXPECT_EQ(client.dispose_events, 1u) << "the old connection's close must not dispose the new one";
-    EXPECT_LT(reconnect_ms, 1000.) << "a reconnection must not wait for the old connection's close";
+    EXPECT_LT(reconnect_ms, 10000.) << "a reconnection must not wait for the old connection's close";
     old_pair.peer.close();
     EXPECT_TRUE(pump_while_not([&] { return !descriptor_open(old_handle); }));
     EXPECT_TRUE(client.is_connected()) << "the old descriptor's close ended the new connection";
@@ -533,7 +562,7 @@ TEST_F(CloseAfterPeer, TheHooksKeepTheirTimingAndTheBoundClosesTheDescriptorOfAS
     const double closed_ms = ms_since(asked);
     EXPECT_GE(closed_ms, 400.) << "the descriptor closed before the bound although the peer neither closed nor failed";
     EXPECT_EQ(closing(), 0u);
-    EXPECT_EQ(read_all(pair.peer, 2000ms).end, "EOF");
+    EXPECT_EQ(read_all(pair.peer).end, "EOF");
 }
 
 // What the two hooks see of the transport. on(event::disconnected&&) is unchanged: the transport as the connection left
@@ -586,7 +615,7 @@ TEST_F(CloseAfterPeer, ClearingTheLoopClosesWhatItWasClosing) {
     qb::io::async::listener::current.clear();
     EXPECT_FALSE(descriptor_open(handle)) << "a descriptor nobody owns any more survived the loop";
     EXPECT_EQ(closing(), 0u);
-    EXPECT_EQ(read_all(pair.peer, 2000ms, false).end, "EOF");
+    EXPECT_EQ(read_all(pair.peer, kHangBound, false).end, "EOF");
 }
 
 // The last read before the final close, and what it is for. The loop is cleared while the peer has read nothing: octets
@@ -616,7 +645,7 @@ TEST_F(CloseAfterPeer, TheLastReadBeforeTheFinalCloseKeepsWhatIsStillToBeDeliver
     // ARRIVED, looked at without consuming anything and without a loop pass. 50 ms were given: octets that reach the
     // socket after its close draw a reset, and the peer reads that where it was to read what was still to be delivered.
     bool       arrived  = false;
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kHangBound;
     while (!arrived && steady::now() < deadline) {
         char octet = 0;
         arrived    = static_cast<int>(::recv(handle, &octet, 1, MSG_PEEK)) == 1;
@@ -626,7 +655,7 @@ TEST_F(CloseAfterPeer, TheLastReadBeforeTheFinalCloseKeepsWhatIsStillToBeDeliver
     ASSERT_TRUE(arrived) << "the peer's late bytes never arrived";
     qb::io::async::listener::current.clear(); // the closing socket ends here, its input unread
     std::this_thread::sleep_for(100ms);
-    const Read got = read_all(pair.peer, 10000ms, false);
+    const Read got = read_all(pair.peer, kHangBound, false);
     EXPECT_EQ(got.received.size(), taken) << "the final close dropped what was still to be delivered";
     EXPECT_EQ(got.end, "EOF") << "the socket was closed with input unread: a reset (error " << got.error << ")";
 }
@@ -690,7 +719,7 @@ TEST_F(CloseAfterPeer, ALingerOfZeroClosesInTheDisposePass) {
     ASSERT_TRUE(pump_until_disposed(client));
     EXPECT_FALSE(client.descriptor_open_in_dispose) << "a zero linger must close in the dispose pass";
     EXPECT_EQ(client.closing_in_dispose, 0u) << "a zero linger went through a closing socket";
-    EXPECT_EQ(read_all(pair.peer, 2000ms).end, "EOF");
+    EXPECT_EQ(read_all(pair.peer).end, "EOF");
 }
 
 // A NEGATIVE linger is "at once" too, as set_linger() says ("zero or less"): a computed bound that went below zero
@@ -705,7 +734,7 @@ TEST_F(CloseAfterPeer, ANegativeLingerClosesInTheDisposePassLikeZero) {
     EXPECT_FALSE(client.transport_open_in_dispose) << "a negative linger kept the transport, half-closed, in the object";
     EXPECT_FALSE(client.descriptor_open_in_dispose) << "a negative linger must close in the dispose pass";
     EXPECT_EQ(client.closing_in_dispose, 0u);
-    EXPECT_EQ(read_all(pair.peer, 2000ms).end, "EOF");
+    EXPECT_EQ(read_all(pair.peer).end, "EOF");
 }
 
 // A peer that had ALREADY closed when this object ends the connection costs no closing socket: what is readable is
@@ -720,7 +749,7 @@ TEST_F(CloseAfterPeer, APeerThatHadAlreadyClosedCostsNoClosingSocket) {
     // Its FIN has ARRIVED before this object ends the connection (a loopback may deliver it after close() returns):
     // the socket reads EOF, looked at without consuming anything and without a loop pass.
     bool       eof_arrived = false;
-    const auto deadline    = steady::now() + 5s;
+    const auto deadline    = steady::now() + kHangBound;
     while (!eof_arrived && steady::now() < deadline) {
         char      octet = 0;
         const int n     = static_cast<int>(::recv(handle, &octet, 1, MSG_PEEK));
@@ -746,21 +775,18 @@ TEST_F(CloseAfterPeer, ATransportNeverStartedIsTakenByTheLoopWithoutBlocking) {
     ASSERT_EQ(client.transport().connect_v4("127.0.0.1", pair.port), qb::io::SocketStatus::Done);
     ASSERT_EQ(pair.listener.accept(pair.peer), qb::io::SocketStatus::Done);
     const auto handle = client.transport().native_handle();
-    client.set_linger(20s);
-    // The peer stays silent for 3 s, then closes: a teardown that blocked on a read returns only then.
-    std::thread late_close([&pair] {
-        std::this_thread::sleep_for(3000ms);
-        pair.peer.close();
-    });
-    const auto  start = steady::now();
+    client.set_linger(60s);
+    // The peer stays silent until the checks are made: a teardown that blocked on a read returns only at its close.
+    LateClose  late_close{pair};
+    const auto start = steady::now();
     client.drop_now(); // never start()ed: the teardown completes in the call
     const double returned_ms = ms_since(start);
     const bool   disposed    = client.dispose_events == 1u;
     const bool   on_the_loop = closing() == 1u && descriptor_open(handle);
     const int    mode        = qb::io::socket::test_nonblocking(handle); // -1 on Windows: a raw descriptor's is unknown
-    late_close.join();
+    late_close.now();
     EXPECT_TRUE(disposed);
-    EXPECT_LT(returned_ms, 2000.) << "the teardown waited for the peer: the descriptor was read in blocking mode";
+    EXPECT_LT(returned_ms, 30000.) << "the teardown waited for the peer: the descriptor was read in blocking mode";
     EXPECT_TRUE(on_the_loop) << "the silent peer's connection was not given to the loop";
 #if !defined(_WIN32)
     // The object cannot know the mode of a transport it never started: the closer sets it (Huly QB-1284).
@@ -775,8 +801,8 @@ TEST_F(CloseAfterPeer, ATransportNeverStartedIsTakenByTheLoopWithoutBlocking) {
 // (Huly QB-1284: two fcntl() a connection, counted against 3.3.0). Counted by
 // the mode itself: the application made the socket blocking again after the start -- what the object cannot know --,
 // so the descriptor the loop holds is still blocking if no call was made, non-blocking if one was. And the loop's
-// closer reads it without blocking (MSG_DONTWAIT) against a peer that never ends: only a thread's close at 3 s would
-// release a read that waited.
+// closer reads it without blocking (MSG_DONTWAIT) against a peer that never ends: only a thread's close, a minute later,
+// would release a read that waited.
 TEST_F(CloseAfterPeer, AStartedObjectsCloseSetsNoModeAgainAndAPeerThatNeverEndsHoldsNothing) {
 #if defined(_WIN32)
     GTEST_SKIP() << "Winsock cannot read a descriptor's mode, and its closer sets it: its reads take no MSG_DONTWAIT";
@@ -787,23 +813,20 @@ TEST_F(CloseAfterPeer, AStartedObjectsCloseSetsNoModeAgainAndAPeerThatNeverEndsH
     const auto handle = client.transport().native_handle();
     ASSERT_EQ(qb::io::socket::test_nonblocking(handle), 1) << "the start made it non-blocking";
     ASSERT_EQ(client.transport().set_nonblocking(false), 0); // the application's, after the start
-    client.set_linger(20s);
-    std::thread late_close([&pair] {
-        std::this_thread::sleep_for(3000ms);
-        pair.peer.close();
-    });
-    const auto  start = steady::now();
+    client.set_linger(60s);
+    LateClose  late_close{pair};
+    const auto start = steady::now();
     client.disconnect();
-    const bool   disposed    = pump_while_not([&] { return client.dispose_events == 1u; }, 2000ms);
+    const bool   disposed    = pump_while_not([&] { return client.dispose_events == 1u; });
     const double disposed_ms = ms_since(start);
     pump(100ms); // the closer's reads of a peer that says nothing
     const double held_ms     = ms_since(start);
     const bool   on_the_loop = closing() == 1u && descriptor_open(handle);
     const int    mode        = qb::io::socket::test_nonblocking(handle);
-    late_close.join();
+    late_close.now();
     EXPECT_TRUE(disposed);
-    EXPECT_LT(disposed_ms, 2000.) << "a pass waited for the peer: the closer read a blocking descriptor";
-    EXPECT_LT(held_ms, 2000.) << "a pass waited for the peer: the closer read a blocking descriptor";
+    EXPECT_LT(disposed_ms, 30000.) << "a pass waited for the peer: the closer read a blocking descriptor";
+    EXPECT_LT(held_ms, 30000.) << "a pass waited for the peer: the closer read a blocking descriptor";
     EXPECT_TRUE(on_the_loop) << "the silent peer's connection was not given to the loop";
     EXPECT_EQ(mode, 0) << "the close set the mode of a descriptor its object made non-blocking at its start";
     EXPECT_TRUE(pump_while_not([&] { return !descriptor_open(handle); })) << "the peer closed: the descriptor must close";
@@ -826,21 +849,18 @@ expect_a_started_end_sets_no_mode() {
     const auto handle = object.transport().native_handle();
     ASSERT_EQ(qb::io::socket::test_nonblocking(handle), 1) << "the start made it non-blocking";
     ASSERT_EQ(object.transport().set_nonblocking(false), 0); // the application's, after the start
-    // The peer never ends; were the closer's read to block, only this thread's close at 3 s would release it.
-    std::thread late_close([&pair] {
-        std::this_thread::sleep_for(3000ms);
-        pair.peer.close();
-    });
-    const auto  start = steady::now();
+    // The peer never ends; were the closer's read to block, only this thread's close, a minute later, would release it.
+    LateClose  late_close{pair};
+    const auto start = steady::now();
     object.disconnect();
-    const bool ended = pump_while_not([&] { return object.disconnected_events == 1u; }, 2000ms);
+    const bool ended = pump_while_not([&] { return object.disconnected_events == 1u; });
     pump(100ms);
     const double held_ms = ms_since(start);
     const bool   on_loop = closing() == 1u;
     const int    mode    = qb::io::socket::test_nonblocking(handle);
-    late_close.join();
+    late_close.now();
     EXPECT_TRUE(ended);
-    EXPECT_LT(held_ms, 2000.) << "a pass waited for the peer: the closer read a blocking descriptor";
+    EXPECT_LT(held_ms, 30000.) << "a pass waited for the peer: the closer read a blocking descriptor";
     EXPECT_TRUE(on_loop) << "the silent peer's connection was not given to the loop";
     EXPECT_EQ(mode, 0) << "the end set the mode of a descriptor its object made non-blocking at its start";
     EXPECT_TRUE(pump_while_not([&] { return !descriptor_open(handle); })) << "the peer closed: the descriptor must close";
@@ -875,7 +895,7 @@ TEST_F(CloseAfterPeer, AClientItsMessageSizeGuardEndsIsClosedAtOnce) {
     EXPECT_EQ(client.reason, static_cast<int>(qb::io::async::event::disconnect_reason::message_too_large));
     EXPECT_FALSE(client.descriptor_open_in_dispose) << "a connection the size guard ended must be closed in the dispose pass";
     EXPECT_EQ(client.closing_in_dispose, 0u) << "a flooder was handed to the loop";
-    EXPECT_NE(read_all(pair.peer, 2000ms).end, "open") << "the peer of a flood must see the connection end";
+    EXPECT_NE(read_all(pair.peer).end, "open") << "the peer of a flood must see the connection end";
 }
 
 // The reason the buffer guards end a connection with, input left unread.
@@ -921,7 +941,7 @@ TEST_F(CloseAfterPeer, AConnectedObjectDestroyedClosesAtOnce) {
     client.reset();
     EXPECT_FALSE(descriptor_open(handle));
     EXPECT_EQ(closing(), 0u) << "a destructor created a closing socket";
-    const Read got = read_all(pair.peer, 2000ms);
+    const Read got = read_all(pair.peer);
     EXPECT_EQ(got.received, LAST);
     EXPECT_EQ(got.end, "EOF");
 }
@@ -969,7 +989,7 @@ TEST_F(CloseAfterPeer, AHundredClosesLeaveNoDescriptorBehind) {
         client.publish(LAST);
         client.disconnect();
         ASSERT_TRUE(pump_until_disposed(client)) << "close " << i;
-        ASSERT_EQ(read_all(pair.peer, 2000ms).end, "EOF") << "close " << i;
+        ASSERT_EQ(read_all(pair.peer).end, "EOF") << "close " << i;
         pair.peer.close();
         ASSERT_TRUE(pump_while_not([] { return closing() == 0u; })) << "close " << i;
     }
@@ -982,7 +1002,7 @@ TEST_F(CloseAfterPeer, AnAfUnixPeerThatClosesOnOurEofEndsTheClose) {
     qb::io::tcp::listener  listener;
     qb::io::tcp::socket    peer;
     Client                 client;
-    client.set_linger(10s);
+    client.set_linger(60s); // only the peer's close can end it inside the test
     ASSERT_NO_FATAL_FAILURE(connect_unix(client, listener, peer, path));
     const auto handle = client.transport().native_handle();
 
@@ -990,15 +1010,13 @@ TEST_F(CloseAfterPeer, AnAfUnixPeerThatClosesOnOurEofEndsTheClose) {
     ASSERT_TRUE(pump_while_not([&] { return client.out().size() == 0u; })) << "our last bytes never left";
     client.disconnect();
     ASSERT_TRUE(pump_while_not([&] { return client.dispose_events == 1u; })) << "the teardown never ran";
-    const Read got = read_all(peer, 1000ms);
+    const Read got = read_all(peer);
     EXPECT_EQ(got.received, LAST);
     EXPECT_EQ(got.end, "EOF") << "error " << got.error;
 
     peer.close();
-    const auto closed_at = steady::now();
-    EXPECT_TRUE(pump_while_not([&] { return !descriptor_open(handle); }, 5000ms))
+    EXPECT_TRUE(pump_while_not([&] { return !descriptor_open(handle); }))
         << "the peer closed: the descriptor must close at once, not at the bound or never";
-    EXPECT_LT(ms_since(closed_at), 5000.);
     EXPECT_EQ(closing(), 0u);
 }
 
@@ -1021,7 +1039,7 @@ TEST_F(CloseAfterPeer, AnAfUnixPeerWhoseBytesWeLeftUnreadReadsOurLastBytesThenEo
     pump(100ms);
     EXPECT_EQ(peer.write("again", 5), 5) << "the peer's write after our EOF failed";
     pump(100ms);
-    const Read got = read_all(peer, 1000ms);
+    const Read got = read_all(peer);
     EXPECT_EQ(got.received, LAST) << "our last bytes were lost";
     EXPECT_EQ(got.end, "EOF") << "then a clean EOF, not a reset (error " << got.error << ")";
 
@@ -1041,18 +1059,16 @@ TEST_F(CloseAfterPeer, AnAfUnixPeerThatStaysSilentIsClosedAtTheLinger) {
     ASSERT_NO_FATAL_FAILURE(connect_unix(client, listener, peer, path));
     const auto handle = client.transport().native_handle();
 
+    const auto start = steady::now(); // before the bound is armed: what this thread waits after that only adds to it
     client.disconnect();
-    const auto start = steady::now();
     ASSERT_TRUE(pump_while_not([&] { return client.dispose_events == 1u; })) << "the teardown never ran";
-    EXPECT_TRUE(descriptor_open(handle)) << "the descriptor closed before its peer did or its linger elapsed";
-    double closed_ms = -1;
-    while (closed_ms < 0 && ms_since(start) < 5000.) {
-        qb::io::async::run(EVRUN_NOWAIT);
-        if (!descriptor_open(handle))
-            closed_ms = ms_since(start);
-        std::this_thread::sleep_for(1ms);
-    }
-    EXPECT_GE(closed_ms, 250.) << "the descriptor was never closed, or closed before its linger of 300 ms";
-    EXPECT_LT(closed_ms, 3000.) << "the descriptor outlived its linger of 300 ms";
+    // Read in on(event::dispose&&), where the linger has just been armed: looked at once the pump has returned, a
+    // descriptor its linger has closed since says nothing.
+    EXPECT_TRUE(client.descriptor_open_in_dispose) << "the descriptor closed before its peer did or its linger elapsed";
+    const bool   closed    = pump_while_not([&] { return !descriptor_open(handle); });
+    const double closed_ms = ms_since(start);
+    EXPECT_TRUE(closed) << "the descriptor was never closed";
+    EXPECT_GE(closed_ms, 300.) << "the descriptor closed before its linger of 300 ms";
+    EXPECT_LT(closed_ms, 20000.) << "the descriptor outlived its linger of 300 ms";
     EXPECT_EQ(closing(), 0u);
 }

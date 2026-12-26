@@ -44,11 +44,11 @@ using namespace std::chrono_literals;
 
 namespace contained_exception_log_test {
 
-/// The loop, run until `done()` or 3 s.
+/// The loop, run until `done()` or 30 s.
 template <typename Done>
 bool
 pump(Done &&done) {
-    auto const deadline = std::chrono::steady_clock::now() + 3s;
+    auto const deadline = std::chrono::steady_clock::now() + 30s;
     while (!done() && std::chrono::steady_clock::now() < deadline) {
         qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
         std::this_thread::sleep_for(1ms);

@@ -59,9 +59,11 @@ public:
         ++_tick;
         if (_tick == 5)
             std::this_thread::sleep_for(kStall); // the blocking handler a pass gauge exists to show
-        if (_tick == 10) {
+        if (_tick >= 10) {                       // the first reading a stop of the host did not touch, on tick 30 at the latest
             g_after_stall = getCoreStats();
-            kill();
+            const auto &t = g_after_stall.pass_time;
+            if ((t.last < kStall && t.recent_max >= kStall) || _tick == 30)
+                kill();
         }
     }
 };
@@ -128,9 +130,11 @@ TEST(PassTiming, TheParkIsNotTimed) {
     ASSERT_GE(g_park_end_s, g_park_start_s + qb::detail::to_ev_seconds(kPark));
     const auto &t = g_after_sleep.pass_time;
     EXPECT_GT(t.count, 0u);
-    // Two hundred milliseconds of wall time, nearly all of it parked: the passes account for a
-    // small part of it (the bound is loose on purpose -- a loaded host stretches passes, not parks).
-    EXPECT_LT(t.total, g_slept / 2);
+    // Two hundred milliseconds of wall time, nearly all of it parked, a millisecond at a time: the
+    // passes account for a small part of it (the bound is loose on purpose -- a loaded host stretches
+    // passes, not parks). The longest pass is left out: it is where a host stops the thread, and a
+    // park timed by mistake is some two hundred passes of a millisecond.
+    EXPECT_LT(t.total - t.max, g_slept / 2);
 }
 
 // --- an untimed core reports zero -----------------------------------------------------------------

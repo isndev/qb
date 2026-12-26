@@ -86,7 +86,7 @@ namespace tls_read_wants_write_test {
 using namespace qb::io::test::close_after_peer;
 
 /// How long a case waits for what must happen: the mechanism takes a few loop passes, the bound a loaded host.
-constexpr auto kBound = 5000ms;
+constexpr auto kBound = kHangBound;
 
 /// Runs the loop until `happened()`, or `kBound`: what a case needs to HAVE happened before it goes on -- a read's
 /// handshake write attempted, a record taken in half, a flight out -- is waited for, never given a fixed time. A
@@ -1629,7 +1629,7 @@ TEST_F(TlsReadWantsWrite, AReadThatWaitedToWriteReadsAgainWhileOutputWaits) {
     pump(50ms);
     ASSERT_GT(client.out().size(), 0u) << "the case proves nothing: the output did not wait";
     ASSERT_TRUE(peer.write("ping\n"));
-    const bool read = pump_while_not([&] { return client.pings == 1u; }, 2000ms);
+    const bool read = pump_while_not([&] { return client.pings == 1u; }, kBound);
     std::cout << "[ MEASURED ] a read that waited to write, output waiting (" << OpenSSL_version(OPENSSL_VERSION)
               << "): " << (read ? "the peer's data read" : "the peer's data NOT read") << " with " << client.out().size()
               << " octets queued, watching " << spell(client.watching()) << '\n';
@@ -1662,11 +1662,11 @@ TEST_F(TlsReadWantsWrite, AReadWhoseReceiveFailedOnceReadsAgainWhileOutputWaits)
     ASSERT_NO_FATAL_FAILURE(refuse::install_reads(client.transport().ssl_handle()));
     refuse::read_fail_with = ENOBUFS;
     ASSERT_TRUE(peer.write("ping\n"));
-    ASSERT_TRUE(pump_while_not([&] { return refuse::read_fail_with == 0 || client.disconnected != 0u; }, 2000ms))
+    ASSERT_TRUE(pump_while_not([&] { return refuse::read_fail_with == 0 || client.disconnected != 0u; }, kBound))
         << "the case proves nothing: the client never read";
     pump(20ms);
     if (OPENSSL_version_major() >= 4) {
-        const bool ended = pump_while_not([&] { return client.disconnected != 0u; }, 2000ms);
+        const bool ended = pump_while_not([&] { return client.disconnected != 0u; }, kBound);
         std::cout << "[ MEASURED ] a receive failed once with ENOBUFS, output waiting (" << OpenSSL_version(OPENSSL_VERSION)
                   << "): " << (ended ? "the session ended" : "the session went on") << " (system error " << client.system_error << ")\n";
         EXPECT_TRUE(ended) << "OpenSSL 4 ended the session on the receive's error: the connection went on";
@@ -1679,7 +1679,7 @@ TEST_F(TlsReadWantsWrite, AReadWhoseReceiveFailedOnceReadsAgainWhileOutputWaits)
     ASSERT_EQ(client.watching(), EV_WRITE) << "the case proves nothing: the read does not wait for writability";
     // The peer reads the fill alone: room for part of the output, a write pass, the rest left queued.
     ASSERT_TRUE(peer.pump_until([&] { return peer.received.size() >= filled; })) << "the peer could not read the fill";
-    const bool read = pump_while_not([&] { return client.pings == 1u; }, 2000ms);
+    const bool read = pump_while_not([&] { return client.pings == 1u; }, kBound);
     std::cout << "[ MEASURED ] a receive failed once with ENOBUFS, output waiting (" << OpenSSL_version(OPENSSL_VERSION)
               << "): " << (read ? "the peer's data read" : "the peer's data NOT read") << " with " << client.out().size()
               << " octets queued, watching " << spell(client.watching()) << '\n';
@@ -1716,7 +1716,7 @@ TEST_F(TlsReadWantsWrite, AnEmptyArmAfterAReadThatWaitedToWriteEarnsItsEos) {
     ASSERT_TRUE(peer.pump_until([&] { return client.pings == 1u; })) << "the data behind the CertificateRequest was never read";
     ASSERT_EQ(refuse::would_block, 0) << "the case proves nothing: the read wrote no Certificate";
     EXPECT_FALSE(client.marked_at_arm) << "the read that took the data left its mark raised: read_wants_write() is stale";
-    EXPECT_TRUE(pump_while_not([&] { return client.eos == eos + 1; }, 2000ms)) << "the empty arm's eos never came";
+    EXPECT_TRUE(pump_while_not([&] { return client.eos == eos + 1; }, kBound)) << "the empty arm's eos never came";
     pump(20ms);
     EXPECT_EQ(client.eos, eos + 1) << "one empty arm, one eos";
     EXPECT_EQ(client.disconnected, 0u);

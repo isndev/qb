@@ -267,9 +267,11 @@ template <typename SessionT, typename Accept>
 class Server : public async::tcp::server<Server<SessionT, Accept>, SessionT, Accept> {
 public:
     /// The session is started, its socket installed: a send buffer far shorter than the answer, which is taken in part
-    /// (a system may round the size, and Windows takes a send of any size whole all the same).
+    /// (a system may round the size, and Windows takes a send of any size whole all the same). Its linger is a bound no
+    /// wait of a case reaches: a close that waits for its peer ends on its peer's end alone, or fails the case.
     void
     on(SessionT &session) {
+        session.set_linger(1h);
         const int size = kSocketBuffer;
         static_cast<void>(qb::io::socket::set_optval(session.transport().native_handle(), SOL_SOCKET, SO_SNDBUF, size));
     }
@@ -321,7 +323,7 @@ public:
         const int size = kSocketBuffer;
         static_cast<void>(qb::io::socket::set_optval(_peer.native_handle(), SOL_SOCKET, SO_RCVBUF, size));
         // The session's side of the handshake runs on this thread's loop, the client's here.
-        const auto deadline = steady::now() + 5s;
+        const auto deadline = steady::now() + 30s;
         for (;;) {
             async::run_for(1ms);
             bool up = _server.session_count() == 1u;
@@ -355,7 +357,7 @@ public:
     /// ONE pass of the loop at a time until the session has handled `count` requests: the pass that reads a request
     /// runs its handler and the write half of that dispatch, and nothing after it.
     [[nodiscard]] bool
-    pass_until_handled(int count, std::chrono::milliseconds budget = 5s) {
+    pass_until_handled(int count, std::chrono::milliseconds budget = 30s) {
         const auto deadline = steady::now() + budget;
         while (g_probe.handled < count) {
             if (steady::now() >= deadline)
@@ -371,7 +373,7 @@ public:
     /// stream, or `budget` has passed: a wait on a state -- the octets arrived --, never on a clock.
     template <typename Done>
     void
-    read_until(std::string &into, std::size_t wanted, Done &&done, std::chrono::milliseconds budget = 20s) {
+    read_until(std::string &into, std::size_t wanted, Done &&done, std::chrono::milliseconds budget = 30s) {
         static char chunk[65536];
         const auto  deadline = steady::now() + budget;
         while (into.size() < wanted && !done() && steady::now() < deadline) {
@@ -504,7 +506,7 @@ expect_a_raw_build_past_the_send_buffer_arrives_whole(std::size_t answer, std::s
     ASSERT_NO_FATAL_FAILURE(expect_the_answer_arrives_whole(io, "raw", got));
     ASSERT_EQ(got.size(), answer);
     // The drain: one eos, readability alone again, and the session reads on.
-    EXPECT_TRUE(pump_until([&] { return g_probe.eos > 0; }, 5s)) << "the drain of the answer handed no eos";
+    EXPECT_TRUE(pump_until([&] { return g_probe.eos > 0; })) << "the drain of the answer handed no eos";
     ASSERT_NE(io.session(), nullptr) << "the session ended; reason " << g_probe.reason;
     EXPECT_EQ(io.session()->queued(), 0u);
     EXPECT_FALSE(io.session()->is_writing()) << "the drain did not go back to readability alone";
@@ -515,7 +517,7 @@ expect_a_raw_build_past_the_send_buffer_arrives_whole(std::size_t answer, std::s
         EXPECT_EQ(g_probe.pending_writes, g_probe.partial_writes) << "one pending_write a pass that left output queued";
     }
     ASSERT_TRUE(io.send("next\n"));
-    EXPECT_TRUE(pump_until([] { return g_probe.handled >= 2; }, 5s)) << "the session no longer reads";
+    EXPECT_TRUE(pump_until([] { return g_probe.handled >= 2; })) << "the session no longer reads";
     EXPECT_EQ(g_probe.disconnections, 0);
 }
 
@@ -554,7 +556,7 @@ expect_a_raw_build_under_a_suspension_arrives_whole(std::size_t answer, std::siz
     std::string got;
     ASSERT_NO_FATAL_FAILURE(expect_the_answer_arrives_whole(io, "raw-pause", got));
     ASSERT_EQ(got.size(), answer);
-    EXPECT_TRUE(pump_until([&] { return g_probe.eos > 0; }, 5s)) << "the drain of the answer handed no eos";
+    EXPECT_TRUE(pump_until([&] { return g_probe.eos > 0; })) << "the drain of the answer handed no eos";
     ASSERT_NE(io.session(), nullptr) << "the session ended; reason " << g_probe.reason;
     EXPECT_TRUE(io.session()->reading_paused());
     EXPECT_FALSE(io.session()->is_writing()) << "writability is still watched once the answer has drained";
@@ -565,7 +567,7 @@ expect_a_raw_build_under_a_suspension_arrives_whole(std::size_t answer, std::siz
     async::run_for(60ms);
     EXPECT_EQ(g_probe.handled, 1) << "a suspended session read a request";
     io.session()->resume_reading();
-    EXPECT_TRUE(pump_until([] { return g_probe.handled >= 2; }, 5s)) << "the session did not read after its resume";
+    EXPECT_TRUE(pump_until([] { return g_probe.handled >= 2; })) << "the session did not read after its resume";
     EXPECT_EQ(g_probe.disconnections, 0);
 }
 
@@ -598,13 +600,13 @@ expect_a_raw_build_is_delivered_before_the_close(std::string_view request, std::
     ASSERT_NO_FATAL_FAILURE(expect_the_answer_arrives_whole(io, request, got));
     ASSERT_EQ(got.size(), answer);
     // Delivered: one eos, then the session lingers for its peer's end and closes at it.
-    EXPECT_TRUE(pump_until([&] { return g_probe.eos > 0; }, 5s)) << "the delivery handed no eos";
+    EXPECT_TRUE(pump_until([&] { return g_probe.eos > 0; })) << "the delivery handed no eos";
     EXPECT_EQ(g_probe.eos, 1);
-    ASSERT_TRUE(pump_until([&] { return io.session() != nullptr && io.session()->lingering(); }, 5s))
+    ASSERT_TRUE(pump_until([&] { return io.session() != nullptr && io.session()->lingering(); }))
         << "the session does not linger once its answer is delivered";
     EXPECT_EQ(g_probe.disconnections, 0) << "the session ended before its peer; reason " << g_probe.reason;
     io.end_of_stream();
-    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; }, 5s)) << "the lingering close never ended";
+    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; })) << "the lingering close never ended";
     EXPECT_EQ(g_probe.disconnections, 1);
     EXPECT_EQ(g_probe.queued_at_end, 0u);
 }
@@ -648,7 +650,7 @@ expect_a_disconnect_after_a_raw_build_aborts(std::string_view request, std::size
     ASSERT_TRUE(io.open(answer, cap));
     ASSERT_TRUE(io.send(std::string(request) + "\n"));
     // The session ends in the pass that handed the request over, or the one after: at the event its disconnect() fed.
-    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; }, 5s)) << "a session that disconnected never ended";
+    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; })) << "a session that disconnected never ended";
     EXPECT_EQ(g_probe.handled, 1);
     EXPECT_EQ(g_probe.disconnections, 1);
     EXPECT_EQ(g_probe.eos, 0) << "an aborted answer was reported delivered";
@@ -684,7 +686,7 @@ TEST(RawOutputDrains, APublishedAnswerPastTheSendBufferArrivesWholeOverTcp) {
     ASSERT_TRUE(io.open());
     std::string got;
     ASSERT_NO_FATAL_FAILURE(expect_the_answer_arrives_whole(io, "published", got));
-    EXPECT_TRUE(pump_until([&] { return g_probe.eos > 0; }, 5s));
+    EXPECT_TRUE(pump_until([&] { return g_probe.eos > 0; }));
     EXPECT_EQ(g_probe.eos, 1);
     ASSERT_NE(io.session(), nullptr);
     EXPECT_FALSE(io.session()->is_writing());

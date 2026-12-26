@@ -236,7 +236,7 @@ namespace {
 // the first would-block (-1) before the loopback datagram was even delivered, so first==-1.
 // Returns the first datagram's byte count (>0), or -1 on timeout.
 int
-poll_transport_read(qb::io::transport::udp &receiver, std::chrono::milliseconds timeout = 1s) {
+poll_transport_read(qb::io::transport::udp &receiver, std::chrono::milliseconds timeout = 30s) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     do {
         const int ret = receiver.read();
@@ -329,7 +329,7 @@ TEST(UDPTransportBranches, ZeroLengthDatagramOnSmallBufferUpdatesReplyTarget) {
     // indistinguishable from "nothing pending" by return value alone — so we
     // poll until the read re-points the reply target at our known sender port,
     // proving a real datagram (not a would-block) was consumed on the slow path.
-    const auto deadline = std::chrono::steady_clock::now() + 1s;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
     int        got      = -1;
     bool       arrived  = false;
     do {

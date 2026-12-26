@@ -178,6 +178,7 @@ struct Tally : qb::Event {
 };
 
 std::atomic<bool> g_sink_holding{false};
+std::atomic<bool> g_burst_checked{false}; // the source has read its counters after the burst: the sink lets its core go
 std::uint64_t     g_sink_received = 0;
 std::uint64_t     g_tally         = 0;
 qb::CoreStats     g_burst_before{};
@@ -185,12 +186,9 @@ qb::CoreStats     g_burst_after{};
 
 template <typename Burst>
 class Sink : public qb::Actor {
-    std::chrono::milliseconds _hold;
-    std::uint64_t             _received = 0;
+    std::uint64_t _received = 0;
 
 public:
-    explicit Sink(std::chrono::milliseconds hold) noexcept
-        : _hold(hold) {}
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<Hold>(*this);
@@ -201,7 +199,10 @@ public:
     void
     on(Hold const &) {
         g_sink_holding.store(true, std::memory_order_release);
-        std::this_thread::sleep_for(_hold); // blocks this core: its mailbox fills
+        // Blocks this core until the source has read its counters: its mailbox fills, and nothing drains it meanwhile.
+        const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!g_burst_checked.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < give_up)
+            std::this_thread::yield();
     }
     void
     on(Burst const &) {
@@ -246,6 +247,7 @@ public:
     void
     on(Check const &) {
         g_burst_after = getCoreStats();
+        g_burst_checked.store(true, std::memory_order_release);
         push<Tally>(_sink, g_burst_after.events_sent - g_burst_before.events_sent);
         kill();
     }
@@ -255,11 +257,12 @@ TEST(CoreStats, AQoS0BurstIntoAFullMailboxIsPublishedOrDroppedNeverBoth) {
     if (std::thread::hardware_concurrency() < 2u)
         GTEST_SKIP() << "requires-multicore: the burst must cross a mailbox";
     g_sink_holding.store(false);
+    g_burst_checked.store(false);
     g_sink_received = g_tally = 0;
     g_burst_before = g_burst_after = {};
 
     qb::Main   main;
-    const auto sink = main.addActor<Sink<Spark>>(1, 250ms);
+    const auto sink = main.addActor<Sink<Spark>>(1);
     main.addActor<Source<Spark>>(0, sink);
     main.start(false);
     main.join();
@@ -280,11 +283,12 @@ TEST(CoreStats, AQoS2BurstIntoAFullMailboxLosesNothingAndReportsTheBackpressure)
     if (std::thread::hardware_concurrency() < 2u)
         GTEST_SKIP() << "requires-multicore: the burst must cross a mailbox";
     g_sink_holding.store(false);
+    g_burst_checked.store(false);
     g_sink_received = g_tally = 0;
     g_burst_before = g_burst_after = {};
 
     qb::Main   main;
-    const auto sink = main.addActor<Sink<Load>>(1, 100ms);
+    const auto sink = main.addActor<Sink<Load>>(1);
     main.addActor<Source<Load>>(0, sink);
     main.start(false);
     main.join();

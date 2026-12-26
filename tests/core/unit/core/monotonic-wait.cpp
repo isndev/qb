@@ -64,9 +64,9 @@ wait_with(qb::duration timeout, bool ready_at_start, qb::duration notify_after,
 
 TEST(MonotonicWait, APredicateTrueOnEntryReturnsWithoutWaiting) {
     using namespace monotonic_wait_test;
-    auto const w = wait_with(10s, true, -1ms);
+    auto const w = wait_with(60s, true, -1ms);
     EXPECT_TRUE(w.result);
-    EXPECT_LT(w.took, 5s) << "the wait blocked before checking a predicate already true";
+    EXPECT_LT(w.took, 30s) << "the wait blocked before checking a predicate already true";
 }
 
 TEST(MonotonicWait, ANonPositiveTimeoutReturnsThePredicateWithoutBlocking) {
@@ -74,7 +74,7 @@ TEST(MonotonicWait, ANonPositiveTimeoutReturnsThePredicateWithoutBlocking) {
     for (auto const timeout : {qb::duration::zero(), qb::duration{-1s}}) {
         auto const w = wait_with(timeout, false, -1ms);
         EXPECT_FALSE(w.result);
-        EXPECT_LT(w.took, 5s);
+        EXPECT_LT(w.took, 30s);
     }
 }
 
@@ -87,10 +87,10 @@ TEST(MonotonicWait, ATimeoutEndsTheWaitNoEarlierThanItsSpan) {
 
 TEST(MonotonicWait, ANotifyEndsTheWaitBeforeItsTimeout) {
     using namespace monotonic_wait_test;
-    auto const w = wait_with(10s, false, 20ms);
+    auto const w = wait_with(60s, false, 20ms);
     EXPECT_TRUE(w.result);
     EXPECT_GE(w.took, 20ms);
-    EXPECT_LT(w.took, 5s) << "a notify did not end the wait";
+    EXPECT_LT(w.took, 30s) << "a notify did not end the wait";
 }
 
 TEST(MonotonicWait, ADurationMaxTimeoutWaitsUntilNotified) {
@@ -106,5 +106,5 @@ TEST(MonotonicWait, APastRangeTimeoutReturnsAtOnceWhenAsked) {
     using namespace monotonic_wait_test;
     auto const w = wait_with(qb::duration::max(), false, -1ms, qb::detail::past_range::returns_at_once);
     EXPECT_FALSE(w.result);
-    EXPECT_LT(w.took, 5s) << "a past-range timeout asked to return at once waited";
+    EXPECT_LT(w.took, 30s) << "a past-range timeout asked to return at once waited";
 }

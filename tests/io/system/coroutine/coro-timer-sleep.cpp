@@ -72,57 +72,62 @@ TEST_F(CoroutineTimerSleep, SleepCompletesAndResumes) {
 }
 
 TEST_F(CoroutineTimerSleep, ShorterTimersResumeBeforeLongerOnesRelativeOrder) {
-    // Record the order in which timers fire using a shared monotonic sequence counter instead of
-    // wall-clock timestamps; we assert membership + that the shortest fired first and the longest
-    // fired last.
+    // The order the timers fire in is a shared sequence counter, no clock. `spawn` only ENQUEUES: the five bodies start in
+    // one `run_ready()` drain and arm into one deadline-ordered heap, so a stall after it delays all five equally and
+    // cannot reorder them (invariant I1 in shared/coroutine_test_support.h).
     //
-    // The 10ms spacing is NOT what makes this robust, and the previous wording here — "well
-    // separated (10ms apart) so the relative order is robust under scheduling jitter" — was wrong
-    // in a way that invites the two bad fixes: 10ms buys nothing against the tens of milliseconds
-    // of jitter a loaded box produces, so believing that sentence leads either to raising the
-    // spacing (slower, no safer) or to writing the next test of this shape with 3ms and calling it
-    // safe. What actually holds the order is invariant I1 in shared/coroutine_test_support.h:
-    // `spawn` only ENQUEUES, so all five bodies start in one `run_ready()` drain and arm into one
-    // deadline-ordered libev heap — a stall delays all five equally and cannot reorder them.
-    // Measured under 40ms SIGSTOP stalls: the realized adjacent gap collapsed from 10ms to 0.002ms
-    // (0.02% of nominal) with zero inversions in 60 runs.
-    //
-    // The one way to invert this is a stall landing between two consecutive ARMS inside that drain
-    // (verified: 40ms injected there fails 3/3). That window is one coroutine start plus one
-    // clock_gettime — measured 3.6-41.3us worst adjacent arm gap over 40 runs under the same 40ms
-    // stalls, with all five armed inside 8.8-54.7us. Raising the 10ms spacing would not narrow
-    // that window by a nanosecond; it would only demand a longer stall, at the price of a slower
-    // test on every run. If this test ever does fail, look at resume order versus deadline order —
-    // not at the constants.
-    constexpr int    count = 5;
-    std::atomic<int> next_seq{0};
-    std::vector<int> seq_of_index(count, -1); // seq_of_index[i] = completion order of timer i
-    std::atomic<int> completed{0};
+    // One stall can: one between two of the ARMS, as long as the 10 ms the delays are apart. The first and the last
+    // coroutine of the drain read the clock around the arms, and an attempt whose arms took that long is replayed.
+    // Wider spacing would only ask for a longer stall, at the price of a slower case. Should this fail, look at resume
+    // order versus deadline order, not at the constants.
+    using clock                 = std::chrono::steady_clock;
+    constexpr int         count = 5;
+    static constexpr auto kStep = 10ms;
+    bool                  armed = false; // the five timers within one step of each other
 
-    // Timer i sleeps (count - i) * 10ms → timer (count-1) is shortest, timer 0 is longest.
-    for (int i = 0; i < count; ++i) {
-        coro_scheduler().spawn([i, &next_seq, &seq_of_index, &completed]() -> task<void> {
-            co_await sleep(std::chrono::milliseconds((count - i) * 10));
-            seq_of_index[i] = next_seq.fetch_add(1);
-            completed.fetch_add(1);
+    for (int attempt = 0; attempt < 10 && !armed; ++attempt) {
+        std::atomic<int>  next_seq{0};
+        std::vector<int>  seq_of_index(count, -1); // seq_of_index[i] = completion order of timer i
+        std::atomic<int>  completed{0};
+        clock::time_point before_arms{}, after_arms{};
+
+        coro_scheduler().spawn([&before_arms]() -> task<void> {
+            before_arms = clock::now();
+            co_return;
         });
+        // Timer i sleeps (count - i) steps → timer (count-1) is shortest, timer 0 is longest.
+        for (int i = 0; i < count; ++i) {
+            coro_scheduler().spawn([i, &next_seq, &seq_of_index, &completed]() -> task<void> {
+                co_await sleep((count - i) * kStep);
+                seq_of_index[i] = next_seq.fetch_add(1);
+                completed.fetch_add(1);
+            });
+        }
+        coro_scheduler().spawn([&after_arms]() -> task<void> {
+            after_arms = clock::now();
+            co_return;
+        });
+
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return completed.load() == count; })) << "not all timers fired";
+        armed = after_arms - before_arms < kStep;
+        if (!armed)
+            continue;
+
+        // Every timer fired exactly once → sequence numbers are a permutation of 0..count-1.
+        std::vector<int> seen(count, 0);
+        for (int i = 0; i < count; ++i) {
+            ASSERT_GE(seq_of_index[i], 0) << "timer " << i << " never recorded a sequence";
+            ASSERT_LT(seq_of_index[i], count);
+            ++seen[seq_of_index[i]];
+        }
+        for (int s = 0; s < count; ++s)
+            EXPECT_EQ(seen[s], 1) << "sequence " << s << " was assigned " << seen[s] << " times (must be exactly once)";
+
+        // Shortest timer (index count-1) fired first; longest timer (index 0) fired last.
+        EXPECT_EQ(seq_of_index[count - 1], 0) << "the shortest timer must resume first";
+        EXPECT_EQ(seq_of_index[0], count - 1) << "the longest timer must resume last";
     }
-
-    EXPECT_TRUE(qb::io::test::pump_until([&] { return completed.load() == count; })) << "not all timers fired";
-
-    // Every timer fired exactly once → sequence numbers are a permutation of 0..count-1.
-    std::vector<int> seen(count, 0);
-    for (int i = 0; i < count; ++i) {
-        ASSERT_GE(seq_of_index[i], 0) << "timer " << i << " never recorded a sequence";
-        ASSERT_LT(seq_of_index[i], count);
-        ++seen[seq_of_index[i]];
-    }
-    for (int s = 0; s < count; ++s)
-        EXPECT_EQ(seen[s], 1) << "sequence " << s << " was assigned " << seen[s] << " times (must be exactly once)";
-
-    // Shortest timer (index count-1) fired first; longest timer (index 0) fired last.
-    EXPECT_EQ(seq_of_index[count - 1], 0) << "the shortest timer must resume first";
-    EXPECT_EQ(seq_of_index[0], count - 1) << "the longest timer must resume last";
+    EXPECT_TRUE(armed) << "no attempt armed its five timers within a step of each other";
 }
 
 // ---------------------------------------------------------------------------
@@ -162,19 +167,20 @@ TEST_F(CoroutineTimerSleep, DestroyedTaskTimerNeverFires) {
 // ---------------------------------------------------------------------------
 
 TEST_F(CoroutineTimerSleep, LongDurationTimerDoesNotFireEarly) {
-    std::atomic<bool> completed{false};
+    // Timed by the sleeper itself, the clock read before its timer is armed and after it resumed: a host that stops this
+    // thread only lengthens what is read.
+    std::atomic<bool>                   completed{false};
+    std::chrono::steady_clock::duration slept{};
 
     coro_scheduler().spawn([&]() -> task<void> {
+        const auto start = std::chrono::steady_clock::now();
         co_await sleep(300ms);
+        slept     = std::chrono::steady_clock::now() - start;
         completed = true;
     });
 
-    // Not long enough — must still be parked. The pump must NOT see completion in 40ms.
-    EXPECT_FALSE(qb::io::test::pump_until([&] { return completed.load(); }, 40ms)) << "a 300ms timer fired within 40ms";
-    EXPECT_FALSE(completed.load()) << "a 300ms timer fired within 40ms";
-
-    // Now wait it out.
-    EXPECT_TRUE(qb::io::test::pump_until([&] { return completed.load(); })) << "300ms timer never fired";
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return completed.load(); })) << "300ms timer never fired";
+    EXPECT_GE(slept, 299ms) << "a 300ms timer fired early"; // a millisecond aside for the conversions
 }
 
 TEST_F(CoroutineTimerSleep, MixedDurationTimersAllComplete) {

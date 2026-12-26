@@ -269,11 +269,7 @@ TEST(KernelEvents, File) {
     });
 
     // A deadline, never a count of passes: the watcher is given every look it can take until then.
-#if QB_PLATFORM_MACOS || defined(_WIN32)
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-#else
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-#endif
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while (std::chrono::steady_clock::now() < deadline && !actor.nb_events) {
         handler.run(EVRUN_NOWAIT);
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -450,8 +446,7 @@ TEST(KernelEvents, RawFileWatcherDetectsChange) {
     }
     ASSERT_EQ(std::rename((path + ".tmp").c_str(), path.c_str()), 0);
 
-    EXPECT_TRUE(qb::io::test::pump_until([&] { return watcher.changed.load(); }, std::chrono::seconds(5)))
-        << "raw ev::stat watcher never detected the file change";
+    EXPECT_TRUE(qb::io::test::pump_until([&] { return watcher.changed.load(); })) << "raw ev::stat watcher never detected the file change";
 
     qb::io::async::listener::current.clear();
 }
@@ -730,7 +725,7 @@ TEST(KernelEvents, AWatcherWhoseRawFileHandlerThrowsStillReadsTheChange) {
             std::ofstream tail(path, std::ios::binary | std::ios::app);
             tail << "line\n";
         }
-        EXPECT_TRUE(qb::io::test::pump_until([&] { return !reader.lines.empty(); }, std::chrono::seconds(5)))
+        EXPECT_TRUE(qb::io::test::pump_until([&] { return !reader.lines.empty(); }))
             << "the change whose raw handler threw was not read (" << reader.file_events << " file events)";
         EXPECT_EQ(reader.lines, (std::vector<std::string>{"line"}));
         EXPECT_GE(reader.file_events, 1u);

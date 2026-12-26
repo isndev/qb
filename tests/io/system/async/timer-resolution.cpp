@@ -88,10 +88,11 @@ constexpr char kChildVariable[] = "QB_TIMER_RESOLUTION_CHILD";
 constexpr char kMarker[]        = "QB-TIMER-RESOLUTION";
 constexpr char kCase[]          = "TimerResolution.AProcessNoOneSeesWaitsTheMillisecondQbIoAsksFor";
 constexpr int  kPerBatch        = 25;
-constexpr auto kChildRun        = 8s;   ///< how long a measuring child measures
-constexpr auto kJudgedFrom      = 4s;   ///< the batches begun from here are judged: the throttling came at about 3 s
-constexpr long kBoundUs         = 4000; ///< a 1 ms wait at the 1 ms resolution: 1-2 ms; at the default tick: 15.6 ms
-constexpr auto kChildrenEnd     = 60s;  ///< every child has ended by then, or is terminated
+constexpr auto kChildRun        = 8s;    ///< how long a measuring child measures
+constexpr auto kJudgedFrom      = 4s;    ///< the batches begun from here are judged: the throttling came at about 3 s
+constexpr long kBoundUs         = 4000;  ///< a 1 ms wait at the 1 ms resolution: 1-2 ms; at the default tick: 15.6 ms
+constexpr long kStoppedUs       = 50000; ///< past a wait of three default ticks: the host stopped the thread
+constexpr auto kChildrenEnd     = 60s;   ///< every child has ended by then, or is terminated
 
 // processthreadsapi.h's names, spelled here as sys__socket.cpp spells them: PROCESS_POWER_THROTTLING_STATE, the class
 // ProcessPowerThrottling (4), PROCESS_POWER_THROTTLING_CURRENT_VERSION and the two mechanisms' bits -- the test builds
@@ -164,7 +165,8 @@ spent_at_the_tick(long long const slow_ms, long long const time_ms) {
     return slow_ms * 4 >= time_ms;
 }
 
-/// The mean, in microseconds, of `wait()` timed `kPerBatch` times, and how long the batch lasted.
+/// The mean, in microseconds, of `wait()` timed `kPerBatch` times, and how long the batch's waits lasted. A wait of
+/// `kStoppedUs` or more is made again: longer than any tick, it says the host stopped this thread, nothing of the timer.
 struct Batch {
     long mean_us  = 0;
     long total_us = 0;
@@ -173,12 +175,17 @@ struct Batch {
 template <typename Wait>
 Batch
 batch_of(Wait &&wait) {
-    const auto start = steady::now();
-    for (int i = 0; i < kPerBatch; ++i)
-        wait();
     Batch b;
-    b.total_us = static_cast<long>(std::chrono::duration_cast<std::chrono::microseconds>(steady::now() - start).count());
-    b.mean_us  = b.total_us / kPerBatch;
+    for (int i = 0; i < kPerBatch;) {
+        const auto start = steady::now();
+        wait();
+        const auto took = static_cast<long>(std::chrono::duration_cast<std::chrono::microseconds>(steady::now() - start).count());
+        if (took >= kStoppedUs)
+            continue;
+        b.total_us += took;
+        ++i;
+    }
+    b.mean_us = b.total_us / kPerBatch;
     return b;
 }
 

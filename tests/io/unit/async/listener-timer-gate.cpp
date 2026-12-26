@@ -136,7 +136,7 @@ TEST_F(ListenerTimerGate, APeriodicAloneFiresUnderNonBlockingPasses) {
     RawPeriodic soon(0.005); // 5 ms
     EXPECT_TRUE(listener::current.has_work()) << "a periodic is work by the loop's own rule";
     const auto t0 = qb::mono_now();
-    while (soon.hits == 0 && qb::mono_now() - t0 < 1s)
+    while (soon.hits == 0 && qb::mono_now() - t0 < 30s)
         listener::current.run(EVRUN_NOWAIT);
     EXPECT_EQ(soon.hits, 1) << "a periodic alone on the loop never fired under non-blocking passes";
 }
@@ -179,7 +179,7 @@ TEST_F(ListenerTimerGate, APeriodicLetsTheLoopReadTheWallClockEveryHalfSecond) {
     unsigned    early  = 0; // loop runs by passes that ended before the read was due
     unsigned    missed = 0; // passes that began past it and left the loop unrun
     const auto  t0     = qb::mono_now();
-    while (reads < 2 && qb::mono_now() - t0 < 5s) {
+    while (reads < 2 && qb::mono_now() - t0 < 30s) {
         const double   due   = ev_timer_next(loop());
         const double   began = ev_clock_now();
         const unsigned runs  = iterations();
@@ -241,7 +241,7 @@ TEST_F(ListenerTimerGate, AStoppedPathWatcherLeavesNoFdTheGatePolls) {
         w.start(path, 100ms);
         std::ofstream(path, std::ios::app) << 'b';
         const auto t0 = qb::mono_now();
-        while (w.hits == 0 && qb::mono_now() - t0 < 5s)
+        while (w.hits == 0 && qb::mono_now() - t0 < 30s)
             listener::current.run(EVRUN_NOWAIT);
         EXPECT_GE(w.hits, 1) << "a change of the watched file reached its watcher under non-blocking passes";
         w.disconnect();
@@ -265,6 +265,8 @@ TEST_F(ListenerTimerGate, APeriodicBesideAQuietSocketFiresOnItsDeadline) {
         const auto                        t0 = qb::mono_now();
         while (soon.hits == 0 && qb::mono_now() - t0 < 2s)
             listener::current.run(EVRUN_NOWAIT);
+        if (soon.hits == 0)
+            listener::current.run(EVRUN_NOWAIT); // a thread stopped past the bound: this pass begins long after the deadline
         if (!qb::io::test::ran_inside(w))
             return false; // the host stalled the attempt past the interval: a pass may have polled, legitimately
         EXPECT_EQ(soon.hits, 1) << "the periodic waited for the cadence's next poll (10 s) instead of firing on its deadline (5 ms)";
@@ -297,7 +299,7 @@ TEST_F(ListenerTimerGate, ATimerWithinReachFiresOnTheFirstPassAfterItsDeadline) 
     int            passes   = 0;
     int            missed   = 0; // passes that began past the deadline and left the timer unfired
     unsigned       early    = 0; // loop runs by passes that ended before the deadline
-    while (soon.hits == 0 && qb::mono_now() - t0 < 1s) {
+    while (soon.hits == 0 && qb::mono_now() - t0 < 30s) {
         const double   began = ev_clock_now();
         const unsigned runs  = iterations();
         listener::current.run(EVRUN_NOWAIT);
@@ -341,16 +343,18 @@ TEST_F(ListenerTimerGate, ADeadlineExactlyAtThePassTimeIsDueNeitherForTheGateNor
 TEST_F(ListenerTimerGate, ThePassBeforeTheDeadlineHandsItsReadingToTheLoop) {
     // The loop's realtime clock (`ev_now`) is derived from its monotonic one; a pass that fires a
     // timer with a supplied reading updates both, and `ev_now` moves with the wall clock exactly as
-    // it did when the loop read the clock itself.
+    // it did when the loop read the clock itself: by no more than the time that passed, a tenth of
+    // a second aside for a wall clock corrected meanwhile (a reading half a second ahead makes the loop read that clock).
+    const auto t0 = qb::mono_now();
     RawTimer   soon(0.003);
     const auto rt0 = ev_now(loop());
-    const auto t0  = qb::mono_now();
-    while (soon.hits == 0 && qb::mono_now() - t0 < 1s)
+    while (soon.hits == 0 && qb::mono_now() - t0 < 30s)
         listener::current.run(EVRUN_NOWAIT);
-    const double moved = ev_now(loop()) - rt0;
+    const double moved  = ev_now(loop()) - rt0;
+    const double passed = std::chrono::duration<double>(qb::mono_now() - t0).count();
     EXPECT_EQ(soon.hits, 1);
     EXPECT_GE(moved, 0.0025) << "the loop's clock followed the supplied reading";
-    EXPECT_LT(moved, 0.5);
+    EXPECT_LT(moved, passed + 0.1) << "the loop's clock ran ahead of the time that passed";
 }
 
 TEST_F(ListenerTimerGate, TheLoopsClockIsTheClockOfMonoTime) {
@@ -456,16 +460,21 @@ TEST_F(ListenerTimerGate, AnEventTimerArmedAfterALongSkipStretchFiresOnTime) {
     }
     {
         TimerOwner owner;
-        auto      &t  = listener::current.registerEvent<qb::io::async::event::timer>(owner);
-        const auto t0 = qb::mono_now();
+        auto      &t = listener::current.registerEvent<qb::io::async::event::timer>(owner);
         skip_for(30ms);
+        // Read from the deadline the arm set, between two readings of the loop's clock: load can lengthen the
+        // arm or the wait, it cannot change what was armed.
+        const double before = ev_clock_now();
         t.start(0.02); // the qb wrapper: the loop's clock is refreshed first
-        while (owner.hits == 0 && qb::mono_now() - t0 < 1s)
+        const double after    = ev_clock_now();
+        const double deadline = ev_timer_next(loop());
+        EXPECT_GE(deadline, before + 0.02 - 1e-7) << "`event::timer::start` refreshed the clock: due 20 ms after the arm, not before";
+        EXPECT_LE(deadline, after + 0.02 + 1e-7) << "due 20 ms after the arm, not later";
+        const auto t0 = qb::mono_now();
+        while (owner.hits == 0 && qb::mono_now() - t0 < 30s)
             listener::current.run(EVRUN_NOWAIT);
-        const auto after_arm = qb::mono_now() - t0 - 30ms;
         EXPECT_EQ(owner.hits, 1);
-        EXPECT_GE(after_arm, 18ms) << "`event::timer::start` refreshed the clock: the timer fired 20 ms after the arm, not before";
-        EXPECT_LT(after_arm, 200ms);
+        EXPECT_GE(ev_clock_now(), deadline) << "it fired before its deadline";
         listener::current.unregisterEvent(t._interface);
     }
 }

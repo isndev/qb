@@ -158,8 +158,9 @@ TEST_F(CoroutineSchedulerTests, SpawnedCoroutineContinuesAfterHandleReleased) {
         // the coroutine keeps running afterwards (the frame owns a copy).
         coro_scheduler().spawn(coro_fn);
 
-        // It must have started but not yet completed (still parked on the timer).
-        EXPECT_TRUE(pump_until([&] { return started.load(); })) << "coroutine never started";
+        // One drain, no turn of the loop: it has started and is parked on a timer that nothing has served yet.
+        coro_scheduler().run_ready();
+        EXPECT_TRUE(started.load()) << "coroutine never started";
         EXPECT_FALSE(completed.load());
         // task/closure goes out of scope here — must NOT cancel the spawned coroutine.
     }
@@ -1083,22 +1084,31 @@ TEST_F(CoroutineSchedulerTests, SpawnTrackedEmptyTaskReturnsNull) {
     EXPECT_EQ(sched.active_count(), 0u);
 }
 
+namespace scheduler_lifecycle_test {
+/// The active watchers of the thread's loop: a timer that a destroyed frame left armed is one more.
+inline unsigned
+armed_watchers() {
+    return ev_active_count(static_cast<struct ev_loop *>(qb::io::async::listener::current.loop()));
+}
+} // namespace scheduler_lifecycle_test
+
 /**
  * @test spawn_tracked() + cancel_spawned() reclaims a parked helper frame
- * @brief spawn_tracked owns the frame; cancel_spawned destroys it early while it is parked on a long
- *        timer, stopping its watcher and dropping it from active_count without
- *        waiting for the timer. Drives the cancel_spawned ownership-gate + bookkeeping-scrub path.
+ * @brief spawn_tracked owns the frame; cancel_spawned destroys it early while it is parked on a
+ *        timer no turn of the loop has served, stopping its watcher -- read on the loop's own count --
+ *        and dropping it from active_count. Drives the cancel_spawned ownership-gate + bookkeeping-scrub path.
  */
 TEST_F(CoroutineSchedulerTests, SpawnTrackedThenCancelReclaimsHelper) {
     auto      &sched    = coro_scheduler();
     const long baseline = detail::CoroutineFrameAllocator::live_frames;
+    const auto watchers = scheduler_lifecycle_test::armed_watchers();
 
     std::atomic<bool> ran_past_sleep{false};
     auto              ran_ptr = &ran_past_sleep;
 
-    // A helper that parks on a long timer; if it ever fires it flips the flag (it must NOT).
+    // A helper that parks on a timer; if it ever fires it flips the flag (it must NOT).
     auto make_helper = [ran_ptr]() -> task<void> {
-        co_await sleep(2000ms);
+        co_await sleep(1ms);
         ran_ptr->store(true);
     };
     auto h = sched.spawn_tracked(make_helper());
@@ -1107,16 +1117,18 @@ TEST_F(CoroutineSchedulerTests, SpawnTrackedThenCancelReclaimsHelper) {
     // Step once so the helper reaches its sleep and parks (suspended + watcher armed).
     sched.run_ready();
     EXPECT_EQ(sched.active_count(), 1u) << "helper should be parked and counted";
+    ASSERT_EQ(scheduler_lifecycle_test::armed_watchers(), watchers + 1) << "the helper armed no timer";
 
     // Cancel it: owned frame is destroyed, watcher stopped, bookkeeping scrubbed.
     sched.cancel_spawned(h);
     EXPECT_EQ(sched.active_count(), 0u) << "cancel_spawned did not reclaim the parked helper";
+    EXPECT_EQ(scheduler_lifecycle_test::armed_watchers(), watchers) << "the cancelled helper's timer is still armed";
 
     // A second cancel of the now-stale handle hits the ownership gate (erase==0) and is a safe no-op.
     sched.cancel_spawned(h);
     EXPECT_EQ(sched.active_count(), 0u);
 
-    // Give the loop a chance: the cancelled timer must never fire.
+    // Past the timer's deadline: the cancelled timer must never fire.
     qb::io::async::run_for(10ms);
     EXPECT_FALSE(ran_past_sleep.load()) << "cancelled helper's timer wrongly fired";
 
@@ -1157,21 +1169,22 @@ TEST_F(CoroutineSchedulerTests, CancelSpawnedNullAndNonOwnedNoOp) {
 TEST_F(CoroutineSchedulerTests, DestroyAllSuspendedTearsDownMixedFrames) {
     auto      &sched    = coro_scheduler();
     const long baseline = detail::CoroutineFrameAllocator::live_frames;
+    const auto watchers = scheduler_lifecycle_test::armed_watchers();
 
     std::atomic<int> fired{0};
     auto             fired_ptr = &fired;
 
-    // (a) Owned root: spawn_tracked helper that parks on a long plain sleep (cannot be woken by cancel).
+    // (a) Owned root: spawn_tracked helper that parks on a plain sleep (cannot be woken by cancel).
     auto owned = [fired_ptr]() -> task<void> {
-        co_await sleep(3000ms);
+        co_await sleep(1ms);
         fired_ptr->fetch_add(1);
     };
     auto owned_h = sched.spawn_tracked(owned());
     ASSERT_TRUE(owned_h);
 
-    // (b) Non-owned suspended frame: a plain spawn() coroutine also parked on a long sleep.
+    // (b) Non-owned suspended frame: a plain spawn() coroutine also parked on a sleep.
     auto plain = [fired_ptr]() -> task<void> {
-        co_await sleep(3000ms);
+        co_await sleep(1ms);
         fired_ptr->fetch_add(1);
     };
     coro_scheduler().spawn(plain);
@@ -1179,12 +1192,14 @@ TEST_F(CoroutineSchedulerTests, DestroyAllSuspendedTearsDownMixedFrames) {
     // Step so both reach their sleeps and are parked/suspended.
     sched.run_ready();
     EXPECT_GE(sched.active_count(), 1u);
+    ASSERT_EQ(scheduler_lifecycle_test::armed_watchers(), watchers + 2) << "the two frames armed no timer each";
 
     // Nuke everything: both the owned-root cascade and the suspended sweep fire.
     sched.destroy_all_suspended();
     EXPECT_EQ(sched.active_count(), 0u) << "destroy_all_suspended left frames parked";
 
-    // The timers were stopped by the awaiter destructors — neither body ever completes.
+    // The timers were stopped by the awaiter destructors, read on the loop's own count — neither body ever completes.
+    EXPECT_EQ(scheduler_lifecycle_test::armed_watchers(), watchers) << "a destroyed frame's timer is still armed";
     qb::io::async::run_for(10ms);
     EXPECT_EQ(fired.load(), 0) << "a destroyed coroutine's timer wrongly fired";
 
@@ -1707,14 +1722,15 @@ heap_framed(Make const &make) {
 TEST_F(CoroutineSchedulerTests, DestroyAllSuspendedLeavesANonOwnedFrameToItsTask) {
     auto      &sched    = coro_scheduler();
     const long baseline = detail::CoroutineFrameAllocator::live_frames;
+    const auto watchers = scheduler_lifecycle_test::armed_watchers();
 
     std::atomic<bool> fired{false};
     auto              fired_ptr = &fired;
 
-    // A non-spawned task parked on a long timer: register_suspended runs, but the frame is
+    // A non-spawned task parked on a timer: register_suspended runs, but the frame is
     // never inserted into owned_frames_ (no spawn).
     auto parked_fn = [fired_ptr]() -> task<void> {
-        co_await sleep(5000ms);
+        co_await sleep(1ms);
         fired_ptr->store(true); // must NEVER fire — frame destroyed while parked
     };
     {
@@ -1733,7 +1749,8 @@ TEST_F(CoroutineSchedulerTests, DestroyAllSuspendedLeavesANonOwnedFrameToItsTask
     EXPECT_EQ(sched.active_count(), 0u);
     EXPECT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline) << "the frame was destroyed twice, or never";
 
-    // The awaiter destructor stopped the timer; pumping the loop must not fire the body.
+    // The awaiter destructor stopped the timer; pumping the loop past its deadline must not fire the body.
+    EXPECT_EQ(scheduler_lifecycle_test::armed_watchers(), watchers) << "the destroyed frame's timer is still armed";
     qb::io::async::run_for(10ms);
     EXPECT_FALSE(fired.load()) << "the destroyed frame's timer wrongly fired";
 }
@@ -1790,9 +1807,10 @@ TEST_F(CoroutineSchedulerTests, CurrentSchedulerPtrFreeFunctionMatchesStatic) {
 TEST_F(CoroutineSchedulerTests, ResetLeavesAHandDrivenSleepToTheTaskThatOwnsIt) {
     const long        baseline  = detail::CoroutineFrameAllocator::live_frames;
     const std::size_t abandoned = abandoned_coroutine_frames_total();
+    const auto        watchers  = scheduler_lifecycle_test::armed_watchers();
     std::atomic<bool> resumed{false};
     auto const        body = [&resumed]() -> task<void> {
-        co_await sleep(5000ms);
+        co_await sleep(1ms);
         resumed = true;
     };
     {
@@ -1806,7 +1824,8 @@ TEST_F(CoroutineSchedulerTests, ResetLeavesAHandDrivenSleepToTheTaskThatOwnsIt) 
         (void) coro_scheduler(); // the scheduler of what follows
     } // `parked` destroys its frame, and the awaiter in it must not reach the scheduler the reset destroyed
     EXPECT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline) << "the frame was destroyed twice, or never";
-    qb::io::async::run_for(10ms);
+    EXPECT_EQ(scheduler_lifecycle_test::armed_watchers(), watchers) << "the destroyed frame's timer is still armed";
+    qb::io::async::run_for(10ms); // past its deadline
     EXPECT_FALSE(resumed.load()) << "the destroyed frame's timer fired";
 }
 
@@ -2139,7 +2158,7 @@ TEST_F(CoroutineSchedulerTests, AFrameDestroyedByHandleDuringItsSchedulersDestro
     };
     standalone.spawn([raw]() -> task<void> {
         destroys_on_exit const holder{raw};
-        co_await sleep(5000ms); // the spawned root that holds it, parked
+        co_await sleep(1h); // the spawned root that holds it, parked
     });
     standalone.run_ready();
     for (int i = 0; i < 2000 && standalone.pending_count() == 0; ++i)

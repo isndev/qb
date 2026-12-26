@@ -98,12 +98,12 @@ public:
         spawn([echo, silent, counter](qb::ScopedCoroContext c) -> qb::io::async::task<void> {
             try {
                 { // DIRECT: the frame-free form
-                    auto r = co_await qb::ask<Ping>(c, echo, Ping{5}, 500ms);
+                    auto r = co_await qb::ask<Ping>(c, echo, Ping{5}, 60s);
                     g_direct.store(r.response);
                 }
                 { // LAZY: stored, nothing sent until awaited (as an lvalue)
                     const long before = g_requests.load();
-                    auto       op     = qb::ask<Ping>(c, counter, Ping{7}, 500ms);
+                    auto       op     = qb::ask<Ping>(c, counter, Ping{7}, 60s);
                     co_await c.sleep(20ms); // passes run: a sent request would have been served by now
                     g_lazy_before.store(g_requests.load() - before);
                     auto r = co_await op;
@@ -111,12 +111,12 @@ public:
                     g_lazy_val.store(r.response);
                 }
                 { // TASK: the conversion, and the ask_all shape (emplace_back into vector<task<E>>)
-                    qb::io::async::task<Ping> t = qb::ask<Ping>(c, echo, Ping{6}, 500ms);
+                    qb::io::async::task<Ping> t = qb::ask<Ping>(c, echo, Ping{6}, 60s);
                     auto                      r = co_await std::move(t);
                     g_task.store(r.response);
                     std::vector<qb::io::async::task<Ping>> calls;
                     for (int i = 1; i <= 3; ++i)
-                        calls.emplace_back(qb::ask<Ping>(c, echo, Ping{i}, 500ms));
+                        calls.emplace_back(qb::ask<Ping>(c, echo, Ping{i}, 60s));
                     auto rs  = co_await qb::io::async::when_all(std::move(calls));
                     int  sum = 0;
                     for (auto &x : rs)
@@ -124,19 +124,18 @@ public:
                     g_vec.store(sum); // 2 + 4 + 6
                 }
                 { // COMBINATORS: variadic when_all, coro_with_timeout, when_any with a reclaimed loser
-                    auto [a, b] =
-                        co_await qb::io::async::when_all(qb::ask<Ping>(c, echo, Ping{1}, 500ms), qb::ask<Ping>(c, echo, Ping{2}, 500ms));
+                    auto [a, b] = co_await qb::io::async::when_all(qb::ask<Ping>(c, echo, Ping{1}, 60s), qb::ask<Ping>(c, echo, Ping{2}, 60s));
                     g_all.store(a.response * 100 + b.response);
-                    auto r = co_await qb::io::async::coro_with_timeout(qb::ask<Ping>(c, echo, Ping{10}, 500ms), 500ms);
+                    auto r = co_await qb::io::async::coro_with_timeout(qb::ask<Ping>(c, echo, Ping{10}, 60s), 60s);
                     g_cwt.store(r.response);
-                    auto w = co_await qb::io::async::when_any(qb::ask<Ping>(c, silent, Ping{11}, 5s), qb::ask<Ping>(c, echo, Ping{11}, 500ms));
+                    auto w = co_await qb::io::async::when_any(qb::ask<Ping>(c, silent, Ping{11}, 60s), qb::ask<Ping>(c, echo, Ping{11}, 60s));
                     g_any_index.store(static_cast<int>(w.index));
                     g_any_val.store(w.template get<Ping>().response);
                 }
                 { // EMPLACE: direct and as a task
-                    auto r = co_await qb::ask<Ping>(c, echo, 500ms, 8);
+                    auto r = co_await qb::ask<Ping>(c, echo, 60s, 8);
                     g_emplace.store(r.response);
-                    qb::io::async::task<Ping> t  = qb::ask<Ping>(c, echo, 500ms, 9);
+                    qb::io::async::task<Ping> t  = qb::ask<Ping>(c, echo, 60s, 9);
                     auto                      r2 = co_await std::move(t);
                     g_emplace_task.store(r2.response);
                 }

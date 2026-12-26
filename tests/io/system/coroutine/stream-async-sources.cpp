@@ -32,6 +32,7 @@
  */
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <string>
@@ -204,29 +205,42 @@ TEST_F(StreamAsyncSources, DrainToPreservesBackpressureBoundary) {
 
 // ---------------------------------------------------------------------------
 // timer / interval
+//
+// The delays below are floors: the clock is read before the stream is made and after its last value, a sleep ends no
+// sooner than its deadline, and a host that stops this thread only lengthens what is read.
 // ---------------------------------------------------------------------------
+
+constexpr auto kRounding = 1ms; ///< the conversions between clocks, a millisecond being far more than they take
 
 TEST_F(StreamAsyncSources, TimerStreamEmitsValueOnceAfterDelay) {
     std::vector<int>  result;
     std::atomic<bool> done{false};
+    const auto        start = std::chrono::steady_clock::now();
+    auto              end   = start;
     coro_scheduler().spawn([&]() -> task<void> {
         result = co_await timer(42, 30ms).collect();
+        end    = std::chrono::steady_clock::now();
         done.store(true);
     });
 
-    EXPECT_TRUE(pump_until([&] { return done.load(); })) << "timer stream never emitted";
+    ASSERT_TRUE(pump_until([&] { return done.load(); })) << "timer stream never emitted";
+    EXPECT_GE(end - start, 30ms - kRounding) << "the value was emitted before its delay";
     EXPECT_EQ(result, (std::vector<int>{42})) << "timer must emit its single value exactly once";
 }
 
 TEST_F(StreamAsyncSources, IntervalStreamEmitsMonotonicTicks) {
     std::vector<size_t> result;
     std::atomic<bool>   done{false};
+    const auto          start = std::chrono::steady_clock::now();
+    auto                end   = start;
     coro_scheduler().spawn([&]() -> task<void> {
         result = co_await interval(20ms, /*start_with_now=*/true).take(3).collect();
+        end    = std::chrono::steady_clock::now();
         done.store(true);
     });
 
-    EXPECT_TRUE(pump_until([&] { return done.load(); })) << "interval stream never produced 3 ticks";
+    ASSERT_TRUE(pump_until([&] { return done.load(); })) << "interval stream never produced 3 ticks";
+    EXPECT_GE(end - start, 40ms - kRounding) << "three ticks, the first at once, take two intervals";
     EXPECT_EQ(result, (std::vector<size_t>{0, 1, 2})) << "interval must emit a monotonic tick counter";
 }
 
@@ -235,17 +249,20 @@ TEST_F(StreamAsyncSources, IntervalStreamEmitsMonotonicTicks) {
 // ---------------------------------------------------------------------------
 
 TEST_F(StreamAsyncSources, ThrottleDeliversEveryValueInOrder) {
-    // De-flaked: the original asserted a wall-clock `elapsed >= 50ms` (flaky on a loaded
-    // host). The value contract — throttle must not drop or reorder anything, only space
-    // emissions — is what we pin here. The 30ms interval still exercises the timer path.
+    // throttle must drop and reorder nothing, and space its emissions: the first comes at once, the two others an
+    // interval after the one before.
     std::vector<int>  result;
     std::atomic<bool> done{false};
+    const auto        start = std::chrono::steady_clock::now();
+    auto              end   = start;
     coro_scheduler().spawn([&]() -> task<void> {
         result = co_await async_stream<int>::from_vector({1, 2, 3}).throttle(30ms).collect();
+        end    = std::chrono::steady_clock::now();
         done.store(true);
     });
 
-    EXPECT_TRUE(pump_until([&] { return done.load(); })) << "throttle never emitted all values";
+    ASSERT_TRUE(pump_until([&] { return done.load(); })) << "throttle never emitted all values";
+    EXPECT_GE(end - start, 60ms - kRounding) << "the emissions were not spaced by the interval";
     EXPECT_EQ(result, (std::vector<int>{1, 2, 3})) << "throttle delays emissions but must deliver every value in order";
 }
 

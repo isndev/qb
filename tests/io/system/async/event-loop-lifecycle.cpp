@@ -234,7 +234,7 @@ TEST_F(EventLoopLifecycleTest, RunOnceDispatchesAnArmedTimer) {
     // the comment above says it means, on every platform, and keeps a true never-dispatch
     // failure just as loud.
     std::size_t invoked  = 0;
-    const auto  deadline = std::chrono::steady_clock::now() + 5s;
+    const auto  deadline = std::chrono::steady_clock::now() + 30s;
     while (!fired.load() && std::chrono::steady_clock::now() < deadline)
         invoked += async::run_once();
     EXPECT_TRUE(fired.load()) << "run_once() did not dispatch the armed timer";
@@ -409,7 +409,7 @@ TEST_F(EventLoopLifecycleTest, HandlerExceptionIsContainedAtTheDispatchLocus) {
 
     // The throw must NOT escape the event loop. Bound the pump by wall clock as well as by
     // iterations so a regression that stops dispatching cannot hang the suite.
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     EXPECT_NO_THROW({
         while (!thrower.entered && std::chrono::steady_clock::now() < deadline)
             async::run(EVRUN_NOWAIT);
@@ -510,22 +510,36 @@ TEST_F(EventLoopLifecycleTest, RegisterUnregisterChurnIsStableAndSafe) {
 // the activity was recorded (Huly QB-1141). A stall anywhere in this shape only
 // lengthens the slice `on` re-arms, and the bound below holds because a re-arm
 // fires at `_last_activity + _timeout`, never before.
+//
+// A stall past that deadline makes a fire at the original one late enough for the bound: an attempt counts once a
+// pass begun past the original deadline has left the timer unfired, and is replayed otherwise.
 TEST_F(EventLoopLifecycleTest, WithTimeoutReschedulesWhenActivityIsRecent) {
-    constexpr auto     kTimeout = 40ms;
-    ReschedulableTimer timer(kTimeout);
+    constexpr auto kTimeout    = 40ms;
+    bool           rescheduled = false;
+    for (int attempt = 0; attempt < 20 && !rescheduled && !HasFailure(); ++attempt) {
+        ReschedulableTimer timer(kTimeout);
+        const auto         original = std::chrono::steady_clock::now() + kTimeout; // at or after the deadline it was armed for
 
-    std::this_thread::sleep_for(kTimeout / 2);
-    const auto activity_at = std::chrono::steady_clock::now();
-    timer.updateTimeout();
-    EXPECT_EQ(timer.fires.load(), 0) << "nothing can dispatch before the loop runs a pass";
+        std::this_thread::sleep_for(kTimeout / 2);
+        const auto activity_at = std::chrono::steady_clock::now();
+        timer.updateTimeout();
+        EXPECT_EQ(timer.fires.load(), 0) << "nothing can dispatch before the loop runs a pass";
 
-    // It must fire exactly once, and only once a full window has passed since the activity.
-    EXPECT_TRUE(pump_until([&] { return timer.fires.load() >= 1; })) << "rescheduled with_timeout handler never fired";
-    EXPECT_EQ(timer.fires.load(), 1) << "rescheduled handler fired more than once";
-    const auto since_activity = timer.fired_at - activity_at;
-    EXPECT_GE(since_activity, kTimeout)
-        << "the handler fired " << std::chrono::duration_cast<std::chrono::microseconds>(since_activity).count()
-        << " us after the activity, inside the window: on() dispatched at the original deadline instead of re-arming";
+        // It must fire exactly once, and only once a full window has passed since the activity.
+        auto looked = activity_at; // the passes between two looks of the pump begin after the first of them
+        EXPECT_TRUE(pump_until([&] {
+            const bool fired = timer.fires.load() >= 1;
+            rescheduled      = rescheduled || (!fired && looked > original + 1ms);
+            looked           = std::chrono::steady_clock::now();
+            return fired;
+        })) << "rescheduled with_timeout handler never fired";
+        EXPECT_EQ(timer.fires.load(), 1) << "rescheduled handler fired more than once";
+        const auto since_activity = timer.fired_at - activity_at;
+        EXPECT_GE(since_activity, kTimeout)
+            << "the handler fired " << std::chrono::duration_cast<std::chrono::microseconds>(since_activity).count()
+            << " us after the activity, inside the window: on() dispatched at the original deadline instead of re-arming";
+    }
+    EXPECT_TRUE(rescheduled) << "no attempt saw a pass past the original deadline leave the timer unfired";
 }
 
 // =============================================================================

@@ -69,6 +69,7 @@
 
 #include "../../shared/coroutine_test_support.h"
 #include "../../shared/loop_kill.h"
+#include "../../shared/loopback_fixture.h"
 #include "qb_test_private_member.h"
 #include "qb_test_registered_event_access.h"
 
@@ -226,7 +227,7 @@ constexpr int unwatchable = ENOMEM;
 template <typename C>
 void
 expect_one_failure(std::shared_ptr<Outcome> const &o, std::size_t registered_before, char const *what) {
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return o->calls > 0; }, 1s)) << what << ": no completion -- a wait with no end";
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return o->calls > 0; })) << what << ": no completion -- a wait with no end";
     EXPECT_FALSE(qb::io::test::pump_until([&] { return o->calls > 1; }, 50ms)) << what << ": a second completion";
     EXPECT_EQ(o->calls, 1) << what;
     EXPECT_FALSE(o->open) << what << ": the kill was delivered as a connected socket";
@@ -353,7 +354,7 @@ TEST_F(ConnectorKill, APlainConnectKilledUnderWayTriesTheNextAddress) {
     ASSERT_TRUE(under_way(door<C>::descriptor(*op)));
     qb::io::test::plant_the_loops_kill(*w);
     op.reset();
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return o->calls > 0; }, 2s)) << "no completion";
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return o->calls > 0; })) << "no completion";
     EXPECT_EQ(o->calls, 1);
     EXPECT_TRUE(o->open) << "the next address was not tried: " << o->code.message();
     EXPECT_FALSE(o->code);
@@ -390,7 +391,7 @@ TEST_F(ConnectorKill, ATlsHandshakeKilledWithNoDeadlineEndsAtOnce) {
     const auto registered = qb::io::async::listener::current.size();
     auto op = std::make_shared<C>(completion<qb::io::tcp::ssl::socket>(o), std::vector<endpoint>{loopback(mute.port)}, "localhost", 0.0, false);
     op->run();
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return door<C>::tcp_up(*op); }, 2s)) << "the TCP connect never came up";
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return door<C>::tcp_up(*op); })) << "the TCP connect never came up";
     ASSERT_EQ(mute.listener.accept(mute.accepted), qb::io::SocketStatus::Done);
     qb::io::async::run_for(20ms);
     ASSERT_EQ(o->calls, 0) << "the handshake ended before the kill: nothing to witness";
@@ -403,22 +404,29 @@ TEST_F(ConnectorKill, ATlsHandshakeKilledWithNoDeadlineEndsAtOnce) {
 
 // (c') The same with a deadline: the kill is the one outcome -- the deadline that comes after it delivers nothing.
 TEST_F(ConnectorKill, ATlsHandshakeKilledBeforeItsDeadlineIsToldOnce) {
-    Mute mute;
-    ASSERT_NE(mute.port, 0);
-    using C = connector_of<qb::io::tcp::ssl::socket>;
-    auto o  = std::make_shared<Outcome>();
-    auto op = std::make_shared<C>(completion<qb::io::tcp::ssl::socket>(o), std::vector<endpoint>{loopback(mute.port)}, "localhost", 0.3, false);
-    op->run();
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return door<C>::tcp_up(*op); }, 2s)) << "the TCP connect never came up";
-    ASSERT_EQ(mute.listener.accept(mute.accepted), qb::io::SocketStatus::Done);
-    ASSERT_EQ(o->calls, 0) << "the handshake ended before the kill: nothing to witness";
-    auto *w = door<C>::watcher(*op);
-    ASSERT_NE(w, nullptr);
-    qb::io::test::plant_the_loops_kill(*w);
-    op.reset();
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return o->calls > 0; }, 1s));
-    qb::io::async::run_for(500ms); // past the deadline
-    EXPECT_EQ(o->calls, 1) << "the deadline delivered after the kill had";
+    using C                 = connector_of<qb::io::tcp::ssl::socket>;
+    const auto the_deadline = std::error_code(ETIMEDOUT, std::system_category());
+    // A stop of this thread longer than the deadline lets it come before the kill: nothing to witness, another round.
+    std::shared_ptr<Outcome> o;
+    for (int round = 0; round < 5 && (!o || o->code == the_deadline); ++round) {
+        Mute mute;
+        ASSERT_NE(mute.port, 0);
+        o = std::make_shared<Outcome>();
+        auto op =
+            std::make_shared<C>(completion<qb::io::tcp::ssl::socket>(o), std::vector<endpoint>{loopback(mute.port)}, "localhost", 0.3, false);
+        op->run();
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return o->calls > 0 || door<C>::tcp_up(*op); })) << "the TCP connect never came up";
+        if (o->calls > 0)
+            continue;
+        ASSERT_TRUE(qb::io::test::accept_within(mute.listener, mute.accepted));
+        auto *w = door<C>::watcher(*op);
+        ASSERT_NE(w, nullptr);
+        qb::io::test::plant_the_loops_kill(*w);
+        op.reset();
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return o->calls > 0; }));
+        EXPECT_FALSE(qb::io::test::pump_until([&] { return o->calls > 1; }, 500ms)) << "the deadline delivered after the kill had";
+    }
+    EXPECT_EQ(o->calls, 1);
     EXPECT_EQ(o->code, std::error_code(unwatchable, std::system_category())) << o->code.message();
 }
 
@@ -450,7 +458,7 @@ TEST_F(ConnectorKill, AStarttlsConnectKilledInEachPhaseIsAFailure) {
         auto const kill_when_up = [&](auto op) {
             using C = typename decltype(op)::element_type;
             op->run();
-            ASSERT_TRUE(qb::io::test::pump_until([&] { return mute.listener.accept(mute.accepted) == qb::io::SocketStatus::Done; }, 2s));
+            ASSERT_TRUE(qb::io::test::pump_until([&] { return mute.listener.accept(mute.accepted) == qb::io::SocketStatus::Done; }));
             qb::io::async::run_for(20ms);
             ASSERT_EQ(o->calls, 0) << "the STARTTLS connect ended before the kill";
             auto *w = door<C>::watcher(*op);
@@ -485,7 +493,7 @@ TEST_F(ConnectorKill, AnOrdinaryCompletionAndEvUndefAreNoKill) {
             std::make_shared<C>(completion<qb::io::tcp::socket>(o), std::vector<endpoint>{loopback(server.local_endpoint().port())}, "", 0.0);
         op->run();
         op.reset();
-        ASSERT_TRUE(qb::io::test::pump_until([&] { return o->calls > 0; }, 2s));
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return o->calls > 0; }));
         EXPECT_EQ(o->calls, 1);
         EXPECT_TRUE(o->open) << "an ordinary completion was not a connection: " << o->code.message();
         EXPECT_EQ(qb::io::async::listener::current.size(), registered);
@@ -509,7 +517,7 @@ TEST_F(ConnectorKill, AnOrdinaryCompletionAndEvUndefAreNoKill) {
                 fed = true;
             }
             op.reset();
-            ASSERT_TRUE(qb::io::test::pump_until([&] { return o->calls > 0; }, 2s));
+            ASSERT_TRUE(qb::io::test::pump_until([&] { return o->calls > 0; }));
             EXPECT_EQ(o->calls, 1);
             EXPECT_TRUE(o->open) << (fed ? "EV_UNDEF was taken for a kill: " : "a connect that completed at once failed: ")
                                  << o->code.message();

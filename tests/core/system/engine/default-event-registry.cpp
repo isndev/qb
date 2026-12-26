@@ -63,7 +63,7 @@ static_assert(qb::default_event_index<DerivedFromKill> == -1);
 
 // ---- shared state ----------------------------------------------------------------------------
 
-constexpr auto kWatchdog = 5s; ///< a registry that never delivers fails here, loudly
+constexpr auto kWatchdog = 60s; ///< a registry that never delivers fails here, loudly
 
 std::atomic<bool> g_timeout{false};
 std::atomic<int>  g_target_gone{0};

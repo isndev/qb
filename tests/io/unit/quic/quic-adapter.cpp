@@ -217,6 +217,37 @@ protected:
 };
 } // namespace quic_adapter_kill_test_forward
 
+namespace quic_adapter_turns_test {
+
+/// Turns of the loop alone until `done()`, asked once more after the last of them. 30 s at most: a hang alone reaches it.
+template <typename Done>
+[[nodiscard]] bool
+turn_until(Done done) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (!done() && std::chrono::steady_clock::now() < until)
+        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+    return done();
+}
+
+/// Turns of the loop alone for `window`, fifty at least, `each()` after every one: where nothing more must come, a
+/// thread stopped for the whole window still gives what would come the turns it needs.
+template <typename Each>
+void
+turn_for(std::chrono::milliseconds window, Each each) {
+    const auto until = std::chrono::steady_clock::now() + window;
+    for (int turns = 0; turns < 50 || std::chrono::steady_clock::now() < until; ++turns) {
+        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+        each();
+    }
+}
+
+inline void
+turn_for(std::chrono::milliseconds window) {
+    turn_for(window, [] {});
+}
+
+} // namespace quic_adapter_turns_test
+
 namespace {
 
 /// Tells a facade over the fake `connected` for each peer: a server opens a stream only on a peer it was told connected
@@ -1244,13 +1275,10 @@ TEST(QuicAdapterEndpoint, EndpointMutationOverloadsDelegateToBackend) {
     EXPECT_EQ(raw->drain_packets_calls, packet_drains + 3) << "the call's event drain did not retry the credit its packet drain left";
     // The timer carries it, once: never a writable event -- a lasting failure spun there --, never the
     // next call alone -- none may come.
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    while (raw->drain_packets_calls == packet_drains + 3 && std::chrono::steady_clock::now() < deadline)
-        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
-    EXPECT_EQ(raw->drain_packets_calls, packet_drains + 4) << "the timer did not carry the credit two failures in a row left";
-    const auto quiet = std::chrono::steady_clock::now() + std::chrono::milliseconds(30);
-    while (std::chrono::steady_clock::now() < quiet)
-        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+    EXPECT_TRUE(quic_adapter_turns_test::turn_until([&] { return raw->drain_packets_calls != packet_drains + 3; }))
+        << "the timer did not carry the credit two failures in a row left";
+    EXPECT_EQ(raw->drain_packets_calls, packet_drains + 4) << "the timer carried it more than once";
+    quic_adapter_turns_test::turn_for(std::chrono::milliseconds(30));
     EXPECT_EQ(raw->drain_packets_calls, packet_drains + 4) << "a credit the timer carried was tried again";
     EXPECT_EQ(raw->extend_stream_credit_calls, 2);
     EXPECT_EQ(raw->extended_bytes, 9u) << "retry must not duplicate either grant";
@@ -8521,7 +8549,7 @@ TEST(QuicAdapterEndpoint, ABackendsDatagramFailureLeavesTheDrainsAfterTheReadToR
     qb::io::async::event::io ready{qb::io::async::listener::current.loop()};
     ready._revents = EV_READ;
     std::string thrown; // read until the datagram is there: a read before it finds nothing and drains nothing
-    const auto  deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    const auto  deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while (raw->udp_datagrams == 0 && std::chrono::steady_clock::now() < deadline) {
         thrown = quic_adapter_held_test::what_throws([&] { endpoint.on(ready); });
         if (raw->udp_datagrams == 0)
@@ -8791,7 +8819,7 @@ TEST(QuicAdapterConnector, ACloseSendsTheConnectionCloseItLeftBehindTheWriteBudg
     raw->close_like_native = true; // close() queues its CONNECTION_CLOSE ('c') after it
     client.close();
     std::vector<char> received;
-    const auto        deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    const auto        deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while (received.size() < 2 && std::chrono::steady_clock::now() < deadline) {
         std::array<char, 64> buffer{};
         qb::io::endpoint     from;
@@ -8840,7 +8868,7 @@ TEST(QuicAdapterConnector, AReconnectFromAReportedClosesHandlerSendsWhatThatClos
     ASSERT_TRUE(client.reconnected) << "the close's handler did not connect again: the case proves nothing";
     std::vector<char>          received;
     std::vector<std::uint16_t> from_ports;
-    const auto                 deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    const auto                 deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while (received.size() < 2 && std::chrono::steady_clock::now() < deadline) {
         std::array<char, 64> buffer{};
         qb::io::endpoint     from;
@@ -9090,7 +9118,7 @@ TEST(QuicAdapterServer, AServersCloseWritesTheConnectionCloseOfEveryPeerPastOneT
     raw->queued_packets.push_back(packet(peers[1], 16, 'b'));
     server.close();
     std::array<int, 2> received{};
-    const auto         deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    const auto         deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while ((received[0] == 0 || received[1] == 0) && std::chrono::steady_clock::now() < deadline) {
         bool any = false;
         for (std::size_t i = 0; i < peers.size(); ++i) {
@@ -9221,7 +9249,7 @@ TEST(QuicAdapterConnector, ADatagramLargerThanIPv4CarriesReachesTheBackendWhole)
         std::vector<char> got(65536);
         qb::io::endpoint  from;
         int               read     = -1;
-        const auto        deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        const auto        deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         while ((read = probe.read(got.data(), got.size(), from)) <= 0 && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (read != static_cast<int>(large.size()))
@@ -9233,7 +9261,7 @@ TEST(QuicAdapterConnector, ADatagramLargerThanIPv4CarriesReachesTheBackendWhole)
     qb::io::endpoint to;
     to.as_in("::1", client.local_endpoint().port());
     ASSERT_EQ(peer.write(large.data(), large.size(), to), static_cast<int>(large.size()));
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while (raw->udp_datagrams == 0 && client.log.empty() && std::chrono::steady_clock::now() < deadline) {
         quic_adapter_read_test::readable(client);
         if (raw->udp_datagrams == 0)
@@ -9372,10 +9400,8 @@ TEST(QuicAdapterConnector, APacketDrainThatThrowsArmsTheTimerAllTheSame) {
             client.poll();                          // its drain arms the timer: due at once
             raw->throw_on_next_packet_drain = true; // the flush of the timeout that comes
         }
-        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(30);
-        while (std::chrono::steady_clock::now() < until)
-            qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
-        EXPECT_GE(raw->timeout_calls, at_the_start ? 1 : 2) << "no timer was armed after the packet drain threw";
+        ASSERT_TRUE(quic_adapter_turns_test::turn_until([&] { return raw->timeout_calls >= (at_the_start ? 1 : 2); }))
+            << "no timer was armed after the packet drain threw";
     }
 }
 
@@ -9585,20 +9611,27 @@ TEST(QuicAdapterConnector, WhatTheBackendStillWantsToWriteAfterAFailedDrainLeave
         EXPECT_EQ(quic_adapter_held_test::what_throws([&] { static_cast<qb::io::async::quic::endpoint &>(client).poll(); }),
                   "packet drain boom");
         int        received = 0;
-        const auto until    = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
-        while (std::chrono::steady_clock::now() < until) {
-            qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT); // no call of the endpoint: its loop alone
+        const auto read     = [&] {
             std::array<char, 64> buffer{};
             qb::io::endpoint     from;
             while (peer.read(buffer.data(), buffer.size(), from) > 0)
                 ++received;
+        };
+        // No call of the endpoint from here: its loop alone.
+        if (!lasting) {
+            EXPECT_TRUE(quic_adapter_turns_test::turn_until([&] {
+                read();
+                return received >= 2;
+            })) << "what the backend wanted to write waited for a later call";
         }
+        quic_adapter_turns_test::turn_for(std::chrono::milliseconds(50), read);
         if (lasting) {
             EXPECT_EQ(received, 0);
             // the call's drain, the writable event's, then the timer's at 1, 2, 4, 8, 16 ms...: a spin is thousands
             EXPECT_LE(raw->drain_packets_calls - before, 10) << "a failure that lasts was retried at every writable event";
         } else {
-            EXPECT_EQ(received, 2) << "what the backend wanted to write waited for a later call";
+            EXPECT_EQ(received, 2) << "a datagram was written twice";
+            EXPECT_EQ(raw->timeout_calls, 0) << "what the backend wanted to write was left to the timer, not to the writable event";
         }
     }
 }
@@ -9700,18 +9733,21 @@ struct Peer {
             backend.queued_packets.push_back(std::move(pkt));
         }
     }
-    /// What arrives while the loop alone runs, for `window`.
+    /// What arrives while the loop alone runs: until `expected` datagrams have, then for 20 ms, where one more would show.
     int
-    received_under_the_loop(std::chrono::milliseconds window) {
+    received_under_the_loop(int expected) {
         int        received = 0;
-        const auto until    = std::chrono::steady_clock::now() + window;
-        while (std::chrono::steady_clock::now() < until) {
-            qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+        const auto read     = [&] {
             std::array<char, 64> buffer{};
             qb::io::endpoint     from;
             while (socket.read(buffer.data(), buffer.size(), from) > 0)
                 ++received;
-        }
+        };
+        static_cast<void>(quic_adapter_turns_test::turn_until([&] {
+            read();
+            return received >= expected;
+        }));
+        quic_adapter_turns_test::turn_for(std::chrono::milliseconds(20), read);
         return received;
     }
 };
@@ -9745,7 +9781,7 @@ TEST(QuicAdapterEndpoint, AStartWhoseFirstFlushThrowsAnswersTrueAndTheLoopMakesT
                       listening ? qb::io::async::quic::endpoint::state::listening : qb::io::async::quic::endpoint::state::connecting);
             EXPECT_TRUE(qb::io::test::pump_until([&] { return raw->queued_packets.empty(); })) << "the loop did not make the flush again";
             EXPECT_EQ(raw->packet_drain_throws, 0);
-            EXPECT_EQ(peer.received_under_the_loop(std::chrono::milliseconds(50)), 1) << "what the start had to write was not written once";
+            EXPECT_EQ(peer.received_under_the_loop(1), 1) << "what the start had to write was not written once";
         }
 }
 
@@ -9753,7 +9789,7 @@ TEST(QuicAdapterEndpoint, AStartWhoseFirstFlushThrowsAnswersTrueAndTheLoopMakesT
  * @test A failure after a recovered one is a first again
  * @brief Huly QB-1283: a drain that completes ends the failure streak -- nothing witnessed it: a second
  *        failure, after the first recovered at the writable event, read as one that follows a failure and left what the
- *        backend wanted to write to the timer.
+ *        backend wanted to write to the timer -- 1 ms behind: told apart by the timer's passes, none here, not by time.
  */
 TEST(QuicAdapterConnector, AFailureAfterARecoveredOneIsAFirstAgain) {
     quic_adapter_test::reset_quic_witnesses();
@@ -9768,7 +9804,8 @@ TEST(QuicAdapterConnector, AFailureAfterARecoveredOneIsAFirstAgain) {
         peer.queue(*raw, 2);
         raw->throw_on_next_packet_drain = true;
         EXPECT_EQ(quic_adapter_held_test::what_throws([&] { ep.poll(); }), "packet drain boom");
-        EXPECT_EQ(peer.received_under_the_loop(std::chrono::milliseconds(50)), 2) << "it waited for a later call";
+        EXPECT_EQ(peer.received_under_the_loop(2), 2) << "it waited for a later call";
+        EXPECT_EQ(raw->timeout_calls, 0) << "it was left to the timer, as a failure that follows one";
     }
 }
 
@@ -9785,8 +9822,7 @@ TEST(QuicAdapterConnector, ANewGenerationsFirstFailureIsAFirst) {
     FakeQuicBackend                                      *raw = nullptr;
     quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
     ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
-    // A long streak first: carried over, the new generation's first failure would wait its backoff -- a second -- for
-    // its timer (a streak of two left it 2 ms behind, inside the window, and a carried-over streak went unseen).
+    // A streak first: carried over, the new generation's first failure would wait its backoff for a pass of its timer.
     auto &ep                 = static_cast<qb::io::async::quic::endpoint &>(client);
     raw->packet_drain_throws = 12 + 3; // twelve calls, then the close's drain, its retry, the next start's first flush
     for (int call = 0; call < 12; ++call)
@@ -9795,7 +9831,9 @@ TEST(QuicAdapterConnector, ANewGenerationsFirstFailureIsAFirst) {
     peer.queue(*raw, 2);
     EXPECT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
     ASSERT_EQ(raw->packet_drain_throws, 0) << "the start's first flush did not fail: the case proves nothing";
-    EXPECT_EQ(peer.received_under_the_loop(std::chrono::milliseconds(50)), 2) << "the new generation's first failure read as a repeat";
+    const int timer_passes = raw->timeout_calls;
+    EXPECT_EQ(peer.received_under_the_loop(2), 2) << "what the backend wanted to write waited for a later call";
+    EXPECT_EQ(raw->timeout_calls, timer_passes) << "the new generation's first failure read as a repeat: it was left to the timer";
 }
 
 /**
@@ -9813,22 +9851,17 @@ TEST(QuicAdapterConnector, ACreditUnderALastingFailureIsRetriedByTheTimerNeverAt
     raw->packet_drain_throws = 1000;
     const int before         = raw->drain_packets_calls;
     EXPECT_EQ(quic_adapter_held_test::what_throws([&] { ep.extend_stream_credit(0, 4, 64); }), "packet drain boom");
-    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
-    while (std::chrono::steady_clock::now() < until)
-        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+    EXPECT_TRUE(quic_adapter_turns_test::turn_until([&] { return raw->drain_packets_calls - before >= 4; }))
+        << "the timer never tried a lasting failure again: the backend has no deadline";
+    quic_adapter_turns_test::turn_for(std::chrono::milliseconds(100));
     // The call's two drains, then the timer's -- two a firing, at 1, 4, 16, 64 ms...: a spin is thousands.
     const int under_the_failure = raw->drain_packets_calls - before;
     EXPECT_LE(under_the_failure, 16) << "a lasting failure was retried at every writable event";
-    EXPECT_GE(under_the_failure, 4) << "the timer never tried a lasting failure again: the backend has no deadline";
     raw->packet_drain_throws = 0; // the failure passes
-    const int  failing       = raw->drain_packets_calls;
-    const auto carried       = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    while (raw->drain_packets_calls == failing && std::chrono::steady_clock::now() < carried)
-        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
-    EXPECT_EQ(raw->drain_packets_calls, failing + 1) << "once the failure passed, nothing carried the credit";
-    const auto quiet = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
-    while (std::chrono::steady_clock::now() < quiet)
-        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+    const int failing        = raw->drain_packets_calls;
+    EXPECT_TRUE(quic_adapter_turns_test::turn_until([&] { return raw->drain_packets_calls != failing; }))
+        << "once the failure passed, nothing carried the credit";
+    quic_adapter_turns_test::turn_for(std::chrono::milliseconds(50));
     EXPECT_EQ(raw->drain_packets_calls, failing + 1) << "the credit was carried, and tried again";
 }
 
@@ -9971,12 +10004,10 @@ TEST(QuicAdapterConnector, APacketDrainMadeWhileAnotherExceptionUnwindsCompletes
 
 namespace quic_adapter_leftovers_test {
 
-/// Runs the loop alone for `window`.
+/// Runs the loop alone for `window`, fifty turns at least.
 inline void
 run_for(std::chrono::milliseconds window) {
-    const auto until = std::chrono::steady_clock::now() + window;
-    while (std::chrono::steady_clock::now() < until)
-        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
+    quic_adapter_turns_test::turn_for(window);
 }
 
 /// A packet for the backend's peer, of `bytes`.
@@ -10013,7 +10044,7 @@ TEST(QuicAdapterConnector, ACloseToldUnderCloseIsNotToldAgainByTheCreditDrainTha
     raw->packet_drain_throws = 1;                                                  // the close's own drain
     EXPECT_EQ(quic_adapter_held_test::what_throws([&] { client.close(0, "bye"); }), "packet drain boom");
     EXPECT_EQ(client.log, (std::vector<std::string>{"closed 0 bye"})) << "the close was told again";
-    EXPECT_EQ(peer.received_under_the_loop(std::chrono::milliseconds(20)), 1) << "its CONNECTION_CLOSE did not leave";
+    EXPECT_EQ(peer.received_under_the_loop(1), 1) << "its CONNECTION_CLOSE did not leave";
 }
 
 /**
@@ -10036,7 +10067,7 @@ TEST(QuicAdapterConnector, ACloseTheBackendReportedIsToldOnceWhateverItsLeftover
     raw->throw_on_next_packet_drain = true;
     EXPECT_EQ(quic_adapter_held_test::what_throws([&] { ep.poll(); }), "packet drain boom");
     EXPECT_EQ(client.log, (std::vector<std::string>{"closed 0 gone"}));
-    EXPECT_EQ(peer.received_under_the_loop(std::chrono::milliseconds(50)), 1) << "what the refused datagram left was not written";
+    EXPECT_EQ(peer.received_under_the_loop(1), 1) << "what the refused datagram left was not written";
     EXPECT_EQ(client.log, (std::vector<std::string>{"closed 0 gone"})) << "a refused leftover told the close again";
 }
 
@@ -10057,7 +10088,7 @@ TEST(QuicAdapterConnector, AFailureThatLastsIsTriedAgainByTheTimerWhateverTheBac
     peer.queue(*raw, 2);
     raw->packet_drain_throws = 2; // the call's drain, then its writable event's
     EXPECT_EQ(quic_adapter_held_test::what_throws([&] { ep.poll(); }), "packet drain boom");
-    EXPECT_EQ(peer.received_under_the_loop(std::chrono::milliseconds(200)), 2) << "nothing tried the drain again";
+    EXPECT_EQ(peer.received_under_the_loop(2), 2) << "nothing tried the drain again";
 }
 
 /**
@@ -10078,7 +10109,7 @@ TEST(QuicAdapterConnector, TheLastWriteOfACloseDropsADatagramRefusedForItsSizeAl
     raw->throw_on_next_packet_drain = true; // the close's drain fails: its retry takes the packets, its last write writes them
     EXPECT_EQ(quic_adapter_held_test::what_throws([&] { client.close(0, "bye"); }), "packet drain boom");
     EXPECT_EQ(client.log, (std::vector<std::string>{"closed 0 bye"}));
-    EXPECT_EQ(peer.received_under_the_loop(std::chrono::milliseconds(20)), 1) << "the CONNECTION_CLOSE behind it never left";
+    EXPECT_EQ(peer.received_under_the_loop(1), 1) << "the CONNECTION_CLOSE behind it never left";
 }
 
 /**
@@ -10217,7 +10248,7 @@ struct turn {
     std::chrono::steady_clock::time_point before, after;
 };
 [[nodiscard]] std::optional<turn>
-until_a_pass(FakeQuicBackend const &raw, std::chrono::seconds guard = std::chrono::seconds(5)) {
+until_a_pass(FakeQuicBackend const &raw, std::chrono::seconds guard = std::chrono::seconds(30)) {
     const int  calls = raw.timeout_calls;
     const auto until = std::chrono::steady_clock::now() + guard;
     while (std::chrono::steady_clock::now() < until) {
@@ -10574,7 +10605,7 @@ TEST(QuicAdapterConnector, ATimerPassThatFailsIsTriedAgainNoSoonerThanABackoff) 
     ASSERT_TRUE(t::until_a_pass(*raw).has_value()) << "once the failure passed, no pass came";
     EXPECT_EQ(t::failures(ep), 0u) << "a pass that passed left the streak on";
     const int passed = raw->timeout_calls;
-    quic_adapter_leftovers_test::run_for(std::chrono::milliseconds(50)); // a window that load can only shorten in passes
+    quic_adapter_leftovers_test::run_for(std::chrono::milliseconds(50)); // fifty turns at least, whatever the host does
     EXPECT_EQ(raw->timeout_calls, passed) << "a pass that passed was tried again";
     // A failure after a pass that passed is a first again: its retry 1 ms after it -- the streak gone on, at 64 ms.
     raw->timeout_throws  = 1000;
@@ -10705,7 +10736,7 @@ TEST(QuicAdapterConnector, ADrainThatCannotReadTheDeadlineLeavesAFailingStreaksI
     const auto instant       = t::retry_at(ep);
     raw->next_timeout_throws = true; // from here no deadline can be read
     const int  before        = raw->timeout_calls;
-    const auto guard         = std::chrono::steady_clock::now() + std::chrono::seconds(5); // against a hang, never a verdict on timing
+    const auto guard         = std::chrono::steady_clock::now() + std::chrono::seconds(30); // against a hang, never a verdict on timing
     while (raw->timeout_calls == before && std::chrono::steady_clock::now() < guard) {
         const auto read_from = std::chrono::steady_clock::now();
         static_cast<void>(quic_adapter_held_test::what_throws([&] { ep.poll(); })); // a read's drain
@@ -10739,7 +10770,7 @@ TEST(QuicAdapterConnector, AClientWhoseCloseWasToldServesTheDeadlinesOfABackendP
     client.set_backend(make_fake(replacement));
     replacement->next_timeout_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(5);
     ep.poll(); // its drains arm the timer at the replacement's deadline
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while (replacement->timeout_calls == 0 && std::chrono::steady_clock::now() < deadline)
         qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
     EXPECT_GE(replacement->timeout_calls, 1) << "the deadline of a backend put in place after a told close was not served";
@@ -10754,27 +10785,35 @@ TEST(QuicAdapterConnector, AClientWhoseCloseWasToldServesTheDeadlinesOfABackendP
  * @test The socket a told close left stays protected after set_backend()
  * @brief Huly QB-1283: one flag served the timer and the socket alike; set_backend() on a told client
  *        cleared it, and the flush of what the close had left -- a refused datagram -- failed the transport and told
- *        the close a second time. The socket's own rule lasts until that socket closes.
+ *        the close a second time. What the close left is written once at set_backend(), the refused datagram dropped:
+ *        enough of it is queued here that the drains of the call that tells the close leave the refused one behind.
  */
 TEST(QuicAdapterConnector, TheSocketAToldCloseLeftStaysProtectedAfterSetBackend) {
     quic_adapter_test::reset_quic_witnesses();
+    quic_adapter_streak_test::Peer peer;
+    ASSERT_TRUE(peer.open());
     FakeQuicBackend                                      *raw = nullptr;
     quic_adapter_generation_test::RestartingQuicConnector client{make_fake(raw)};
     auto                                                 &ep       = static_cast<qb::io::async::quic::endpoint &>(client);
     auto                                                  settings = ep.settings();
-    settings.udp_tx_batch_size                                     = 1; // the refused datagram stays behind the budget
+    settings.udp_tx_batch_size                                     = 1; // a packet drain writes one datagram
     ep.set_settings(settings);
-    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
-    raw->queued_packets.push_back(quic_adapter_leftovers_test::packet_of(*raw, 16));
+    ASSERT_TRUE(client.connect(peer.uri()));
+    peer.queue(*raw, 6);
     raw->queued_packets.push_back(quic_adapter_held_test::oversized_packet(*raw));
+    peer.queue(*raw, 1);
     quic_adapter_generation_test::queue_close(*raw, 0, "gone");
+    const int drains = raw->drain_packets_calls;
     ep.poll();
     ASSERT_EQ(client.log, (std::vector<std::string>{"closed 0 gone"}));
+    // The seventh is the refused one: fewer drains than that, and the close leaves it to set_backend().
+    ASSERT_LT(raw->drain_packets_calls - drains, 7) << "the call wrote all the close left: the case proves nothing";
     FakeQuicBackend *replacement = nullptr;
     client.set_backend(make_fake(replacement)); // a fresh backend, its connect deferred
     EXPECT_EQ(quic_adapter_held_test::what_throws([&] { ep.poll(); }), "");
     quic_adapter_leftovers_test::run_for(std::chrono::milliseconds(20));
-    EXPECT_EQ(client.log, (std::vector<std::string>{"closed 0 gone"})) << "the socket the told close left told it again";
+    ASSERT_EQ(client.log, (std::vector<std::string>{"closed 0 gone"})) << "the socket the told close left told it again";
+    EXPECT_EQ(peer.received_under_the_loop(7), 7) << "what the close left beside the refused datagram was not written, once";
 }
 
 #ifndef _WIN32
@@ -10906,13 +10945,14 @@ TEST(QuicAdapterConnector, ATimerPassThatFailsIsNotTriedAgainAtEveryRead) {
     ep.poll();
     const int  before = raw->timeout_calls;
     const char byte   = 'r';
-    const auto until  = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
-    while (std::chrono::steady_clock::now() < until) { // a read event at every loop pass
+    const auto began  = std::chrono::steady_clock::now();
+    ASSERT_TRUE(quic_adapter_turns_test::turn_until([&] { // a read event at every loop pass, a hundred of them
         static_cast<void>(sender.write(&byte, 1, to));
-        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
-    }
-    EXPECT_GE(raw->udp_datagrams, 20) << "the reads did not come: the case proves nothing";
-    EXPECT_LE(raw->timeout_calls - before, 12) << "a failing timer pass was tried again at every read";
+        return raw->udp_datagrams >= 100;
+    })) << "the reads did not come: the case proves nothing";
+    // At 0, 1, 3, 7, 15... ms: eleven in the first second, then one a second, whatever time the hundred reads took.
+    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - began).count();
+    EXPECT_LE(raw->timeout_calls - before, 12 + seconds) << "a failing timer pass was tried again at every read";
 }
 
 /**
@@ -10920,7 +10960,7 @@ TEST(QuicAdapterConnector, ATimerPassThatFailsIsNotTriedAgainAtEveryRead) {
  * @brief Huly QB-1283: the floor was once `now + backoff`, recomputed at every arm -- and every
  *        read's drain arms: under reads denser than the backoff the pass was put off at each one and never ran again
  *        (ngtcp2's expiry, its idle close and its retransmissions with it). The instant is fixed by the pass that
- *        failed.
+ *        failed: read from what the endpoint ARMED -- no read between two passes moves it --, and the passes come.
  */
 TEST(QuicAdapterConnector, AFailingTimerPassIsTriedAgainAtItsBackoffHoweverDenseTheReads) {
     quic_adapter_test::reset_quic_witnesses();
@@ -10935,16 +10975,24 @@ TEST(QuicAdapterConnector, AFailingTimerPassIsTriedAgainAtItsBackoffHoweverDense
     raw->timeout_throws  = 100000;
     raw->next_timeout_at = std::chrono::steady_clock::now() - std::chrono::seconds(1);
     ep.poll();
-    const int  before = raw->timeout_calls;
+    ASSERT_TRUE(quic_adapter_timer_test::until_a_pass(*raw).has_value()) << "the first pass never came";
     const char byte   = 'r';
-    const auto until  = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
-    while (std::chrono::steady_clock::now() < until) { // a read event at every loop pass: far denser than any backoff
+    const int  first  = raw->timeout_calls;
+    const int  reads  = raw->udp_datagrams;
+    int        passes = first;
+    int        moved  = 0; // reads that left the retry at another instant than the failed pass had set
+    auto       retry  = quic_adapter_timer_test::retry_at(ep);
+    // A read event at every loop pass: far denser than any backoff. Four passes more, 1, 2, 4 and 8 ms apart.
+    EXPECT_TRUE(quic_adapter_turns_test::turn_until([&] {
+        const auto armed = quic_adapter_timer_test::retry_at(ep);
+        if (raw->timeout_calls == passes)
+            moved += armed != retry;
+        passes = raw->timeout_calls;
+        retry  = armed;
         static_cast<void>(sender.write(&byte, 1, to));
-        qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
-    }
-    EXPECT_GE(raw->udp_datagrams, 20) << "the reads did not come: the case proves nothing";
-    // The first pass at once, then 1, 3, 7, 15, 31, 63 and 127 ms: eight in 150 ms; five leave room for a slow host.
-    EXPECT_GE(raw->timeout_calls - before, 5) << "the reads put the failing pass off: it was not tried again";
+        return moved > 0 || (passes >= first + 4 && raw->udp_datagrams >= reads + 20); // moved: the case has failed
+    })) << "the reads put the failing pass off: it was not tried again";
+    EXPECT_EQ(moved, 0) << "a read moved the instant the failed pass is tried again at";
 }
 
 /**
@@ -11442,11 +11490,11 @@ connected(std::uint64_t id) {
     return {qb::io::quic::backend_event::kind::connected, id, 0, 0, "h3", {}};
 }
 
-/// The loop until `done`, 2 s at most.
+/// The loop until `done`, asked once more after the last turn: 30 s at most, which a hang alone reaches.
 template <typename Done>
 bool
 the_loop_until(Done done) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while (!done() && std::chrono::steady_clock::now() < deadline)
         qb::io::async::run(EVRUN_NOWAIT);
     return done();

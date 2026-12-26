@@ -670,7 +670,7 @@ TEST_F(CloseAfterPeerPosix, AnAcceptorAtTheDescriptorLimitTakesTheDescriptorsOfT
     constexpr std::size_t            pending = 4;
     qb::io::tcp::listener            listener;
     std::vector<qb::io::tcp::socket> peers;
-    ASSERT_NO_FATAL_FAILURE(make_pending_closes(listener, peers, pending, 20s));
+    ASSERT_NO_FATAL_FAILURE(make_pending_closes(listener, peers, pending, 60s));
     EXPECT_EQ(closing(), pending) << "the closes did not go to the loop";
 
     AcceptServer server;
@@ -695,7 +695,7 @@ TEST_F(CloseAfterPeerPosix, AnAcceptorAtTheDescriptorLimitTakesTheDescriptorsOfT
         ASSERT_TRUE(limit.set()) << "could not lower the descriptor limit";
         const Hogs hogs;
         ASSERT_EQ(hogs.error(), EMFILE) << "the descriptor table was not filled";
-        const auto deadline = steady::now() + 2s;
+        const auto deadline = steady::now() + 30s;
         // Until the acceptor has taken the connection -- or, where the system dropped it, has released its closing sockets.
         while (server.session_count() == 1u && (kRefusedConnectionStaysQueued || closing() != 0u) && steady::now() < deadline) {
             qb::io::async::run(EVRUN_NOWAIT);
@@ -706,7 +706,7 @@ TEST_F(CloseAfterPeerPosix, AnAcceptorAtTheDescriptorLimitTakesTheDescriptorsOfT
         if (!kRefusedConnectionStaysQueued) {
             // The descriptors the closing sockets gave back serve the next connection, still at the limit.
             next_connected       = next.connect_v4("127.0.0.1", port) == qb::io::SocketStatus::Done;
-            const auto next_wait = steady::now() + 2s;
+            const auto next_wait = steady::now() + 30s;
             while (next_connected && server.session_count() == 1u && steady::now() < next_wait) {
                 qb::io::async::run(EVRUN_NOWAIT);
                 std::this_thread::sleep_for(1ms);
@@ -719,7 +719,7 @@ TEST_F(CloseAfterPeerPosix, AnAcceptorAtTheDescriptorLimitTakesTheDescriptorsOfT
         EXPECT_EQ(server.session_count(), 2u) << "the acceptor did not accept within 2 s at the descriptor limit (" << passes
                                               << " loop passes): it waits for the closes' bound";
     } else {
-        EXPECT_NE(read_all(waiting, 2000ms, false).end, "open") << "the connection the system refused was not ended by it";
+        EXPECT_NE(read_all(waiting, kHangBound, false).end, "open") << "the connection the system refused was not ended by it";
         EXPECT_TRUE(next_connected) << "no descriptor for the next connection: the closing sockets kept theirs";
         EXPECT_EQ(server.session_count(), 2u) << "the connection made after the refused one was not accepted at the descriptor limit";
     }
@@ -765,7 +765,7 @@ TEST_F(CloseAfterPeerPosix, ABlockingAcceptAtTheDescriptorLimitTakesTheDescripto
         EXPECT_FALSE(accepted.is_open()) << "this system kept the refused connection in the backlog: qb-io must accept it again here";
         EXPECT_TRUE(qb::io::async::detail::out_of_descriptors(error))
             << "the refused accept did not report the shortage (errno " << error << ")";
-        EXPECT_NE(read_all(waiting, 2000ms, false).end, "open") << "the connection the system refused was not ended by it";
+        EXPECT_NE(read_all(waiting, kHangBound, false).end, "open") << "the connection the system refused was not ended by it";
         EXPECT_TRUE(next_connected) << "no descriptor for the next connection: the closing sockets kept theirs";
         EXPECT_TRUE(accepted_next.is_open()) << "the connection made after the refused one was not accepted at the descriptor limit";
     }

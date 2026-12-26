@@ -92,13 +92,14 @@ connect_pair(Client &client, qb::io::tcp::socket &peer) {
 /// What `peer` reads up to a clean EOF within `budget`, or nothing when the connection stays open (a peer
 /// never blocks here: it reads "would block" until the budget runs out) or is reset.
 std::optional<std::string>
-read_to_eof(qb::io::tcp::socket &peer, std::chrono::milliseconds budget = 1000ms) {
+read_to_eof(qb::io::tcp::socket &peer, std::chrono::milliseconds budget = 30s) {
     peer.set_nonblocking(true);
     const auto            deadline = std::chrono::steady_clock::now() + budget;
     std::string           received;
     std::array<char, 256> buffer{};
-    do {
-        const int n = peer.read(buffer.data(), buffer.size());
+    for (;;) {
+        const bool late = std::chrono::steady_clock::now() >= deadline; // read before the try: the last one is made past it
+        const int  n    = peer.read(buffer.data(), buffer.size());
         if (n > 0) {
             received.append(buffer.data(), static_cast<std::size_t>(n));
             continue;
@@ -109,9 +110,10 @@ read_to_eof(qb::io::tcp::socket &peer, std::chrono::milliseconds budget = 1000ms
             return received;
         if (!qb::io::socket::not_recv_error(error))
             return std::nullopt; // a reset, not the clean end a disposed transport sends
+        if (late)
+            return std::nullopt;
         std::this_thread::sleep_for(1ms);
-    } while (std::chrono::steady_clock::now() < deadline);
-    return std::nullopt;
+    }
 }
 
 class StandaloneDispose : public ::testing::Test {

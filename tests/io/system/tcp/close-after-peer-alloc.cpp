@@ -112,7 +112,7 @@ close_with_a_failing_allocation(int failing) {
             outcome.open_after       = client.descriptor_open_in_dispose;
             outcome.closing_after    = client.closing_in_dispose;
             outcome.registered_after = qb::io::async::listener::current.size();
-            outcome.peer_read_eof    = read_all(pair.peer, 2000ms).end == "EOF";
+            outcome.peer_read_eof    = read_all(pair.peer).end == "EOF";
 
             Client next; // the next close on this thread works as usual
             Pair   next_pair;

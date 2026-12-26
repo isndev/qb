@@ -324,10 +324,6 @@ TEST_F(SuspensionTracking, EachAwaiterOfQbRecordsWhatItsCoroutineWaitsOn) {
         (void) co_await ch.recv();
         ++done;
     });
-    coro_scheduler().spawn("on-sleep", [&]() -> task<void> {
-        co_await sleep(300ms);
-        ++done;
-    });
     coro_scheduler().spawn("on-offload", [&]() -> task<void> {
         (void) co_await offload([&gate] { return gate.wait(); });
         ++done;
@@ -348,6 +344,13 @@ TEST_F(SuspensionTracking, EachAwaiterOfQbRecordsWhatItsCoroutineWaitsOn) {
     });
     ASSERT_TRUE(qb::io::test::pump_until([&] { return held.load() == 1; }));
     run_for(2ms);
+    // The sleeper parks last, in a drain no pass of the loop follows: its timer cannot fire before the dump, however long
+    // the host stops this thread.
+    coro_scheduler().spawn("on-sleep", [&]() -> task<void> {
+        co_await sleep(20ms);
+        ++done;
+    });
+    coro_scheduler().run_ready();
 
     const auto dump = coro_scheduler().dump();
     EXPECT_EQ(leaf_kind(dump, "holder"), "event");
@@ -376,7 +379,7 @@ TEST_F(SuspensionTracking, EachAwaiterOfQbRecordsWhatItsCoroutineWaitsOn) {
     latch.count_down();
     gate.open();
     coro_scheduler().spawn([&]() -> task<void> { co_await ch.send(1); });
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return done.load() == 10; }, 10s))
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return done.load() == 10; }))
         << "a parked coroutine never resumed (" << done.load() << " of 10 done):\n"
         << suspension_tracking_test::dump_text();
     run_for(2ms);

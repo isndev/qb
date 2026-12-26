@@ -107,7 +107,7 @@ make_server_context() {
 // ssl-socket-loopback harness: handshake_status() returns 1 (done), 0 (in
 // progress) or <0 (fatal).
 void
-drive_server_handshake(qb::io::tcp::ssl::socket &socket, std::chrono::milliseconds timeout = 5s) {
+drive_server_handshake(qb::io::tcp::ssl::socket &socket, std::chrono::milliseconds timeout = 30s) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (!socket.handshake_complete() && std::chrono::steady_clock::now() < deadline) {
         const int status = socket.handshake_status();
@@ -135,7 +135,7 @@ drive_server_handshake(qb::io::tcp::ssl::socket &socket, std::chrono::millisecon
 // loop used to park inside SSL_read and re-check the clock only between reads it
 // could not return from -- and every caller runs on a thread the other side joins.
 bool
-ssl_read_exactly(qb::io::tcp::ssl::socket &socket, char *out, std::size_t n, std::chrono::milliseconds timeout = 2s) {
+ssl_read_exactly(qb::io::tcp::ssl::socket &socket, char *out, std::size_t n, std::chrono::milliseconds timeout = 30s) {
     socket.set_nonblocking(true);
     std::size_t got      = 0;
     const auto  deadline = std::chrono::steady_clock::now() + timeout;
@@ -156,7 +156,7 @@ ssl_read_exactly(qb::io::tcp::ssl::socket &socket, char *out, std::size_t n, std
 // WANT_READ to 0 (ssl::socket::write), so the retry arm needs the socket
 // non-blocking to ever be taken. Read and write agree on the mode.
 bool
-ssl_write_exactly(qb::io::tcp::ssl::socket &socket, const char *in, std::size_t n, std::chrono::milliseconds timeout = 2s) {
+ssl_write_exactly(qb::io::tcp::ssl::socket &socket, const char *in, std::size_t n, std::chrono::milliseconds timeout = 30s) {
     socket.set_nonblocking(true);
     std::size_t sent     = 0;
     const auto  deadline = std::chrono::steady_clock::now() + timeout;
@@ -232,7 +232,7 @@ TEST(SecureTransport, SacceptAndStcpRoundTripEncryptedPayload) {
         acceptor.transport().set_nonblocking(true);
         server_ready             = true;
         std::size_t handle       = static_cast<std::size_t>(-1);
-        const auto  accept_until = std::chrono::steady_clock::now() + 5s;
+        const auto  accept_until = std::chrono::steady_clock::now() + 30s;
         while ((handle = acceptor.read()) == static_cast<std::size_t>(-1) && std::chrono::steady_clock::now() < accept_until)
             std::this_thread::sleep_for(1ms);
         if (handle == static_cast<std::size_t>(-1)) {
@@ -273,7 +273,7 @@ TEST(SecureTransport, SacceptAndStcpRoundTripEncryptedPayload) {
     ASSERT_TRUE(client.transport().set_sni_hostname("localhost"));
     ASSERT_TRUE(client.transport().set_alpn_protocols({"qb-test"}));
     // Exercise the synchronous API; its TLS phase is also bounded by the fixture.
-    ASSERT_EQ(qb::io::test::connect_tls_blocking_until(client.transport(), port, std::chrono::steady_clock::now() + 5s), 0);
+    ASSERT_EQ(qb::io::test::connect_tls_blocking_until(client.transport(), port, std::chrono::steady_clock::now() + 30s), 0);
     ASSERT_TRUE(client.transport().handshake_complete());
 
     // Send "hello" through the stcp stream half (publish into _out_buffer, then
@@ -287,7 +287,7 @@ TEST(SecureTransport, SacceptAndStcpRoundTripEncryptedPayload) {
     ASSERT_EQ(client.transport().set_nonblocking(true), 0);
     ASSERT_NE(client.publish("hello", 5), nullptr);
     {
-        const auto wdeadline = std::chrono::steady_clock::now() + 3s;
+        const auto wdeadline = std::chrono::steady_clock::now() + 30s;
         while (client.pendingWrite() > 0 && std::chrono::steady_clock::now() < wdeadline) {
             const int wret = client.write();
             if (wret < 0) {
@@ -302,7 +302,7 @@ TEST(SecureTransport, SacceptAndStcpRoundTripEncryptedPayload) {
     // Drain the echoed "world" via stcp.read() (the SSL-pending-aware override).
     // stcp.read() returns >0 (bytes appended to in()), 0 (would-block / no data
     // yet), or <0 (fatal). Bounded poll until the 5 echoed bytes are buffered.
-    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
     while (client.pendingRead() < 5 && std::chrono::steady_clock::now() < deadline) {
         const int ret = client.read();
         if (ret < 0)
@@ -344,7 +344,7 @@ TEST(SecureTransport, SacceptFlushReleasesAlreadyMovedOutSlot) {
         client.set_insecure();
         // The result was discarded: a connect that failed left the main thread's
         // accept below with nothing to accept, and no record of why.
-        const int result = qb::io::test::connect_tls_blocking_until(client, port, std::chrono::steady_clock::now() + 5s);
+        const int result = qb::io::test::connect_tls_blocking_until(client, port, std::chrono::steady_clock::now() + 30s);
         EXPECT_EQ(result, 0) << "secure client connect failed";
         client_connected = result == 0 && client.handshake_complete();
     });
@@ -356,7 +356,7 @@ TEST(SecureTransport, SacceptFlushReleasesAlreadyMovedOutSlot) {
     // client's own failure. Same non-blocking contract as the server thread above.
     acceptor.transport().set_nonblocking(true);
     std::size_t handle       = static_cast<std::size_t>(-1);
-    const auto  accept_until = std::chrono::steady_clock::now() + 5s;
+    const auto  accept_until = std::chrono::steady_clock::now() + 30s;
     while ((handle = acceptor.read()) == static_cast<std::size_t>(-1) && std::chrono::steady_clock::now() < accept_until)
         std::this_thread::sleep_for(1ms);
     ASSERT_NE(handle, static_cast<std::size_t>(-1)) << "saccept.read() failed to accept";
@@ -452,7 +452,7 @@ public:
     send_record(std::string_view octets) {
         if (octets.empty() || octets.size() > kMaxRecord)
             return ::testing::AssertionFailure() << "not one record: " << octets.size() << " octets";
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        const auto deadline = std::chrono::steady_clock::now() + 30s;
         for (;;) {
             const int ret = peer.write(octets.data(), octets.size());
             if (ret == static_cast<int>(octets.size()))
@@ -469,7 +469,7 @@ public:
     /// a record is decrypted whole, so nothing of it is returned before its last octet arrived.
     [[nodiscard]] int
     read_when_it_arrived() {
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        const auto deadline = std::chrono::steady_clock::now() + 30s;
         for (;;) {
             const int ret = reader.read();
             if (ret != 0 || std::chrono::steady_clock::now() >= deadline)
@@ -560,7 +560,7 @@ TEST(SecureTransport, StcpReadsAStreamThatFillsExactlyToItsCapAndRefusesOneMoreO
 
     // One octet more: it reaches the socket, and the read is refused without taking it.
     ASSERT_TRUE(tls.send_record(std::string_view{payload}.substr(kCap, 1u)));
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
     while (waiting_in_socket(tls.reader.transport()).value_or(0u) == 0u && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(1ms);
     ASSERT_GT(waiting_in_socket(tls.reader.transport()).value_or(0u), 0u) << "the record of the extra octet never arrived";

@@ -110,7 +110,7 @@ ipv6_loopback_available() {
 // De-flaked: a timeout is a LOUD failure naming the stall, never a silent give-up
 // (the original 200×1ms loop simply stopped trying and left the client hanging).
 void
-drive_server_handshake(qb::io::tcp::ssl::socket &socket, std::chrono::milliseconds timeout = 5s) {
+drive_server_handshake(qb::io::tcp::ssl::socket &socket, std::chrono::milliseconds timeout = 30s) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (!socket.handshake_complete() && std::chrono::steady_clock::now() < deadline) {
         const int status = socket.handshake_status();
@@ -177,14 +177,15 @@ public:
 // already called set_nonblocking(true) by hand before reading, which is the
 // asymmetry that gives this away as an oversight rather than a design.
 ::testing::AssertionResult
-read_exactly(qb::io::tcp::ssl::socket &socket, void *data, std::size_t size, std::chrono::milliseconds timeout = 2s) {
+read_exactly(qb::io::tcp::ssl::socket &socket, void *data, std::size_t size, std::chrono::milliseconds timeout = 30s) {
     socket.set_nonblocking(true);
     auto       *out      = static_cast<char *>(data);
     std::size_t received = 0;
     const auto  deadline = std::chrono::steady_clock::now() + timeout;
     int         last     = 0;
 
-    while (received < size && std::chrono::steady_clock::now() < deadline) {
+    for (bool late = false; received < size && !late;) {
+        late          = std::chrono::steady_clock::now() >= deadline; // read before the try: the last one is made past it
         const int ret = socket.read(out + received, size - received);
         last          = ret;
         if (ret > 0) {
@@ -218,14 +219,15 @@ read_exactly(qb::io::tcp::ssl::socket &socket, void *data, std::size_t size, std
 // would-block retry — dead on a blocking socket, which is where this loop's deadline
 // went. Read and write agree on the mode, so neither has to restore it.
 ::testing::AssertionResult
-write_exactly(qb::io::tcp::ssl::socket &socket, const void *data, std::size_t size, std::chrono::milliseconds timeout = 2s) {
+write_exactly(qb::io::tcp::ssl::socket &socket, const void *data, std::size_t size, std::chrono::milliseconds timeout = 30s) {
     socket.set_nonblocking(true);
     const auto *in       = static_cast<const char *>(data);
     std::size_t written  = 0;
     const auto  deadline = std::chrono::steady_clock::now() + timeout;
     int         last     = 0;
 
-    while (written < size && std::chrono::steady_clock::now() < deadline) {
+    for (bool late = false; written < size && !late;) {
+        late          = std::chrono::steady_clock::now() >= deadline; // read before the try: the last one is made past it
         const int ret = socket.write(in + written, size - written);
         last          = ret;
         if (ret > 0) {
@@ -443,7 +445,7 @@ TEST(SSLSocketLoopback, SecureByDefaultHandshakeRejectsSelfSignedServer) {
             if (!qb::io::test::accept_within(listener, server_socket)) {
                 continue;
             }
-            const auto deadline = std::chrono::steady_clock::now() + 2s;
+            const auto deadline = std::chrono::steady_clock::now() + 30s;
             while (!server_socket.handshake_complete() && std::chrono::steady_clock::now() < deadline) {
                 if (server_socket.handshake_status() < 0) {
                     break; // peer aborted (the verifying client rejecting our cert)
@@ -538,12 +540,12 @@ TEST(SSLSocketLoopback, BlockingUriAndEndpointTimeoutConnectVariantsReachLoopbac
 
     qb::io::tcp::ssl::socket timed_uri_client;
     timed_uri_client.set_insecure();
-    ASSERT_EQ(timed_uri_client.connect(qb::io::uri("tcp://127.0.0.1:" + std::to_string(port)), 1s), 0);
+    ASSERT_EQ(timed_uri_client.connect(qb::io::uri("tcp://127.0.0.1:" + std::to_string(port)), 30s), 0);
     exchange_marker(timed_uri_client, 'b');
 
     qb::io::tcp::ssl::socket endpoint_timeout_client;
     endpoint_timeout_client.set_insecure();
-    ASSERT_EQ(endpoint_timeout_client.connect(qb::io::endpoint("127.0.0.1", port), "localhost", 1s), 0);
+    ASSERT_EQ(endpoint_timeout_client.connect(qb::io::endpoint("127.0.0.1", port), "localhost", 30s), 0);
     exchange_marker(endpoint_timeout_client, 'c');
 
     // Wait for the count rather than sampling it. `exchange_marker` proves each session handled
@@ -551,7 +553,7 @@ TEST(SSLSocketLoopback, BlockingUriAndEndpointTimeoutConnectVariantsReachLoopbac
     // increment before this line -- reading it immediately assumes a scheduling outcome. On a
     // loaded runner the last increment had not landed yet (observed on CI: 2 instead of 3). The
     // assertion means "three connections reached the server", not "…before this instruction".
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
     while (server_count.load() < expected_connections && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(1ms);
     }
@@ -627,7 +629,7 @@ TEST(SSLSocketLoopback, IPv6AndUnixConnectVariantsCompleteHandshake) {
 
         qb::io::tcp::ssl::socket client;
         client.set_insecure();
-        ASSERT_EQ(client.connect(uri, 1s), 0);
+        ASSERT_EQ(client.connect(uri, 30s), 0);
         ASSERT_TRUE(client.handshake_complete());
         ASSERT_TRUE(write_exactly(client, "u", 1));
         char reply = 0;
@@ -756,7 +758,7 @@ TEST(SSLSocketLoopback, DriveNonBlockingConnectToCompletion) {
     // Pump the client-side handshake to completion under a deadline. The first poll attaches the descriptor to the
     // SSL object; every later one finds it attached and leaves the BIO alone -- it used to call SSL_set_fd again,
     // allocating a new socket BIO and freeing the last one, once per poll (Huly QB-1004).
-    const auto deadline  = std::chrono::steady_clock::now() + 5s;
+    const auto deadline  = std::chrono::steady_clock::now() + 30s;
     int        status    = client.handshake_status();
     BIO *const first_bio = SSL_get_rbio(client.ssl_handle());
     int        bio_swaps = 0;
@@ -821,7 +823,7 @@ TEST(SSLSocketLoopback, AReconnectAttachesAFreshSocketBio) {
     });
 
     const auto drive_client = [](qb::io::tcp::ssl::socket &client) {
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        const auto deadline = std::chrono::steady_clock::now() + 30s;
         int        status   = client.handshake_status();
         while (status == 0 && std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(1ms);
@@ -839,7 +841,7 @@ TEST(SSLSocketLoopback, AReconnectAttachesAFreshSocketBio) {
 
     // Read to the server's close: the first connection's BIO records the end of its stream.
     char       byte     = 0;
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
     while (client.read(&byte, 1) >= 0 && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(1ms);
     BIO *const first_bio = SSL_get_rbio(client.ssl_handle());
@@ -1835,7 +1837,7 @@ TEST(SSLSocketLoopback, ConnectedFinalizerDrivesNonBlockingHandshake) {
 
     // Drive the handshake exclusively through connected() (it re-attaches the fd
     // and calls handCheck), under a deadline.
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
     int        rc       = client.connected();
     while (rc == 0 && !client.handshake_complete() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(1ms);
@@ -1908,7 +1910,7 @@ TEST(SSLSocketLoopback, BlockingTimedUriUnixLegCompletesHandshake) {
 
     qb::io::tcp::ssl::socket client;
     client.set_insecure();
-    ASSERT_EQ(client.connect(uri, 1s), 0); // unix:// + timeout dispatch leg
+    ASSERT_EQ(client.connect(uri, 30s), 0); // unix:// + timeout dispatch leg
     ASSERT_TRUE(client.handshake_complete());
     ASSERT_TRUE(write_exactly(client, "q", 1));
     char reply = 0;
@@ -1962,7 +1964,7 @@ TEST(SSLSocketLoopback, InitClientUpgradesAlreadyConnectedSocket) {
     ASSERT_NE(upgraded.ssl_handle(), nullptr);
     EXPECT_FALSE(upgraded.handshake_complete());
 
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
     int        status   = upgraded.handshake_status();
     while (status == 0 && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(1ms);
@@ -2065,7 +2067,7 @@ TEST(SSLSocketLoopback, PostHandshakeAuthRequestSucceedsWhenServerEnablesIt) {
 
     // Hold the connection open until the server has recorded its PHA result (bounded wait — no
     // unbounded block; the server records immediately after the handshake).
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
     while (!server_done.load() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(1ms);
     }
@@ -2106,7 +2108,7 @@ TEST(SSLSocketLoopback, LiteralIpVerificationBranchRejectsCertWithoutIpSan) {
             if (!qb::io::test::accept_within(listener, server_socket)) {
                 continue;
             }
-            const auto deadline = std::chrono::steady_clock::now() + 2s;
+            const auto deadline = std::chrono::steady_clock::now() + 30s;
             while (!server_socket.handshake_complete() && std::chrono::steady_clock::now() < deadline) {
                 if (server_socket.handshake_status() < 0) {
                     break;
@@ -2190,7 +2192,7 @@ TEST(SSLSocketLoopback, ReadReportsCleanCloseNotifyAsTermination) {
 
     // After the server's graceful close, the client's read must converge to -1
     // (clean close_notify -> termination), never lingering at 0.
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
     int        ret      = 0;
     char       buffer[16];
     while (std::chrono::steady_clock::now() < deadline) {
@@ -2269,7 +2271,7 @@ TEST(SSLSocketLoopback, Tls12NegotiationRejectsServerPostHandshakeAuth) {
     ASSERT_TRUE(client.handshake_complete());
     EXPECT_EQ(client.get_negotiated_tls_version(), "TLSv1.2");
 
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
     while (!server_done.load() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(1ms);
     }
@@ -2294,18 +2296,9 @@ TEST(SSLSocketLoopback, Tls12NegotiationRejectsServerPostHandshakeAuth) {
 
 namespace {
 
-// Learn a loopback TCP port that is currently NOT listening (bind ephemeral, release)
-// so a connect to it is refused — no peer, pure local bind.
-unsigned short
-reserve_then_release_tcp_port() {
-    qb::io::tcp::listener probe;
-    if (probe.listen_v4(0, "127.0.0.1") != 0) {
-        return 0;
-    }
-    const auto port = probe.local_endpoint().port();
-    probe.disconnect();
-    return port;
-}
+// A loopback TCP port nothing listens on, so a connect to it is refused: a reserved one, which the system hands to no
+// socket that asks for any — a port bound, read and released is another process's as soon as it asks.
+constexpr unsigned short kClosedTcpPort = 1;
 
 // Abortively close an ssl::socket's underlying fd: SO_LINGER{on,0} + close() WITHOUT
 // a preceding shutdown() (close(-1) skips the QB_SD_BOTH shutdown) makes the kernel emit
@@ -2385,19 +2378,16 @@ TEST(SSLSocketLoopback, FreeFunctionContextConfigurationEdgeBranches) {
 // before any SSL state is set up (the connect-error gates in finish_client_connect_() /
 // n_connect()).
 TEST(SSLSocketLoopback, ConnectToClosedPortFailsBeforeSslSetup) {
-    const auto dead_port = reserve_then_release_tcp_port();
-    ASSERT_NE(dead_port, 0);
-
     {
         qb::io::tcp::ssl::socket client;
         client.set_insecure();
-        EXPECT_NE(client.connect_v4("127.0.0.1", dead_port), 0) << "blocking TLS connect to a refused port must fail";
+        EXPECT_NE(client.connect_v4("127.0.0.1", kClosedTcpPort), 0) << "blocking TLS connect to a refused port must fail";
         EXPECT_FALSE(client.handshake_complete());
     }
     {
         qb::io::tcp::ssl::socket client;
         client.set_insecure();
-        EXPECT_NE(client.n_connect_v4("127.0.0.1", dead_port), 0) << "non-blocking TLS connect to a refused port must fail";
+        EXPECT_NE(client.n_connect_v4("127.0.0.1", kClosedTcpPort), 0) << "non-blocking TLS connect to a refused port must fail";
         EXPECT_FALSE(client.handshake_complete());
     }
 }
@@ -2419,7 +2409,7 @@ TEST(SSLSocketLoopback, GetLastSslErrorStringReportsQueuedHandshakeError) {
     std::thread       acceptor([&] {
         qb::io::tcp::ssl::socket server_socket;
         if (qb::io::test::accept_within(listener, server_socket)) {
-            const auto deadline = std::chrono::steady_clock::now() + 2s;
+            const auto deadline = std::chrono::steady_clock::now() + 30s;
             while (!server_socket.handshake_complete() && !stop.load() && std::chrono::steady_clock::now() < deadline) {
                 if (server_socket.handshake_status() < 0) {
                     break; // client rejected our self-signed cert
@@ -2596,7 +2586,7 @@ TEST(SSLSocketLoopback, ReadAfterAbortiveCloseReportsTermination) {
         std::this_thread::sleep_for(1ms);
     }
 
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
     int        ret      = 0;
     char       buffer[64];
     while (std::chrono::steady_clock::now() < deadline) {
@@ -2648,7 +2638,7 @@ TEST(SSLSocketLoopback, WriteAfterAbortiveCloseReportsTermination) {
         std::this_thread::sleep_for(1ms);
     }
 
-    const auto deadline    = std::chrono::steady_clock::now() + 5s;
+    const auto deadline    = std::chrono::steady_clock::now() + 30s;
     int        ret         = 0;
     const char payload[64] = {};
     while (std::chrono::steady_clock::now() < deadline) {
@@ -2768,7 +2758,7 @@ TEST(SSLSocketLoopback, HostnameVerificationRejectsAValidChainIssuedForAnotherHo
             qb::io::tcp::ssl::socket server_socket;
             if (!qb::io::test::accept_within(listener, server_socket))
                 continue;
-            const auto deadline = std::chrono::steady_clock::now() + 2s;
+            const auto deadline = std::chrono::steady_clock::now() + 30s;
             while (!server_socket.handshake_complete() && std::chrono::steady_clock::now() < deadline) {
                 if (server_socket.handshake_status() < 0)
                     break; // the client rejected us
@@ -2806,6 +2796,9 @@ TEST(SSLSocketLoopback, HostnameVerificationRejectsAValidChainIssuedForAnotherHo
         EXPECT_NE(ret, 0) << "a certificate issued for 'localhost' was accepted for 'wrong.example.com': chain "
                              "verification passed and nothing checked WHO the certificate was issued to — that is "
                              "the MITM hole apply_hostname_target() exists to close";
+        EXPECT_EQ(qb::io::test::verify_result(client.ssl_handle()), X509_V_ERR_HOSTNAME_MISMATCH)
+            << "the connect failed for another reason than the host: "
+            << X509_verify_cert_error_string(qb::io::test::verify_result(client.ssl_handle()));
         EXPECT_FALSE(client.handshake_complete());
     }
 

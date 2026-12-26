@@ -247,7 +247,7 @@ TEST(MainLifecycle, SecondSignalStopsEngineAfterSurvivedFirst) {
     main.stop();  // signal #1 — the actor observes it but stays live (reload semantics)
     // The two stop()s MUST be observed as distinct generations: wait until the core has delivered
     // #1 before raising #2, otherwise they coalesce into one bump and the actor sees a single event.
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
     while (g_signals_observed.load() < 1 && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     ASSERT_GE(g_signals_observed.load(), 1) << "the first signal was never delivered to the actor";
@@ -370,7 +370,7 @@ TEST(MainLifecycle, FailedStartupWaitsForWorkerTeardownBeforeReturning) {
     // guess when a worker might run. The gate remains closed while we inspect
     // whether start() has returned ahead of that worker's cleanup. Five seconds
     // gives a loaded sanitizer or Windows runner time to schedule the caller.
-    const auto entered = teardown_entered.wait_for(std::chrono::seconds(5));
+    const auto entered = teardown_entered.wait_for(std::chrono::seconds(60));
     const bool returned_before_cleanup =
         entered == std::future_status::ready && start_returned.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
     teardown_release.count_down(); // release on both red and green paths
@@ -477,9 +477,9 @@ TEST(MainLifecycle, RuntimeFailureDoesNotJoinLivePeerInsideStart) {
     std::atomic<bool> watchdog_stopped_peer{false};
     std::atomic<bool> runtime_was_seen{false};
     std::thread       watchdog([&] {
-        const bool seen = runtime_seen.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+        const bool seen = runtime_seen.wait_for(std::chrono::seconds(60)) == std::future_status::ready;
         runtime_was_seen.store(seen);
-        if (!seen || start_returned.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+        if (!seen || start_returned.wait_for(std::chrono::seconds(60)) != std::future_status::ready) {
             watchdog_stopped_peer.store(true);
             if (!seen) {
                 state.peers_in_workflow.fetch_add(2, std::memory_order_release);

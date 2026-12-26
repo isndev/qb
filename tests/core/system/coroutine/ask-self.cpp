@@ -116,30 +116,30 @@ qb::io::async::task<void>
 ask_once(qb::ScopedCoroContext ctx, form f, qb::ActorId self, qb::ActorId peer) {
     switch (f) {
         case form::ask_value:
-            g.responses.push_back((co_await qb::ask(ctx, self, Echo{7}, 500ms)).response);
+            g.responses.push_back((co_await qb::ask(ctx, self, Echo{7}, 60s)).response);
             break;
         case form::ask_emplace:
-            g.responses.push_back((co_await qb::ask<Echo>(ctx, self, 500ms, 7)).response);
+            g.responses.push_back((co_await qb::ask<Echo>(ctx, self, 60s, 7)).response);
             break;
         case form::ask_by_value:
-            g.responses.push_back((co_await qb::ask_by(ctx, self, Echo{7}, qb::deadline_in(ctx, 500ms))).response);
+            g.responses.push_back((co_await qb::ask_by(ctx, self, Echo{7}, qb::deadline_in(ctx, 60s))).response);
             break;
         case form::ask_by_emplace:
-            g.responses.push_back((co_await qb::ask_by<Echo>(ctx, self, qb::deadline_in(ctx, 500ms), 7)).response);
+            g.responses.push_back((co_await qb::ask_by<Echo>(ctx, self, qb::deadline_in(ctx, 60s), 7)).response);
             break;
         case form::ask_all:
-            for (auto const &r : co_await qb::ask_all(ctx, {peer, self}, Echo{7}, 500ms))
+            for (auto const &r : co_await qb::ask_all(ctx, {peer, self}, Echo{7}, 60s))
                 g.responses.push_back(r.response);
             break;
         case form::ask_all_bounded:
-            for (auto const &r : co_await qb::ask_all(ctx, {self, peer}, Echo{7}, 500ms, 1))
+            for (auto const &r : co_await qb::ask_all(ctx, {self, peer}, Echo{7}, 60s, 1))
                 g.responses.push_back(r.response);
             break;
         case form::ask_any:
-            g.responses.push_back((co_await qb::ask_any(ctx, {self, peer}, Echo{7}, 500ms)).response);
+            g.responses.push_back((co_await qb::ask_any(ctx, {self, peer}, Echo{7}, 60s)).response);
             break;
         case form::ask_stream: {
-            auto s = qb::ask_stream(ctx, self, EchoStream{7}, 500ms);
+            auto s = qb::ask_stream(ctx, self, EchoStream{7}, 60s);
             while (auto c = co_await s.next())
                 g.responses.push_back(c->chunk);
             break;
@@ -272,11 +272,11 @@ public:
         const auto t0 = std::chrono::steady_clock::now();
         try {
             if (_stream) {
-                auto s = qb::ask_stream(context(), id(), EchoStream{7}, 500ms);
+                auto s = qb::ask_stream(context(), id(), EchoStream{7}, 60s);
                 while (auto c = co_await s.next())
                     g.responses.push_back(c->chunk);
             } else {
-                g.responses.push_back((co_await qb::ask(context(), id(), Echo{7}, 500ms)).response);
+                g.responses.push_back((co_await qb::ask(context(), id(), Echo{7}, 60s)).response);
             }
         } catch (std::logic_error const &e) {
             g.error = std::string("logic_error: ") + e.what();
@@ -317,7 +317,7 @@ run_in_init(bool suspend_first, bool stream) {
     EXPECT_NE(g.error.find("activating"), std::string::npos) << describe();
     EXPECT_TRUE(g.responses.empty()) << describe();
     EXPECT_EQ(g.handled.load(), 0) << describe();
-    EXPECT_LT(g.elapsed_ms, 250) << "refused at once, not at the 500 ms timeout: " << describe();
+    EXPECT_LT(g.elapsed_ms, 30'000) << "refused at once, not at the 60 s timeout: " << describe();
 }
 
 } // namespace ask_self_test

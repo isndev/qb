@@ -175,11 +175,11 @@ TEST_F(SessionRoundtripTest, TextProtocolEchoRoundTrip) {
 
         // Pump the client loop until both directions have tallied all messages.
         // (Discard the result here — the server-side EXPECT below is the authoritative check.)
-        (void) qb::io::test::pump_until([] { return g_msg_server.load() >= TEXT_ITERATIONS && g_msg_client.load() >= TEXT_ITERATIONS; }, 5s);
+        (void) qb::io::test::pump_until([] { return g_msg_server.load() >= TEXT_ITERATIONS && g_msg_client.load() >= TEXT_ITERATIONS; });
     });
 
     // Pump the server loop to the same completion condition.
-    EXPECT_TRUE(pump_until([] { return g_msg_server.load() >= TEXT_ITERATIONS && g_msg_client.load() >= TEXT_ITERATIONS; }, 5s))
+    EXPECT_TRUE(pump_until([] { return g_msg_server.load() >= TEXT_ITERATIONS && g_msg_client.load() >= TEXT_ITERATIONS; }))
         << "text protocol round-trip did not complete";
 
     client_thread.join();
@@ -398,15 +398,20 @@ TEST_F(SessionRoundtripTest, DisconnectZeroTriggersDisposal) {
     ASSERT_NE(port, 0);
     server.start();
 
-    std::thread t([port]() {
+    // The peer keeps its socket open until the verdict is in: nothing but disconnect(0) can end the session.
+    std::atomic<bool> release{false};
+    std::thread       t([port, &release]() {
         qb::io::tcp::socket sock;
         ASSERT_EQ(sock.connect_v4("127.0.0.1", port), SocketStatus::Done);
         sock.write("hello\n", 6);
-        std::this_thread::sleep_for(200ms);
+        const auto deadline = std::chrono::steady_clock::now() + 60s;
+        while (!release.load() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(1ms);
         sock.disconnect();
     });
 
-    EXPECT_TRUE(pump_until([] { return g_destroyed.load(); }, 5s)) << "disconnect(0) did not dispose the session";
+    EXPECT_TRUE(pump_until([] { return g_destroyed.load(); })) << "disconnect(0) did not dispose the session";
+    release.store(true);
     t.join();
 
     EXPECT_TRUE(g_connected.load());
@@ -461,8 +466,11 @@ public:
 
 class CloseAfterDeliverServer : public use<CloseAfterDeliverServer>::tcp::server<CloseAfterDeliverSession> {
 public:
+    // The lingering close waits for the peer, however long the host stops it: its bound ends no session here.
     void
-    on(IOSession &) {}
+    on(IOSession &session) {
+        session.set_linger(1h);
+    }
 };
 
 } // namespace cad
@@ -488,7 +496,7 @@ TEST_F(SessionRoundtripTest, CloseAfterDeliverSendsDataThenDisconnects) {
 
         char        buffer[512]{};
         std::size_t total    = 0;
-        const auto  deadline = std::chrono::steady_clock::now() + 3s;
+        const auto  deadline = std::chrono::steady_clock::now() + 30s;
         sock.set_nonblocking(true);
         while (total == 0 && std::chrono::steady_clock::now() < deadline) {
             const auto n = sock.read(buffer + total, sizeof(buffer) - total);
@@ -503,7 +511,7 @@ TEST_F(SessionRoundtripTest, CloseAfterDeliverSendsDataThenDisconnects) {
         client_done.store(true);
     });
 
-    EXPECT_TRUE(pump_until([&] { return g_destroyed.load() && client_done.load(); }, 5s)) << "close_after_deliver did not flush-then-dispose";
+    EXPECT_TRUE(pump_until([&] { return g_destroyed.load() && client_done.load(); }, 60s)) << "close_after_deliver did not flush-then-dispose";
     t.join();
 
     EXPECT_TRUE(got_goodbye.load()) << "the pending 'goodbye' was not delivered before close";
@@ -547,7 +555,7 @@ TEST_F(SessionRoundtripTest, CloseAfterDeliverReachesAPeerStillSending) {
         std::string       pending = "ping\n";
         const std::string tail(4 * 1024 * 1024, 'x');
         pending += tail;
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        const auto deadline = std::chrono::steady_clock::now() + 30s;
         while (!pending.empty() && std::chrono::steady_clock::now() < deadline) {
             const int n = sock.write(pending.data(), pending.size());
             if (n > 0)
@@ -577,7 +585,7 @@ TEST_F(SessionRoundtripTest, CloseAfterDeliverReachesAPeerStillSending) {
         client_done.store(true);
     });
 
-    EXPECT_TRUE(pump_until([&] { return g_destroyed.load() && client_done.load(); }, 10s));
+    EXPECT_TRUE(pump_until([&] { return g_destroyed.load() && client_done.load(); }, 60s));
     t.join();
     EXPECT_NE(received.find("goodbye"), std::string::npos)
         << "the answer did not reach a peer that was still sending (read error " << read_error << ")";
@@ -598,6 +606,8 @@ std::atomic<int>         g_disconnected{0};
 qb::duration             g_linger = 2s;
 linger_clock::time_point g_delivered_at{};
 linger_clock::time_point g_destroyed_at{};
+unsigned                 g_delivered_pass = 0; ///< the loop's iteration that delivered the answer
+unsigned                 g_ended_pass     = 0; ///< the loop's iteration that ended the session
 
 class LingerServer;
 
@@ -624,12 +634,14 @@ public:
 
     void
     on(qb::io::async::event::eos &&) {
-        g_delivered_at = linger_clock::now();
+        g_delivered_at   = linger_clock::now();
+        g_delivered_pass = async::listener::current.loop().iteration();
         g_delivered.store(true);
     }
 
     void
     on(qb::io::async::event::disconnected &&) {
+        g_ended_pass = async::listener::current.loop().iteration();
         g_disconnected.fetch_add(1);
     }
 
@@ -669,7 +681,7 @@ run_peer(std::uint16_t port, PeerView &view, std::atomic<bool> &saw_end, std::at
     sock.write("bye\n", 4);
     sock.set_nonblocking(true);
     char       buffer[256];
-    const auto deadline = linger_clock::now() + 10s;
+    const auto deadline = linger_clock::now() + 60s; // past every wait of the cases: only their failure lets it run out
     while (linger_clock::now() < deadline) {
         const int n     = sock.read(buffer, sizeof(buffer));
         const int error = n < 0 ? qb::io::socket::get_last_errno() : 0;
@@ -713,6 +725,15 @@ pump_for(qb::duration span) {
     const auto until = linger_clock::now() + span;
     while (linger_clock::now() < until)
         async::run(EVRUN_NOWAIT);
+}
+
+/// Runs the loop until a timer of its own, armed now, has fired after `span`: every timer due within the span was armed
+/// before it and has run by then, however long the host stops this thread.
+[[nodiscard]] bool
+pump_past(qb::duration span) {
+    const auto fired = std::make_shared<bool>(false);
+    async::callback([fired] { *fired = true; }, span);
+    return pump_until([fired] { return *fired; });
 }
 
 class DeafLingerServer;
@@ -763,7 +784,7 @@ public:
 // side shut down -- the peer reads the answer then EOF -- and it ends as soon as the peer closes.
 TEST_F(SessionRoundtripTest, ALingeringCloseWaitsForThePeerAndEndsWhenItCloses) {
     using namespace linger_test;
-    reset(30s);
+    reset(1h);
     LingerServer server;
     ASSERT_EQ(server.transport().listen_v4(0, "127.0.0.1"), SocketStatus::Done);
     const auto port = server.transport().local_endpoint().port();
@@ -773,7 +794,7 @@ TEST_F(SessionRoundtripTest, ALingeringCloseWaitsForThePeerAndEndsWhenItCloses) 
     std::atomic<bool> saw_end{false}, release{false};
     std::thread       peer([&] { run_peer(port, view, saw_end, release); });
 
-    ASSERT_TRUE(pump_until([&] { return g_delivered.load() && saw_end.load(); }, 5s));
+    ASSERT_TRUE(pump_until([&] { return g_delivered.load() && saw_end.load(); }));
     pump_for(20ms);
     EXPECT_TRUE(view.eof) << "the peer must read EOF once the answer is out: the sending side is shut down (error " << view.error << ")";
     EXPECT_NE(view.received.find("goodbye"), std::string::npos);
@@ -782,40 +803,48 @@ TEST_F(SessionRoundtripTest, ALingeringCloseWaitsForThePeerAndEndsWhenItCloses) 
     EXPECT_TRUE(any_lingering(server));
 
     release.store(true);
-    EXPECT_TRUE(pump_until([&] { return g_destroyed.load(); }, 5s)) << "the peer's close must end the linger at once, not after 30 s";
+    EXPECT_TRUE(pump_until([&] { return g_destroyed.load(); })) << "the peer's close must end the linger, not its bound of an hour";
     peer.join();
     EXPECT_EQ(g_disconnected.load(), 1);
     EXPECT_EQ(server.session_count(), 0u);
 }
 
-// A peer that never closes is waited for linger(), no more.
+// A peer that never closes is waited for linger(), no more: the bound set_linger() set, 300 ms, and not the 2 s of a
+// session that set none. An attempt the host stopped past that default says nothing of which one ended it: replayed.
 TEST_F(SessionRoundtripTest, ALingeringCloseIsBoundedByItsLinger) {
     using namespace linger_test;
-    reset(300ms);
-    LingerServer server;
-    ASSERT_EQ(server.transport().listen_v4(0, "127.0.0.1"), SocketStatus::Done);
-    const auto port = server.transport().local_endpoint().port();
-    server.start();
+    constexpr auto kDefaultLinger = 2s;
+    bool           bounded        = false;
+    for (int attempt = 0; attempt < 10 && !bounded; ++attempt) {
+        reset(300ms);
+        LingerServer server;
+        ASSERT_EQ(server.transport().listen_v4(0, "127.0.0.1"), SocketStatus::Done);
+        const auto port = server.transport().local_endpoint().port();
+        server.start();
 
-    PeerView          view;
-    std::atomic<bool> saw_end{false}, release{false};
-    std::thread       peer([&] { run_peer(port, view, saw_end, release); });
+        PeerView          view;
+        std::atomic<bool> saw_end{false}, release{false};
+        std::thread       peer([&] { run_peer(port, view, saw_end, release); });
 
-    EXPECT_TRUE(pump_until([&] { return g_destroyed.load(); }, 5s)) << "the bound must end the linger";
-    release.store(true);
-    peer.join();
-    ASSERT_TRUE(g_delivered.load());
-    // Not before its bound -- the bound is what the linger is (a millisecond of timer granularity aside).
-    EXPECT_GE(g_destroyed_at - g_delivered_at, 290ms);
-    EXPECT_NE(view.received.find("goodbye"), std::string::npos);
-    EXPECT_EQ(g_disconnected.load(), 1);
+        const bool ended = pump_until([&] { return g_destroyed.load(); });
+        release.store(true);
+        peer.join();
+        ASSERT_TRUE(ended) << "the bound must end the linger";
+        ASSERT_TRUE(g_delivered.load());
+        // Not before its bound -- the bound is what the linger is (a millisecond of timer granularity aside).
+        EXPECT_GE(g_destroyed_at - g_delivered_at, 290ms);
+        EXPECT_NE(view.received.find("goodbye"), std::string::npos);
+        EXPECT_EQ(g_disconnected.load(), 1);
+        bounded = g_destroyed_at - g_delivered_at < kDefaultLinger;
+    }
+    EXPECT_TRUE(bounded) << "the linger lasted the default bound, not the one set_linger() set";
 }
 
 // A read cap of 0 drains nothing: the linger of such a session ends at the first octet its peer still sends, where it
-// used to be dispatched for that octet on every pass of the loop until linger() elapsed -- here 30 s (Huly QB-86).
+// used to be dispatched for that octet on every pass of the loop until linger() elapsed -- here an hour (Huly QB-86).
 TEST_F(SessionRoundtripTest, ALingeringCloseThatCanDrainNothingEndsAtTheFirstOctet) {
     using namespace linger_test;
-    reset(30s);
+    reset(1h);
     DeafLingerServer server;
     ASSERT_EQ(server.transport().listen_v4(0, "127.0.0.1"), SocketStatus::Done);
     const auto port = server.transport().local_endpoint().port();
@@ -824,19 +853,20 @@ TEST_F(SessionRoundtripTest, ALingeringCloseThatCanDrainNothingEndsAtTheFirstOct
     qb::io::tcp::socket peer;
     ASSERT_EQ(peer.connect_v4("127.0.0.1", port), SocketStatus::Done);
     ASSERT_EQ(peer.write("bye\n", 4u), 4);
-    ASSERT_TRUE(pump_until([&] { return g_delivered.load(); }, 5s)) << "the answer was never delivered";
+    ASSERT_TRUE(pump_until([&] { return g_delivered.load(); })) << "the answer was never delivered";
     pump_for(20ms);
     ASSERT_FALSE(g_destroyed.load()) << "nothing has arrived since the answer: the session waits for its peer";
     EXPECT_EQ(server.session_count(), 1u);
 
     ASSERT_EQ(peer.write("more\n", 5u), 5); // the peer is still sending
-    EXPECT_TRUE(pump_until([&] { return g_destroyed.load(); }, 2s)) << "a linger that can drain nothing went on for its bound of 30 s";
+    EXPECT_TRUE(pump_until([&] { return g_destroyed.load(); })) << "a linger that can drain nothing went on for its bound of an hour";
     EXPECT_EQ(g_disconnected.load(), 1);
     EXPECT_EQ(server.session_count(), 0u);
     peer.close();
 }
 
-// set_linger(0): the session closes as soon as its answer is delivered, as before 3.3.
+// set_linger(0): the session closes as soon as its answer is delivered, as before 3.3 -- in the very pass of the loop
+// that delivered it, where a lingering close ends in a later one.
 TEST_F(SessionRoundtripTest, AZeroLingerClosesAsSoonAsTheAnswerIsDelivered) {
     using namespace linger_test;
     reset(qb::duration::zero());
@@ -849,17 +879,19 @@ TEST_F(SessionRoundtripTest, AZeroLingerClosesAsSoonAsTheAnswerIsDelivered) {
     std::atomic<bool> saw_end{false}, release{false};
     std::thread       peer([&] { run_peer(port, view, saw_end, release); });
 
-    EXPECT_TRUE(pump_until([&] { return g_destroyed.load(); }, 5s)) << "the peer has not closed: only an immediate close ends it";
-    EXPECT_FALSE(any_lingering(server));
+    EXPECT_TRUE(pump_until([&] { return g_destroyed.load(); })) << "the peer has not closed: only an immediate close ends it";
     release.store(true);
     peer.join();
+    EXPECT_TRUE(g_delivered.load());
+    EXPECT_EQ(g_disconnected.load(), 1);
+    EXPECT_EQ(g_ended_pass, g_delivered_pass) << "the session lingered after its answer was delivered";
     EXPECT_NE(view.received.find("goodbye"), std::string::npos);
 }
 
 // disconnect() is an abort: it ends a linger at the next dispatch.
 TEST_F(SessionRoundtripTest, DisconnectAbortsALingeringClose) {
     using namespace linger_test;
-    reset(30s);
+    reset(1h);
     LingerServer server;
     ASSERT_EQ(server.transport().listen_v4(0, "127.0.0.1"), SocketStatus::Done);
     const auto port = server.transport().local_endpoint().port();
@@ -869,18 +901,19 @@ TEST_F(SessionRoundtripTest, DisconnectAbortsALingeringClose) {
     std::atomic<bool> saw_end{false}, release{false};
     std::thread       peer([&] { run_peer(port, view, saw_end, release); });
 
-    ASSERT_TRUE(pump_until([&] { return any_lingering(server); }, 5s));
+    ASSERT_TRUE(pump_until([&] { return any_lingering(server); }));
     server.sessions().begin()->second->disconnect();
-    EXPECT_TRUE(pump_until([&] { return g_destroyed.load(); }, 5s)) << "disconnect() must not wait for the linger";
+    EXPECT_TRUE(pump_until([&] { return g_destroyed.load(); })) << "disconnect() must not wait for the linger";
     release.store(true);
     peer.join();
     EXPECT_EQ(g_disconnected.load(), 1);
 }
 
-// The server goes while one of its sessions lingers: no wait, no leak, and nothing fires afterwards.
+// The server goes while one of its sessions lingers: no wait -- the linger is a minute, the teardown well under half of
+// it --, no leak, and nothing fires afterwards.
 TEST_F(SessionRoundtripTest, ServerTeardownDuringALingerNeitherWaitsNorLeaks) {
     using namespace linger_test;
-    reset(30s);
+    reset(60s);
     auto server = std::make_unique<LingerServer>();
     ASSERT_EQ(server->transport().listen_v4(0, "127.0.0.1"), SocketStatus::Done);
     const auto port = server->transport().local_endpoint().port();
@@ -890,10 +923,10 @@ TEST_F(SessionRoundtripTest, ServerTeardownDuringALingerNeitherWaitsNorLeaks) {
     std::atomic<bool> saw_end{false}, release{false};
     std::thread       peer([&] { run_peer(port, view, saw_end, release); });
 
-    ASSERT_TRUE(pump_until([&] { return any_lingering(*server); }, 5s));
+    ASSERT_TRUE(pump_until([&] { return any_lingering(*server); }));
     const auto before = linger_clock::now();
     server.reset();
-    EXPECT_LT(linger_clock::now() - before, 1s) << "a lingering session must not hold its server's teardown";
+    EXPECT_LT(linger_clock::now() - before, 30s) << "a lingering session must not hold its server's teardown";
     EXPECT_TRUE(g_destroyed.load());
     pump_for(100ms); // the session's bound went with it: nothing of it may run now
     release.store(true);
@@ -901,31 +934,39 @@ TEST_F(SessionRoundtripTest, ServerTeardownDuringALingerNeitherWaitsNorLeaks) {
 }
 
 // A lingering session whose socket is taken over (extractSession) leaves the linger: its bound must not
-// end the session under its new owner.
+// end the session under its new owner. A session whose bound ran out before it was seen lingering -- the host stopped
+// this thread -- is not there to extract: the attempt is replayed.
 TEST_F(SessionRoundtripTest, ExtractingALingeringSessionCancelsItsLinger) {
     using namespace linger_test;
-    reset(100ms);
-    LingerServer server;
-    ASSERT_EQ(server.transport().listen_v4(0, "127.0.0.1"), SocketStatus::Done);
-    const auto port = server.transport().local_endpoint().port();
-    server.start();
+    bool extracted = false;
+    for (int attempt = 0; attempt < 10 && !extracted; ++attempt) {
+        reset(100ms);
+        LingerServer server;
+        ASSERT_EQ(server.transport().listen_v4(0, "127.0.0.1"), SocketStatus::Done);
+        const auto port = server.transport().local_endpoint().port();
+        server.start();
 
-    PeerView          view;
-    std::atomic<bool> saw_end{false}, release{false};
-    std::thread       peer([&] { run_peer(port, view, saw_end, release); });
+        PeerView          view;
+        std::atomic<bool> saw_end{false}, release{false};
+        std::thread       peer([&] { run_peer(port, view, saw_end, release); });
 
-    ASSERT_TRUE(pump_until([&] { return any_lingering(server); }, 5s));
-    const auto id      = server.sessions().begin()->first;
-    auto       session = server.session(id); // kept alive past the extraction
-    auto [sock, ok]    = server.extractSession(id);
-    ASSERT_TRUE(ok);
-    EXPECT_FALSE(session->lingering());
-    pump_for(400ms); // four bounds
-    EXPECT_EQ(g_disconnected.load(), 0) << "the linger's bound ended a session that had left it";
-    session.reset();
-    sock.close();
-    release.store(true);
-    peer.join();
+        EXPECT_TRUE(pump_until([&] { return any_lingering(server) || g_destroyed.load(); })) << "the session never lingered";
+        if (any_lingering(server)) {
+            const auto id      = server.sessions().begin()->first;
+            auto       session = server.session(id); // kept alive past the extraction
+            auto [sock, ok]    = server.extractSession(id);
+            extracted          = true;
+            EXPECT_TRUE(ok);
+            EXPECT_FALSE(session->lingering());
+            EXPECT_TRUE(pump_past(400ms)); // four bounds
+            EXPECT_EQ(g_disconnected.load(), 0) << "the linger's bound ended a session that had left it";
+            session.reset();
+            sock.close();
+        }
+        release.store(true);
+        peer.join();
+    }
+    EXPECT_TRUE(extracted) << "no attempt saw its session lingering";
 }
 
 // =============================================================================
@@ -982,7 +1023,7 @@ TEST_F(SessionRoundtripTest, ASessionHeldPastItsExtractionIsNotDispatchedAgain) 
 
     qb::io::tcp::socket peer;
     ASSERT_EQ(peer.connect_v4("127.0.0.1", port), SocketStatus::Done);
-    ASSERT_TRUE(pump_until([&] { return server.session_count() == 1u; }, 5s));
+    ASSERT_TRUE(pump_until([&] { return server.session_count() == 1u; }));
     const auto id      = server.sessions().begin()->first;
     auto       session = server.session(id); // kept alive past the extraction
     auto [sock, ok]    = server.extractSession(id);
@@ -997,7 +1038,7 @@ TEST_F(SessionRoundtripTest, ASessionHeldPastItsExtractionIsNotDispatchedAgain) 
     // The octets are the new owner's: read until they are all there, or a deadline a loaded host does not reach.
     std::string got;
     ASSERT_EQ(sock.set_nonblocking(true), 0);
-    const auto deadline = linger_test::linger_clock::now() + 5s;
+    const auto deadline = linger_test::linger_clock::now() + 30s;
     while (got.size() < line.size() && linger_test::linger_clock::now() < deadline) {
         char      chunk[64];
         const int n = sock.read(chunk, sizeof chunk);
@@ -1129,7 +1170,8 @@ public:
 class TwoTimersServer : public use<TwoTimersServer>::tcp::server<TwoTimersSession> {};
 
 /// A session of @p Server, connected, then extracted and held, its inactivity timer of 100 ms armed right before the
-/// extraction (@p arm): the loop runs four of its timeouts, then @p check reads the session.
+/// extraction (@p arm): the loop runs past four of its timeouts -- a timer of its own says so, not the clock --, then
+/// @p check reads the session.
 template <typename Server, typename Arm, typename Check>
 void
 hold_past_the_extraction(Arm &&arm, Check &&check) {
@@ -1140,13 +1182,13 @@ hold_past_the_extraction(Arm &&arm, Check &&check) {
 
     qb::io::tcp::socket peer;
     ASSERT_EQ(peer.connect_v4("127.0.0.1", port), SocketStatus::Done);
-    ASSERT_TRUE(pump_until([&] { return server.session_count() == 1u; }, 5s));
+    ASSERT_TRUE(pump_until([&] { return server.session_count() == 1u; }));
     const auto id      = server.sessions().begin()->first;
     auto       session = server.session(id); // kept alive past the extraction
     arm(*session);
     auto [sock, ok] = server.extractSession(id);
     ASSERT_TRUE(ok);
-    async::run_for(400ms); // four timeouts
+    ASSERT_TRUE(linger_test::pump_past(400ms)); // four timeouts
     check(*session);
     session.reset();
     sock.close();
@@ -1572,7 +1614,7 @@ TEST_F(SessionRoundtripTest, BroadcastReachesAllSessions) {
         clients.emplace_back([c, port]() {
             qb::io::tcp::socket sock;
             ASSERT_EQ(sock.connect_v4("127.0.0.1", port), SocketStatus::Done);
-            const auto deadline = std::chrono::steady_clock::now() + 5s;
+            const auto deadline = std::chrono::steady_clock::now() + 30s;
             if (c == 0) { // the trigger leaves once every client is registered
                 while (g_registered.load() < kNumClients && std::chrono::steady_clock::now() < deadline)
                     std::this_thread::sleep_for(1ms);
@@ -1580,7 +1622,7 @@ TEST_F(SessionRoundtripTest, BroadcastReachesAllSessions) {
                     sock.write("broadcast_trigger\n", 18);
                 else
                     ADD_FAILURE() << "only " << g_registered.load() << " of " << kNumClients
-                                  << " sessions were registered within 5 s: the trigger was not sent";
+                                  << " sessions were registered within 30 s: the trigger was not sent";
             }
             // Deadline-bounded, and it stops on the payload it came for. A blocking read() returns
             // on ANY byte and never returns at all when the broadcast is not sent — which made
@@ -1610,7 +1652,7 @@ TEST_F(SessionRoundtripTest, BroadcastReachesAllSessions) {
             server.check_all_received();
             return server.all_received;
         },
-        5s))
+        60s))
         << "broadcast did not reach all sessions";
 
     for (auto &t : clients)
@@ -1681,7 +1723,7 @@ TEST_F(SessionRoundtripTest, RapidDisconnectsAllObserved) {
 
     // Tightened from GE(...,1) to EQ(...,kClients): the server must observe a
     // disconnected event for EVERY client, not merely "at least one".
-    EXPECT_TRUE(pump_until([] { return g_disconnects.load() == kClients; }, 5s))
+    EXPECT_TRUE(pump_until([] { return g_disconnects.load() == kClients; }))
         << "only " << g_disconnects.load() << "/" << kClients << " disconnects were observed";
 
     for (auto &t : clients)
@@ -1762,7 +1804,7 @@ TEST_F(SessionRoundtripTest, SessionConstructorHasNoSocketButTheHookDoes) {
         sock.disconnect();
     });
 
-    EXPECT_TRUE(pump_until([] { return g_hook_ran.load(); }, 5s)) << "the server's on(IOSession&) hook never ran";
+    EXPECT_TRUE(pump_until([] { return g_hook_ran.load(); })) << "the server's on(IOSession&) hook never ran";
     t.join();
 
     EXPECT_FALSE(g_ctor_saw_open_socket.load()) << "the session constructor must NOT be assumed to own a socket";

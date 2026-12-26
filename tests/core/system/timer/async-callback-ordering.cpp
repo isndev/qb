@@ -188,9 +188,9 @@ TEST(AsyncCallbackOrdering, FixedDelayChainHonoursElapsedLowerBound) {
     constexpr int  kCount   = 50;
     constexpr auto kDelay   = 1ms;
     const uint64_t lower_ns = static_cast<uint64_t>(kCount) * 1'000'000ull; // 50 * 1ms
-    // Generous upper bound: even a heavily-loaded CI box runs 50 1ms ticks well under 5s. If the
+    // Generous upper bound: even a heavily-loaded CI box runs 50 1ms ticks well under a minute. If the
     // chain wedged, this fails LOUDLY rather than hanging (the ctest TIMEOUT is the last backstop).
-    const uint64_t upper_ns = 5'000'000'000ull;
+    const uint64_t upper_ns = 60'000'000'000ull;
 
     qb::Main main;
     main.addActor<TimedChainActor>(0, kCount, kDelay);

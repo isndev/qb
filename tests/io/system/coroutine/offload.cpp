@@ -265,7 +265,7 @@ TEST_F(Offload, AThousandConcurrentOffloadsEachResumeExactlyOnceAndLeaveNoWork) 
             done.fetch_add(1);
         });
 
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return done.load() == n; }, 10s)) << done.load() << " of " << n << " resumed";
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return done.load() == n; })) << done.load() << " of " << n << " resumed";
     for (int i = 0; i < n; ++i)
         ASSERT_EQ(resumes[i], 1) << "coroutine " << i << " resumed " << resumes[i] << " times";
     EXPECT_EQ(sum.load(), static_cast<long>(n) * (n - 1)) << "a result was lost or crossed to another coroutine";
@@ -304,7 +304,7 @@ TEST_F(Offload, AThreadExitingWithAnOffloadInFlightIsSafe) {
     const auto discarded_before = current_offload_stats().discarded;
     release.open();
     // The pool thread finishes the call, finds the port closed and drops the job itself.
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
     while (current_offload_stats().completed == completed_before && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(1ms);
     ASSERT_GT(current_offload_stats().completed, completed_before) << "the call never completed";

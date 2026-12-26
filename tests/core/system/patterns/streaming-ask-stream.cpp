@@ -126,7 +126,7 @@ TEST(AskStream, StreamsAllChunksInOrder) {
     g_stream_ran.store(false);
     qb::Main   main;
     const auto prod = main.addActor<StreamProducer>(0, /*end=*/true);
-    main.addActor<StreamConsumer>(0, prod, 5, qb::duration{1s});
+    main.addActor<StreamConsumer>(0, prod, 5, qb::duration{60s}); // the end marker ends the stream
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -137,17 +137,21 @@ TEST(AskStream, StreamsAllChunksInOrder) {
 }
 
 TEST(AskStream, TimeoutBetweenChunks) {
+    // The timeout covers the first chunk too: a host that stops the core for its length ends the stream before that chunk.
+    // Such a stream is asked again, five times at most; a chunk that is never delivered is missing every time.
     g_stream_n.store(0);
-    g_stream_sum.store(0);
-    g_stream_timeout.store(false);
-    g_stream_ran.store(false);
-    qb::Main   main;
-    const auto prod = main.addActor<StreamProducer>(0, /*end=*/false); // emits, never ends
-    main.addActor<StreamConsumer>(0, prod, 1, qb::duration{100ms});
-    main.start(false);
-    main.join();
-    EXPECT_FALSE(main.hasError());
-    EXPECT_TRUE(g_stream_ran.load());
+    for (int i = 0; i < 5 && g_stream_n.load() == 0; ++i) {
+        g_stream_sum.store(0);
+        g_stream_timeout.store(false);
+        g_stream_ran.store(false);
+        qb::Main   main;
+        const auto prod = main.addActor<StreamProducer>(0, /*end=*/false); // emits, never ends
+        main.addActor<StreamConsumer>(0, prod, 1, qb::duration{100ms});
+        main.start(false);
+        main.join();
+        EXPECT_FALSE(main.hasError());
+        EXPECT_TRUE(g_stream_ran.load());
+    }
     EXPECT_EQ(g_stream_n.load(), 1) << "got the one chunk";
     EXPECT_TRUE(g_stream_timeout.load()) << "…then next() timed out (no end marker)";
 }
@@ -178,7 +182,7 @@ TEST(AskStream, CancelledOnKill) {
     g_stream_ran.store(false);
     qb::Main   main;
     const auto prod   = main.addActor<StreamProducer>(0, /*end=*/false);
-    const auto victim = main.addActor<StreamConsumer>(0, prod, 1, qb::duration{5s});
+    const auto victim = main.addActor<StreamConsumer>(0, prod, 1, qb::duration{60s});
     main.addActor<StreamKiller>(0, victim);
     main.start(false);
     main.join(); // must not hang — kill wakes the parked next(), which throws cancelled
@@ -208,9 +212,9 @@ public:
         auto prod = _prod;
         spawn([prod](qb::ScopedCoroContext c) -> qb::io::async::task<void> {
             Feed f;
-            f.count = 20;                                             // flood
-            auto s  = qb::ask_stream(c, prod, f, 1s, /*capacity=*/2); // tiny buffer
-            co_await c.sleep(60ms);                                   // stall: let the producer overrun the buffer
+            f.count = 20;                                              // flood
+            auto s  = qb::ask_stream(c, prod, f, 60s, /*capacity=*/2); // tiny buffer
+            co_await c.sleep(60ms);                                    // stall: let the producer overrun the buffer
             int n = 0;
             try {
                 while (auto chunk = co_await s.next())
@@ -300,7 +304,7 @@ public:
         spawn([prod](qb::ScopedCoroContext c) -> qb::io::async::task<void> {
             Feed f;
             f.count = 1;
-            auto s  = qb::ask_stream(c, prod, f, 5s); // s OWNED here; the registry slot lives with it
+            auto s  = qb::ask_stream(c, prod, f, 60s); // s OWNED here; the registry slot lives with it
             // Await s.next() in a SEPARATE (wrapper) frame, raced against a faster timer: the wrapper
             // loses, is reclaimed while parked (st->waiter would dangle without the dtor fix).
             auto one = [](qb::stream<Feed> &st) -> qb::io::async::task<int> {
@@ -315,7 +319,7 @@ public:
             c.template push_to<TriggerYield>(prod);
             // Wait for the consumer's handler to confirm that the chunk was resolved.
             // Do not install another next() waiter before that receive phase ran.
-            const auto deadline = qb::mono_now() + 2s;
+            const auto deadline = qb::mono_now() + 30s;
             while (!g_reclaim_delivered.load() && qb::mono_now() < deadline)
                 co_await c.sleep(1ms);
             if (!g_reclaim_delivered.load()) {

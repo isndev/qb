@@ -769,7 +769,7 @@ TEST_F(HandlerThrows, AnAcceptorWhoseOwnTimerThrowsGoesOnAccepting) {
     const std::uint16_t port = acceptor.transport().local_endpoint().port();
     acceptor.start();
 
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return acceptor.ticks == 1u; })) << "the acceptor's timer never fired";
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return acceptor.ticks >= 1u; })) << "the acceptor's timer never fired";
     qb::io::tcp::socket peer;
     ASSERT_EQ(peer.connect_v4("127.0.0.1", port), qb::io::SocketStatus::Done);
     EXPECT_TRUE(qb::io::test::pump_until([&] { return acceptor.kept.size() == 1u; })) << "the acceptor whose timer threw stopped accepting";

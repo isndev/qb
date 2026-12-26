@@ -47,6 +47,7 @@ using namespace std::chrono_literals;
 namespace {
 std::atomic<int>  g_rl_acquired{0};
 std::atomic<bool> g_rl_loop_done{false}; // set after the acquire loop finishes (ran-guard)
+std::atomic<long> g_rl_elapsed_ns{0};    // from the first acquire to the return of the last
 } // namespace
 
 class RateLimitedActor : public qb::Actor {
@@ -54,11 +55,13 @@ public:
     qb::io::async::task<bool>
     onInit() override {
         spawn([](qb::ScopedCoroContext c) -> qb::io::async::task<void> {
-            auto rl = std::make_shared<qb::rate_limiter>(2.0, 15ms); // burst 2, then 1 / 15ms
+            auto       rl      = std::make_shared<qb::rate_limiter>(2.0, 15ms); // burst 2, then 1 / 15ms
+            const auto started = qb::mono_now();
             for (int i = 0; i < 4; ++i) {
                 co_await rl->acquire(c); // first 2 immediate, next 2 wait (cancellation-aware)
                 g_rl_acquired.fetch_add(1);
             }
+            g_rl_elapsed_ns.store(static_cast<long>((qb::mono_now() - started).count()));
             g_rl_loop_done.store(true);
             qb::Main::stop(); // event-driven shutdown: stop the instant the 4th acquire returns
         });
@@ -76,6 +79,7 @@ TEST(RateLimiterAcquire, ThrottlesBurstAndCompletesEveryAcquire) {
     EXPECT_FALSE(main.hasError());
     EXPECT_TRUE(g_rl_loop_done.load()) << "the acquire loop coroutine must have run to completion";
     EXPECT_EQ(g_rl_acquired.load(), 4) << "all four acquires must complete (throttled, not dropped)";
+    EXPECT_GE(g_rl_elapsed_ns.load(), 25'000'000) << "two refills of 15 ms, less a tick of the clock: the burst was not throttled";
 }
 
 // ===========================================================================

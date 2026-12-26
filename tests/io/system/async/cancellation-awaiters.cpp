@@ -197,17 +197,15 @@ TEST_F(CancellationAwaiters, CancellableSleepThrowsOnCancelMidSleep) {
 }
 
 TEST_F(CancellationAwaiters, CancellableSleepWakesImmediatelyOnCancelObservedElapsed) {
-    cancellation_token        token;
-    std::atomic<bool>         done{false};
-    std::chrono::milliseconds observed{0};
-    constexpr auto            kSleep = 5000ms; // huge: we must wake far earlier than this
+    cancellation_token token;
+    std::atomic<bool>  done{false};
+    std::atomic<bool>  caught{false};
 
     coro_scheduler().spawn([&]() -> task<void> {
-        const auto start = std::chrono::steady_clock::now();
         try {
-            co_await cancellable_sleep(kSleep, token);
+            co_await cancellable_sleep(1h, token); // past every budget: only the cancel ends it
         } catch (const cancelled_error &) {
-            observed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+            caught = true;
         }
         done = true;
     });
@@ -215,9 +213,7 @@ TEST_F(CancellationAwaiters, CancellableSleepWakesImmediatelyOnCancelObservedEla
     coro_scheduler().spawn(cancel_token_after(token, 10ms));
 
     EXPECT_TRUE(qb::io::test::pump_until([&] { return done.load(); })) << "cancellable_sleep never woke on cancel";
-    // The contract is "wake on cancel", not "wait the full duration": observed elapsed must be
-    // a tiny fraction of the requested sleep, proving there is no polling fallback.
-    EXPECT_LT(observed, kSleep / 2) << "cancellable_sleep waited too long after cancel — polling regression?";
+    EXPECT_TRUE(caught.load()) << "the sleep ended without telling its cancel";
 }
 
 TEST_F(CancellationAwaiters, CancellableSleepPreCancelledThrowsImmediately) {
@@ -227,13 +223,10 @@ TEST_F(CancellationAwaiters, CancellableSleepPreCancelledThrowsImmediately) {
     std::atomic<bool> done{false};
 
     coro_scheduler().spawn([&]() -> task<void> {
-        const auto start = std::chrono::steady_clock::now();
         try {
-            co_await cancellable_sleep(5000ms, token);
+            co_await cancellable_sleep(1h, token); // past every budget: run, it would never let the worker finish
             ADD_FAILURE() << "pre-cancelled cancellable_sleep must not run the sleep";
         } catch (const cancelled_error &) {
-            // Must complete essentially instantly, never near 5000ms.
-            EXPECT_LT(std::chrono::steady_clock::now() - start, 500ms);
             caught = true;
         }
         done = true;

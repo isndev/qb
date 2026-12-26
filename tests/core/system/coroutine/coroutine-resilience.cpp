@@ -80,12 +80,13 @@ namespace {
 /// short enough that an exhausting retry sequence stays well under the ctest timeout.
 constexpr auto kAskTimeout = 40ms;
 
-/// Deadline for an ask that MUST succeed against a healthy dependency (the half-open recovery
-/// trial). Deliberately far larger than @ref kAskTimeout: that one is sized to EXPIRE against a
-/// silent peer, which is the opposite requirement. Reusing it made a success-path assertion depend
-/// on the machine completing an actor round trip within 40ms — a property of the runner, not of the
-/// code under test, and one a loaded Windows CI runner does not hold.
-constexpr auto kRecoveryAskTimeout = 2s;
+/// Deadline for an ask that MUST succeed against a healthy dependency (the calls a closed breaker
+/// passes through, the half-open recovery trial): only a hang reaches it. Deliberately far larger
+/// than @ref kAskTimeout: that one is sized to EXPIRE against a silent peer, which is the opposite
+/// requirement. Reusing it made a success-path assertion depend on the machine completing an actor
+/// round trip within 40ms — a property of the runner, not of the code under test, and one a loaded
+/// Windows CI runner does not hold.
+constexpr auto kRecoveryAskTimeout = 60s;
 
 /// First backoff and growth factor. With multiplier 2 and a 320ms cap, the first few inter-attempt
 /// gaps are ~20ms, ~40ms, ~80ms — comfortably distinguishable by the VirtualCore clock.
@@ -420,22 +421,25 @@ class GuardClient : public qb::Actor {
     std::shared_ptr<qb::CircuitBreaker> _breaker;
     qb::ActorId                         _target;
     int                                 _calls;
+    qb::duration                        _timeout;
 
 public:
-    GuardClient(std::shared_ptr<qb::CircuitBreaker> b, qb::ActorId t, int calls)
+    GuardClient(std::shared_ptr<qb::CircuitBreaker> b, qb::ActorId t, int calls, qb::duration timeout)
         : _breaker(std::move(b))
         , _target(t)
-        , _calls(calls) {}
+        , _calls(calls)
+        , _timeout(timeout) {}
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<Ping>(*this);
         auto b = _breaker;
         auto t = _target;
         auto n = _calls;
-        spawn([b, t, n](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+        auto d = _timeout;
+        spawn([b, t, n, d](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             for (int i = 0; i < n; ++i) {
                 try {
-                    auto r = co_await qb::ask_guarded(ctx, b, t, Ping{i}, kAskTimeout);
+                    auto r = co_await qb::ask_guarded(ctx, b, t, Ping{i}, d);
                     (void) r;
                     g_guard_success.fetch_add(1);
                 } catch (const qb::circuit_open_error &) {
@@ -460,7 +464,7 @@ TEST(ActorAskGuarded, ClosedPassesThrough) {
     auto     breaker = std::make_shared<qb::CircuitBreaker>(2u, 10s);
     qb::Main main;
     auto     echo = main.addActor<Echoer>(0);
-    main.addActor<GuardClient>(0, breaker, echo, 3);
+    main.addActor<GuardClient>(0, breaker, echo, 3, kRecoveryAskTimeout);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -477,7 +481,7 @@ TEST(ActorAskGuarded, TripsOpenThenFailsFast) {
     auto     breaker = std::make_shared<qb::CircuitBreaker>(2u, 10s); // opens after 2 failures
     qb::Main main;
     auto     silent = main.addActor<SilentMarket>(0);
-    main.addActor<GuardClient>(0, breaker, silent, 4); // 2 timeouts trip it, next 2 fail fast
+    main.addActor<GuardClient>(0, breaker, silent, 4, kAskTimeout); // 2 timeouts trip it, next 2 fail fast
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -625,7 +629,7 @@ public:
         auto t = _target;
         spawn([b, t](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             try {
-                co_await qb::ask_guarded(ctx, b, t, Ping{0}, 500ms); // long wait -> killed first
+                co_await qb::ask_guarded(ctx, b, t, Ping{0}, 60s); // long wait -> killed first
             } catch (const qb::io::async::cancelled_error &) {
                 g_guard_cancelled.store(true);
             }
@@ -764,9 +768,9 @@ public:
             }
             g_foreign_cancel_ran.store(true);
         });
-        spawn([b](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> { // B: someone else's trial
-            const auto now = qb::detail::mono_nanos();                      // the breaker's clock: the one ask_guarded reads (since 3.4)
-            b->on_failure(now);                                             // open
+        spawn([b](qb::ScopedCoroContext) -> qb::io::async::task<void> { // B: someone else's trial
+            const auto now = qb::detail::mono_nanos();                  // the breaker's clock: the one ask_guarded reads (since 3.4)
+            b->on_failure(now);                                         // open
             EXPECT_TRUE(b->allow(now + static_cast<std::uint64_t>(std::chrono::nanoseconds(10s).count()))); // half-open
             co_return;
         });
@@ -868,10 +872,11 @@ namespace {
 std::atomic<bool>          g_killed_trial_ran{false};
 std::atomic<bool>          g_killed_trial_cancelled{false};
 std::atomic<bool>          g_killed_trial_refused{false}; // the guarded ask was refused: it never was the trial
-std::atomic<std::uint64_t> g_killed_trial_asked_at{0};    // the breaker's clock just before the guarded ask, ns
+std::atomic<std::uint64_t> g_killed_trial_killed_at{0};   // the breaker's clock just before the kill, ns
 } // namespace
 
-// Opens the breaker on a reading a cooldown old, so the guarded ask is the half-open trial; the driver kills it.
+// Opens the breaker on a reading a cooldown old, so the guarded ask is the half-open trial, then kills itself with the
+// trial in flight.
 class KilledTrialClient : public qb::Actor {
     std::shared_ptr<qb::CircuitBreaker> _breaker;
     qb::ActorId                         _target;
@@ -887,15 +892,19 @@ public:
         auto t = _target;
         spawn([b, t](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             b->on_failure(qb::detail::mono_nanos() - static_cast<std::uint64_t>(std::chrono::nanoseconds(10s).count())); // open, cooldown over
-            g_killed_trial_asked_at.store(qb::detail::mono_nanos());
             try {
-                (void) co_await qb::ask_guarded(ctx, b, t, Ping{1}, 10s); // the trial; the silent target never answers
+                (void) co_await qb::ask_guarded(ctx, b, t, Ping{1}, 60s); // the trial; the silent target never answers
             } catch (const qb::io::async::cancelled_error &) {
                 g_killed_trial_cancelled.store(true);
             } catch (const qb::circuit_open_error &) {
                 g_killed_trial_refused.store(true);
             }
             g_killed_trial_ran.store(true);
+        });
+        spawn([](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> { // spawned second: the trial is out when it sleeps
+            co_await ctx.sleep(kKillAfter);
+            g_killed_trial_killed_at.store(qb::detail::mono_nanos());
+            ctx.push<qb::KillEvent>();
         });
         co_return true;
     }
@@ -905,16 +914,37 @@ public:
     }
 };
 
+// Ends the run once the killed trial has unwound, or after 30 s.
+class StopOnceTheTrialUnwound
+    : public qb::Actor
+    , public qb::ICallback {
+    const qb::mono_time _give_up = qb::mono_now() + 30s;
+
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        registerCallback(*this);
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) override {
+        if (g_killed_trial_ran.load() || qb::mono_now() >= _give_up) {
+            broadcast<qb::KillEvent>();
+            unregisterCallback();
+        }
+    }
+};
+
 TEST(ActorAskGuarded, AKilledHalfOpenTrialReArmsTheCooldownOnTheBreakersClock) {
     g_killed_trial_ran.store(false);
     g_killed_trial_cancelled.store(false);
     g_killed_trial_refused.store(false);
-    g_killed_trial_asked_at.store(0);
+    g_killed_trial_killed_at.store(0);
     auto     breaker = std::make_shared<qb::CircuitBreaker>(1u, 10s);
     qb::Main main;
     auto     silent = main.addActor<SilentMarket>(0);
-    auto     client = main.addActor<KilledTrialClient>(0, breaker, silent);
-    main.addActor<KillThenStopHelper<>>(0, client, kKillAfter, kStopAfter);
+    main.addActor<KilledTrialClient>(0, breaker, silent);
+    main.addActor<StopOnceTheTrialUnwound>(0);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -925,10 +955,11 @@ TEST(ActorAskGuarded, AKilledHalfOpenTrialReArmsTheCooldownOnTheBreakersClock) {
     EXPECT_FALSE(breaker->allow(qb::detail::mono_nanos()))
         << "admitted well inside the re-armed 10 s cooldown: the release did not re-arm it from a reading of the breaker's clock";
     // The admission is the cooldown's start too (QB-1264): a release stamped before the kill -- with the admission, or any
-    // older reading -- leaves the cooldown running from the admission, which only a reading taken at the kill passes.
-    auto const asked_at = g_killed_trial_asked_at.load();
-    ASSERT_NE(asked_at, 0u);
-    EXPECT_FALSE(breaker->allow(asked_at + static_cast<std::uint64_t>(std::chrono::nanoseconds(10s + kKillAfter / 2).count())))
+    // older reading -- leaves the cooldown running from the admission: a cooldown after the kill, less a nanosecond, only a
+    // reading taken at the kill still refuses.
+    auto const killed_at = g_killed_trial_killed_at.load();
+    ASSERT_NE(killed_at, 0u);
+    EXPECT_FALSE(breaker->allow(killed_at + static_cast<std::uint64_t>(std::chrono::nanoseconds(10s).count()) - 1))
         << "the cooldown ran from the admission: the release was not stamped with a reading taken at the kill";
     EXPECT_TRUE(breaker->allow(qb::detail::mono_nanos() + static_cast<std::uint64_t>(std::chrono::nanoseconds(10s).count())))
         << "a cooldown after the kill, the breaker admits a fresh trial: refused, the release was stamped on a clock ahead of the breaker's";

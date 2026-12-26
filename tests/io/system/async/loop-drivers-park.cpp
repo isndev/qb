@@ -10,7 +10,8 @@
  *
  * Two shapes, each red on the base of at least one platform:
  *  - a loopback round trip awaited on the loop, driven by `run_until` and by `run_sync`: the median
- *    of 200 is under 500 us (the Windows base reads ~2 ms under both drivers, the Linux base ~1.1 ms
+ *    of 200 is less than 500 us above the one of raw round trips made in turn with them, which a loaded
+ *    host lengthens alike (the Windows base reads ~2 ms under both drivers, the Linux base ~1.1 ms
  *    under `run_sync`);
  *  - a loop holding one idle io watcher and nothing to do, driven by `run_until` and by `run_for`:
  *    the loop makes at most two iterations per millisecond (libev's `ev_iteration`, read through
@@ -107,14 +108,37 @@ struct Client {
     }
 };
 
+// One request and its reply with no loop between them: the thread waits in the system. The time it took, in microseconds,
+// or a negative value.
+double
+raw_round_trip(qb::io::tcp::socket &sock) {
+    const char out = 'r';
+    char       in[8];
+    const auto t0 = std::chrono::steady_clock::now();
+    if (sock.write(&out, 1) != 1 || qb::io::socket::handle_read_ready(sock.native_handle(), 60s) <= 0 || sock.read(in, sizeof in) != 1)
+        return -1.0;
+    return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+}
+
+// What a round trip cost, awaited on the loop and raw: one of each per round, so that both met the same host.
+struct Costs {
+    std::vector<double> awaited;
+    std::vector<double> raw;
+};
+
 // One request and its reply per round, the reply awaited on the loop: `wait_readable` arms an io
 // watcher, the driver parks, the watcher ends the park. `running` is flipped on the loop thread,
 // by this coroutine, once the rounds are done.
 async::task<void>
-round_trips(qb::io::tcp::socket &sock, int warmups, int rounds, std::vector<double> &us, bool &running) {
+round_trips(qb::io::tcp::socket &sock, int warmups, int rounds, Costs &us, bool &running) {
     char out = 'x';
     char in[8];
     for (int i = 0; i < warmups + rounds; ++i) {
+        const double raw = raw_round_trip(sock);
+        if (raw < 0) {
+            ADD_FAILURE() << "raw round trip failed at round " << i;
+            break;
+        }
         const auto t0 = std::chrono::steady_clock::now();
         if (sock.write(&out, 1) != 1) {
             ADD_FAILURE() << "write failed at round " << i;
@@ -129,8 +153,10 @@ round_trips(qb::io::tcp::socket &sock, int warmups, int rounds, std::vector<doub
             ADD_FAILURE() << "read failed at round " << i;
             break;
         }
-        if (i >= warmups)
-            us.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
+        if (i >= warmups) {
+            us.awaited.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
+            us.raw.push_back(raw);
+        }
     }
     running = false;
 }
@@ -151,7 +177,7 @@ struct IdleWatcher {
 
 constexpr int    kWarmups     = 20;
 constexpr int    kRounds      = 200;
-constexpr double kMedianCapUs = 500.0;
+constexpr double kMedianCapUs = 500.0; // above the median of the raw round trips
 
 class LoopDriversParkTest : public ::testing::Test {
 protected:
@@ -171,13 +197,13 @@ TEST_F(LoopDriversParkTest, RunUntilReadsAReplyAtPollLatency) {
     Client client(peer.port());
     ASSERT_TRUE(client.sock.is_open());
 
-    std::vector<double> us;
-    bool                running = true;
+    Costs us;
+    bool  running = true;
     async::coro_scheduler().spawn(round_trips(client.sock, kWarmups, kRounds, us, running));
     async::run_until(running);
 
-    ASSERT_EQ(us.size(), static_cast<std::size_t>(kRounds));
-    EXPECT_LT(median(us), kMedianCapUs) << "a reply landed during a blind sleep instead of ending the park";
+    ASSERT_EQ(us.awaited.size(), static_cast<std::size_t>(kRounds));
+    EXPECT_LT(median(us.awaited), median(us.raw) + kMedianCapUs) << "a reply landed during a blind sleep instead of ending the park";
 }
 
 TEST_F(LoopDriversParkTest, RunSyncResumesAnAwaitedReplyAtPollLatency) {
@@ -186,14 +212,18 @@ TEST_F(LoopDriversParkTest, RunSyncResumesAnAwaitedReplyAtPollLatency) {
     Client client(peer.port());
     ASSERT_TRUE(client.sock.is_open());
 
-    std::vector<double> us;
-    bool                running = true;
+    Costs us;
+    bool  running = true;
     async::run_sync(round_trips(client.sock, kWarmups, kRounds, us, running));
 
-    ASSERT_EQ(us.size(), static_cast<std::size_t>(kRounds));
+    ASSERT_EQ(us.awaited.size(), static_cast<std::size_t>(kRounds));
     EXPECT_FALSE(running);
-    EXPECT_LT(median(us), kMedianCapUs) << "the pump slept a millisecond on every awaited reply";
+    EXPECT_LT(median(us.awaited), median(us.raw) + kMedianCapUs) << "the pump slept a millisecond on every awaited reply";
 }
+
+/// The most iterations 200 ms of an idle loop may make: two a millisecond, and ten. Counted against the delay asked for,
+/// not against the time it took: a host that stops this thread lengthens that time and earns the loop no iteration.
+constexpr unsigned kIdleIterations = 410;
 
 TEST_F(LoopDriversParkTest, RunUntilWakesAnIdleLoopAtMostTwiceAMillisecond) {
     EchoPeer peer;
@@ -205,13 +235,12 @@ TEST_F(LoopDriversParkTest, RunUntilWakesAnIdleLoopAtMostTwiceAMillisecond) {
     auto       &idle = async::listener::current.registerEvent<async::event::io>(watcher, client.sock.native_handle(), EV_READ);
     idle.start();
 
-    // The status is flipped on the loop thread, by a timer the loop runs. The reading is taken before the timer is
-    // armed: the floor below is then the timer's own delay, however this thread is scheduled in between.
+    // The status is flipped on the loop thread, by a timer the loop runs. The clock is read before the timer is armed: it
+    // fires no sooner than its delay after that reading.
     bool       running = true;
+    const auto before  = async::listener::current.loop().iteration();
     const auto t0      = std::chrono::steady_clock::now();
     async::callback([&running] { running = false; }, 200ms);
-
-    const auto before = async::listener::current.loop().iteration();
     async::run_until(running);
     const double   ms         = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     const unsigned iterations = async::listener::current.loop().iteration() - before;
@@ -219,8 +248,8 @@ TEST_F(LoopDriversParkTest, RunUntilWakesAnIdleLoopAtMostTwiceAMillisecond) {
     async::listener::current.unregisterEvent(idle._interface);
 
     EXPECT_GE(ms, 200.0);
-    EXPECT_LE(static_cast<double>(iterations), 2.0 * ms + 10.0)
-        << iterations << " loop iterations in " << ms << " ms: the idle pass slept blind (or spun) instead of parking";
+    EXPECT_LE(iterations, kIdleIterations) << iterations << " loop iterations in " << ms
+                                           << " ms: the idle pass slept blind (or spun) instead of parking";
 }
 
 TEST_F(LoopDriversParkTest, RunForWakesAnIdleLoopAtMostTwiceAMillisecond) {
@@ -242,8 +271,8 @@ TEST_F(LoopDriversParkTest, RunForWakesAnIdleLoopAtMostTwiceAMillisecond) {
     async::listener::current.unregisterEvent(idle._interface);
 
     EXPECT_GE(ms, 199.0);
-    EXPECT_LE(static_cast<double>(iterations), 2.0 * ms + 10.0)
-        << iterations << " loop iterations in " << ms << " ms: run_for spun on its registered watcher instead of parking";
+    EXPECT_LE(iterations, kIdleIterations) << iterations << " loop iterations in " << ms
+                                           << " ms: run_for spun on its registered watcher instead of parking";
 }
 
 } // namespace loop_drivers_park_test

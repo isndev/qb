@@ -128,7 +128,7 @@ TEST_F(SchedulerStress, RapidSpawnAndDestroyLeavesSchedulerEmptyAfterClear) {
 
     for (int i = 0; i < count; ++i) {
         coro_scheduler().spawn([]() -> task<void> {
-            co_await sleep(100ms); // long sleep — none will complete in the test window
+            co_await sleep(1h); // none completes, however long the host stops this thread
         });
     }
 

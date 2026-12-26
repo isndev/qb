@@ -552,6 +552,10 @@ TEST_F(CoroutineCombinators, WhenAnyResultStructuredBinding) {
 // coro_with_timeout
 // =============================================================================
 
+// A timeout no run of the case reaches: due in the same turn of the loop as the operation's own sleep, a timeout answers
+// first, whatever finished before it.
+constexpr std::chrono::milliseconds never_within_the_case = std::chrono::hours{1};
+
 TEST_F(CoroutineCombinators, TimeoutSuccessReturnsResult) {
     std::atomic<bool> done{false};
     coro_scheduler().spawn([&]() -> task<void> {
@@ -560,7 +564,7 @@ TEST_F(CoroutineCombinators, TimeoutSuccessReturnsResult) {
                 co_await sleep(30ms);
                 co_return 42;
             }(),
-            200ms);
+            never_within_the_case);
         EXPECT_EQ(result, 42);
         done.store(true);
     });
@@ -600,7 +604,7 @@ TEST_F(CoroutineCombinators, TimeoutVoidSuccess) {
             co_await sleep(20ms);
             ran.store(true);
         };
-        co_await coro_with_timeout(op(), 200ms);
+        co_await coro_with_timeout(op(), never_within_the_case);
         done.store(true);
     });
 
@@ -632,14 +636,15 @@ TEST_F(CoroutineCombinators, TimeoutVoidThrowsWhenOperationTooSlow) {
 TEST_F(CoroutineCombinators, TimeoutAbandonsButDoesNotInterruptSlowOperation) {
     // ADDED: when the timeout fires, the caller gets timeout_error but the
     // inner operation is NOT cancelled — it keeps running in the background to completion and
-    // its result is dropped. We observe that the inner side-effect still fires after the
-    // throw, proving "abandoned, not interrupted".
+    // its result is dropped. The operation waits on a gate that the case opens once the throw is
+    // read, so it is unfinished then, and finishes afterwards: "abandoned, not interrupted".
+    channel<int>      gate(1);
     std::atomic<bool> caught{false};
     std::atomic<bool> inner_finished{false};
     std::atomic<bool> done{false};
 
-    auto op = [&inner_finished]() -> task<int> {
-        co_await sleep(60ms); // outlives the 20ms timeout
+    auto op = [&inner_finished, &gate]() -> task<int> {
+        (void) co_await gate.recv(); // outlives the timeout: only the case opens it
         inner_finished.store(true);
         co_return 7;
     };
@@ -659,7 +664,9 @@ TEST_F(CoroutineCombinators, TimeoutAbandonsButDoesNotInterruptSlowOperation) {
     EXPECT_TRUE(caught.load());
     EXPECT_FALSE(inner_finished.load()) << "the slow op must still be running when the timeout throws";
 
-    // The abandoned operation keeps running and finishes on its own afterwards.
+    // The abandoned operation still waits at its gate, and finishes once that opens.
+    ASSERT_EQ(gate.waiter_census().receivers, 1u) << "the timeout took the operation off its gate: interrupted, not abandoned";
+    ASSERT_TRUE(gate.try_send(1));
     EXPECT_TRUE(pump_until([&] { return inner_finished.load(); }))
         << "the abandoned inner operation must run to completion in the background (not be interrupted)";
 }
@@ -989,7 +996,7 @@ TEST_F(CoroutineCombinators, TimeoutInnerThrowsBeforeDeadlinePropagates) {
                     throw std::runtime_error("inner boom");
                     co_return 0;
                 }(),
-                500ms); // generous timeout → the inner failure wins the race, not the timer
+                never_within_the_case); // the inner failure alone ends the wait, never the timer
             ADD_FAILURE() << "expected the inner exception";
         } catch (const timeout_error &) {
             ADD_FAILURE() << "an inner failure before the deadline must NOT be reclassified as a timeout";
@@ -1017,7 +1024,7 @@ TEST_F(CoroutineCombinators, TimeoutVoidInnerThrowsBeforeDeadlinePropagates) {
                     co_await sleep(10ms);
                     throw std::runtime_error("inner void boom");
                 }(),
-                500ms);
+                never_within_the_case);
             ADD_FAILURE() << "expected the inner exception";
         } catch (const timeout_error &) {
             ADD_FAILURE() << "an inner failure before the deadline must NOT be reclassified as a timeout";

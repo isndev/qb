@@ -69,7 +69,7 @@ namespace {
 
 // Drive the server-side TLS handshake to completion (or a bounded failure) under a wall-clock deadline.
 void
-drive_server_handshake(qb::io::tcp::ssl::socket &socket, std::chrono::milliseconds timeout = 5s) {
+drive_server_handshake(qb::io::tcp::ssl::socket &socket, std::chrono::milliseconds timeout = 30s) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (!socket.handshake_complete() && std::chrono::steady_clock::now() < deadline) {
         const int status = socket.handshake_status();
@@ -149,7 +149,7 @@ TEST(SslContextHandshake, VerifyingContextRejectsSelfSignedServer) {
         server_ready = true;
         if (!qb::io::test::accept_within(listener, server_socket))
             return;
-        drive_server_handshake(server_socket, 3s); // will fault on the client's verify abort — bounded
+        drive_server_handshake(server_socket); // will fault on the client's verify abort — bounded
     });
     const qb::io::test::thread_joiner server_joiner{server_thread};
 

@@ -91,6 +91,13 @@ inline constexpr std::string_view LAST = "LAST-BYTES-GOAWAY";
 
 using steady = std::chrono::steady_clock;
 
+/// The bound of a wait for what must come: one only a hang reaches.
+inline constexpr std::chrono::milliseconds kHangBound{30000};
+
+/// The passes a wait still runs once its bound has elapsed, and the least a quiet window runs, whatever the clock says:
+/// a thread its host stopped for all of that time has run none in it.
+inline constexpr int kPassesAtLeast = 20;
+
 inline double
 ms_since(steady::time_point since) {
     return std::chrono::duration<double, std::milli>(steady::now() - since).count();
@@ -435,8 +442,10 @@ public:
     /// twice -- a case that ends its fixture's census, and the TearDown that ends it again --, a census says each of
     /// its notes, and judges each descriptor the start saw gone, once: a later end judges what is left open, and says
     /// only what no end of it said (Huly QB-1283).
+    /// @param longest_pause_ms The last of the pauses, each twice the one before, after which a descriptor still open is
+    ///        called left open: 255 ms in all by default, for a case that leaves one on purpose.
     [[nodiscard]] Verdict
-    end() const {
+    end(const int longest_pause_ms = 128) const {
         Verdict verdict;
         if (!_known)
             return verdict;
@@ -479,7 +488,7 @@ public:
         });
         verdict.closed = std::move(closed);
         int waited_ms  = 0;
-        for (int pause_ms = 1; !opened.empty() && pause_ms <= 128; pause_ms *= 2) {
+        for (int pause_ms = 1; !opened.empty() && pause_ms <= longest_pause_ms; pause_ms *= 2) {
             std::this_thread::sleep_for(std::chrono::milliseconds(pause_ms));
             waited_ms += pause_ms;
             for (auto it = opened.begin(); it != opened.end();) {
@@ -534,10 +543,11 @@ private:
 /// The census's verdict as expectations of the running test: a failure that names every descriptor left open, one that
 /// names every descriptor of the process closed under the case, and for what was another thread's -- or closed and not
 /// judged -- a line on the output, and in the test's properties, that fails nothing. qb's CI counts those lines after
-/// each run of the suite (a passing test's output is in CTest's log alone).
+/// each run of the suite (a passing test's output is in CTest's log alone). Another thread's descriptor has eight seconds
+/// to close, looked at as they pass: a host may stop the thread that holds it.
 inline void
 expect_no_descriptor_left(DescriptorCensus const &census, const char *what = "the case left a descriptor open") {
-    const DescriptorCensus::Verdict verdict = census.end();
+    const DescriptorCensus::Verdict verdict = census.end(4096);
     if (!verdict.note.empty()) {
         std::cout << "[   NOTE   ] the descriptor census: " << verdict.note << std::endl;
         ::testing::Test::RecordProperty("descriptor_census", verdict.note);
@@ -546,17 +556,17 @@ expect_no_descriptor_left(DescriptorCensus const &census, const char *what = "th
     EXPECT_TRUE(verdict.closed.empty()) << "the case closed a descriptor that is not its own:" << verdict.closed;
 }
 
-/// Runs the loop without blocking for `how_long`, a millisecond between passes -- and one pass at least: every caller
-/// is a window, "let it happen" or "what must not happen did not", and a window in which no pass ran proves nothing
-/// either way. A host that stalled past `how_long` before the first look at the clock ran none
+/// Runs the loop without blocking for `how_long`, a millisecond between passes -- and `kPassesAtLeast` passes at least:
+/// every caller is a window, "let it happen" or "what must not happen did not", and a window in which no pass ran
+/// proves nothing either way. A host that stalled past `how_long` before the first look at the clock ran none
 /// (Huly QB-1283).
 inline void
 pump(std::chrono::milliseconds how_long) {
     const auto until = steady::now() + how_long;
-    do {
+    for (int pass = 0; pass < kPassesAtLeast || steady::now() < until; ++pass) {
         qb::io::async::run(EVRUN_NOWAIT);
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    } while (steady::now() < until);
+    }
 }
 
 /// How many events the loop dispatches in `passes` passes that do not block.
@@ -578,16 +588,19 @@ struct Read {
 };
 
 /**
- * @brief What `peer` reads within `budget`: up to a clean EOF, a reset or the budget.
+ * @brief What `peer` reads within `budget`: up to a clean EOF, a reset or the budget -- and `kPassesAtLeast` looks more.
+ *        A budget is named for a stream that stays open alone: an end that must come is given `kHangBound`.
  * @param pump_loop Whether the loop runs between the reads. False for a case whose point is that NO loop pass runs.
  */
 inline Read
-read_all(qb::io::tcp::socket &peer, std::chrono::milliseconds budget, bool pump_loop = true) {
+read_all(qb::io::tcp::socket &peer, std::chrono::milliseconds budget = kHangBound, bool pump_loop = true) {
     peer.set_nonblocking(true);
     Read                   out;
     const auto             deadline = steady::now() + budget;
     std::array<char, 4096> buffer{};
-    do {
+    for (int late = 0; late <= kPassesAtLeast;) {
+        if (steady::now() >= deadline)
+            ++late;
         if (pump_loop)
             qb::io::async::run(EVRUN_NOWAIT);
         const int n = peer.read(buffer.data(), buffer.size());
@@ -607,7 +620,7 @@ read_all(qb::io::tcp::socket &peer, std::chrono::milliseconds budget, bool pump_
             return out;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    } while (steady::now() < deadline);
+    }
     return out;
 }
 
@@ -725,29 +738,26 @@ connect_pair(Client &client, Pair &pair) {
     client.start();
 }
 
-/// Runs the loop until `client` has been disposed (both hooks ran: they run in the same `dispose()`).
-[[nodiscard]] inline bool
-pump_until_disposed(Client const &client, std::chrono::milliseconds budget = std::chrono::milliseconds(5000)) {
-    const auto deadline = steady::now() + budget;
-    while (client.dispose_events == 0u && steady::now() < deadline) {
-        qb::io::async::run(EVRUN_NOWAIT);
-        if (client.dispose_events == 0u)
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    return client.dispose_events != 0u;
-}
-
-/// Runs the loop until `pred()` or the budget.
+/// Runs the loop until `pred()` or the budget -- and `kPassesAtLeast` passes more, each looked at, before it is given up.
 template <typename Pred>
 [[nodiscard]] inline bool
-pump_while_not(Pred &&pred, std::chrono::milliseconds budget = std::chrono::milliseconds(5000)) {
+pump_while_not(Pred &&pred, std::chrono::milliseconds budget = kHangBound) {
     const auto deadline = steady::now() + budget;
-    while (!pred() && steady::now() < deadline) {
+    for (int late = 0; !pred();) {
+        if (steady::now() >= deadline && ++late > kPassesAtLeast)
+            return false;
         qb::io::async::run(EVRUN_NOWAIT);
-        if (!pred())
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (pred())
+            return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    return pred();
+    return true;
+}
+
+/// Runs the loop until `client` has been disposed (both hooks ran: they run in the same `dispose()`).
+[[nodiscard]] inline bool
+pump_until_disposed(Client const &client) {
+    return pump_while_not([&client] { return client.dispose_events != 0u; });
 }
 
 /**

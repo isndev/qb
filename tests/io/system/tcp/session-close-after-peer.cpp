@@ -225,10 +225,10 @@ protected:
     }
 
     /// The session lingers, then is asked for a write pass with nothing queued: `ready_to_write()`, or a `publish()`
-    /// with no operand; 100 passes of its loop a millisecond apart follow.
+    /// with no operand; 100 ms of passes of its loop follow, a millisecond apart.
     void
     lingering_session_asked_for_a_write_pass(bool empty_publish) {
-        state.linger = 5s;
+        state.linger = 60s;
         ASSERT_NO_FATAL_FAILURE(open());
         ASSERT_EQ(peer.write("cad\n", 4), 4);
         ASSERT_TRUE(qb::io::test::pump_until([&] { return session_lingering(); })) << "the session never lingered";
@@ -239,11 +239,7 @@ protected:
             else
                 session->ready_to_write();
         }
-        const auto until = steady::now() + 100ms;
-        while (steady::now() < until) {
-            qb::io::async::run(EVRUN_NOWAIT);
-            std::this_thread::sleep_for(1ms);
-        }
+        pump(100ms);
         EXPECT_EQ(state.eos, 1) << "a lingering session was told eos at every pass of its loop";
         EXPECT_TRUE(session_lingering()) << "the session stopped lingering";
         EXPECT_EQ(state.disconnected, 0);
@@ -262,22 +258,30 @@ protected:
     /// The session lingers with a bound of `bound`; `ask` is made of it -- nothing, `ready_to_write()`, an empty
     /// `publish()`. With `away`, the test's thread then stays away from the loop past the bound -- a handler that takes
     /// long, a loaded host --: the bound's event and the writability asked for come as ONE dispatch.
-    /// With `run_to_end`, the loop then runs until the session ends, 2 s at most.
+    /// With `run_to_end`, the loop then runs until the session ends.
+    /// A linger may elapse in the very step of the loop that began it, on a host that stops this thread there: the session
+    /// is gone before it is seen lingering, and another is opened, five times at most.
     template <typename Ask>
     void
     lingering_session_asked(Ask &&ask, bool away, std::chrono::milliseconds bound = 100ms, bool run_to_end = true) {
-        state        = State{};
-        state.linger = bound;
-        ASSERT_NO_FATAL_FAILURE(open());
-        ASSERT_EQ(peer.write("cad\n", 4), 4);
-        ASSERT_TRUE(qb::io::test::pump_until([&] { return session_lingering(); })) << "the session never lingered";
+        for (int time = 1;; ++time) {
+            state        = State{};
+            state.linger = bound;
+            ASSERT_NO_FATAL_FAILURE(open());
+            ASSERT_EQ(peer.write("cad\n", 4), 4);
+            ASSERT_TRUE(qb::io::test::pump_until([&] { return session_lingering() || state.destroyed != 0; })) << "the session never lingered";
+            if (state.destroyed == 0 || time == 5)
+                break;
+            next_shape();
+        }
+        ASSERT_TRUE(session_lingering()) << "the session never lingered";
         ASSERT_EQ(state.eos, 1) << "the delivery's own eos was not told: the case proves nothing";
         for (auto &[id, session] : server->sessions())
             ask(*session);
         if (away)
             std::this_thread::sleep_for(bound + 150ms); // past the bound, the loop not run
         if (run_to_end)
-            static_cast<void>(pump_while_not([&] { return state.destroyed == 1; }, 2000ms));
+            static_cast<void>(pump_while_not([&] { return state.destroyed == 1; }));
     }
 
     /// The case's connection ended, the next shape of a case gets a server and a peer of its own.
@@ -688,7 +692,7 @@ using namespace session_close_after_peer_test;
 // Closing the descriptor with the session answers that write with a reset, and on Windows the reset drops our last
 // bytes before the peer reads them.
 TEST_F(SessionCloseAfterPeer, ASessionThatEndsItsOwnConnectionIsReleasedAtOnceAndItsDescriptorClosesAfterThePeer) {
-    state.linger = 10s; // a session that waited for its peer could not be released within the pump below
+    state.linger = 60s; // a session that waited for its peer could not be released within the pump below
     ASSERT_NO_FATAL_FAILURE(open());
     ASSERT_EQ(peer.write("bye\n", 4), 4);
     ASSERT_TRUE(qb::io::test::pump_until([&] { return state.destroyed == 1; })) << "the session was not released at once";
@@ -700,7 +704,7 @@ TEST_F(SessionCloseAfterPeer, ASessionThatEndsItsOwnConnectionIsReleasedAtOnceAn
     pump(300ms); // a reset, had the close sent one, has reached the peer
     EXPECT_EQ(peer.write("again", 5), 5) << "the peer's write after our EOF failed";
     pump(300ms); // and the reset that write would draw from a closed socket
-    const Read got = read_all(peer, 1000ms);
+    const Read got = read_all(peer);
     EXPECT_EQ(got.received, LAST) << "our last bytes were lost";
     EXPECT_EQ(got.end, "EOF") << "then a clean EOF, not a reset (error " << got.error << ")";
 
@@ -712,22 +716,13 @@ TEST_F(SessionCloseAfterPeer, ASessionThatEndsItsOwnConnectionIsReleasedAtOnceAn
 // A session that lingered through close_after_deliver() until its bound has had its wait for the peer: it closes with
 // the session, it is not handed to the loop for a second one.
 TEST_F(SessionCloseAfterPeer, ASessionThatLingeredToItsBoundIsNotHandedToTheLoop) {
-    state.linger = 300ms;
-    ASSERT_NO_FATAL_FAILURE(open());
-    ASSERT_EQ(peer.write("cad\n", 4), 4);
-    ASSERT_TRUE(qb::io::test::pump_until(
-        [&] {
-            state.lingering_seen = state.lingering_seen || session_lingering();
-            return state.destroyed == 1;
-        },
-        5000ms))
-        << "the lingering session was never released";
+    ASSERT_NO_FATAL_FAILURE(lingering_session_asked([](auto &) {}, false, 300ms)); // seen lingering, asked nothing, run to its end
+    ASSERT_EQ(state.destroyed, 1) << "the lingering session was never released";
     SCOPED_TRACE("released " + std::to_string(state.destroyed_ms) + " ms after the command, linger 300 ms");
-    EXPECT_TRUE(state.lingering_seen) << "the session never lingered: the case proves nothing";
     EXPECT_GE(state.destroyed_ms, 250.) << "the linger ended before its bound";
     EXPECT_EQ(state.closing_at_destruction, 0u) << "a session that had lingered was handed to the loop: a second wait";
     EXPECT_FALSE(descriptor_open(state.handle)) << "the descriptor outlived the linger";
-    const Read got = read_all(peer, 300ms);
+    const Read got = read_all(peer);
     EXPECT_EQ(got.received, LAST);
     EXPECT_EQ(got.end, "EOF");
 }
@@ -736,7 +731,7 @@ TEST_F(SessionCloseAfterPeer, ASessionThatLingeredToItsBoundIsNotHandedToTheLoop
 // released; the kill's writability ran the drain's end again, which told a second `eos` for nothing written (that
 // second `eos` was told too before a killed watcher ended its object: the session was then never released).
 TEST_F(SessionCloseAfterPeer, ALingeringSessionTheLoopKillsIsToldOneEosAndTheKillsError) {
-    state.linger = 5s;
+    state.linger = 60s;
     ASSERT_NO_FATAL_FAILURE(open());
     ASSERT_EQ(peer.write("cad\n", 4), 4);
     ASSERT_TRUE(qb::io::test::pump_until([&] { return session_lingering(); })) << "the session never lingered";
@@ -800,12 +795,8 @@ TEST_F(SessionCloseAfterPeer, ALingeringSessionWhoseBoundElapsesWhileItsLoopIsAw
 TEST_F(SessionCloseAfterPeer, ALingeringSessionAskedAtEveryPassEndsAtItsBound) {
     for (const int period : {1, 10, 100}) {
         SCOPED_TRACE("asked every " + std::to_string(period) + " pass(es)");
-        state        = State{};
-        state.linger = 100ms;
-        ASSERT_NO_FATAL_FAILURE(open());
-        ASSERT_EQ(peer.write("cad\n", 4), 4);
-        ASSERT_TRUE(qb::io::test::pump_until([&] { return session_lingering(); })) << "the session never lingered";
-        const auto until  = steady::now() + 1500ms;
+        ASSERT_NO_FATAL_FAILURE(lingering_session_asked([](auto &) {}, false, 100ms, false)); // lingers; asked below
+        const auto until  = steady::now() + kHangBound;
         int        passes = 0;
         while (steady::now() < until && state.destroyed == 0) {
             if (passes % period == 0)
@@ -861,11 +852,11 @@ TEST_F(SessionCloseAfterPeer, ALingeringSessionAskedOnceIsDispatchedNoMoreUntilI
 }
 
 TEST_F(SessionCloseAfterPeer, ASessionWhoseLingerThePeerEndedIsNotHandedToTheLoop) {
-    state.linger = 5s;
+    state.linger = 60s;
     ASSERT_NO_FATAL_FAILURE(open());
     ASSERT_EQ(peer.write("cad\n", 4), 4);
     ASSERT_TRUE(qb::io::test::pump_until([&] { return session_lingering(); })) << "the session never lingered";
-    const Read got = read_all(peer, 500ms);
+    const Read got = read_all(peer);
     EXPECT_EQ(got.received, LAST);
     EXPECT_EQ(got.end, "EOF");
     peer.close();
@@ -1154,7 +1145,7 @@ TEST_F(SessionCloseAfterPeer, ASessionStillHeldAfterItsDisposeIsNotDispatched) {
     EXPECT_EQ(events, 0u) << "a disposed session that is still held was dispatched " << events << " time(s) in 200 idle loop passes";
     EXPECT_FALSE(held->transport().is_open()) << "the held session still owns the descriptor it gave to the loop";
 
-    const Read got = read_all(peer, 1000ms);
+    const Read got = read_all(peer);
     EXPECT_EQ(got.received, LAST);
     EXPECT_EQ(got.end, "EOF");
     peer.close();
@@ -1227,7 +1218,7 @@ TEST_F(SessionCloseAfterPeer, CloseAfterDeliverLetsAPeerThatIsStillSendingReadTh
     EXPECT_EQ(accepted, upload) << "the peer could not finish its upload (error " << write_error << ")";
     EXPECT_EQ(write_error, 0) << "a write of the peer failed: the session reset it";
 
-    const Read got = read_all(peer, 5000ms);
+    const Read got = read_all(peer);
     EXPECT_EQ(got.received, reply()) << "the peer did not read the whole reply";
     EXPECT_EQ(got.end, "EOF") << "the reply did not end with a clean EOF (error " << got.error << ")";
     EXPECT_EQ(state.disconnected, 0) << "the session ended while its peer was still open, before its bound";
@@ -1274,17 +1265,18 @@ TEST_F(HeldBaseSession, AHeldOutputSessionIsNotDispatchedAfterItsDispose) {
 }
 
 // Huly QB-1284, on plain TCP: a lingering session asked for a write pass at every
-// pass of its loop reads its peer as one not asked does -- its peer's close ends it as it ends the control, well before
-// its bound, and a peer still sending is read.
+// pass of its loop reads its peer as one not asked does -- its peer's close ends it as it ends the control, with a
+// bound of a minute still to come, and a peer still sending is read. What the two take is compared in passes of the
+// loop, which a host that stops this thread adds nothing to.
 TEST_F(SessionCloseAfterPeer, ALingeringSessionAskedAtEveryPassEndsAtItsPeersCloseAsTheUnaskedOneDoes) {
-    long long took[2] = {-1, -1};
+    int took[2] = {-1, -1};
     for (const bool asked : {false, true}) {
         SCOPED_TRACE(asked ? "asked at every pass" : "control: not asked");
-        ASSERT_NO_FATAL_FAILURE(lingering_session_asked([](auto &) {}, false, 1500ms, false));
-        ASSERT_EQ(peer.disconnect(), 0); // its FIN
-        const auto begun  = steady::now();
+        ASSERT_NO_FATAL_FAILURE(lingering_session_asked([](auto &) {}, false, 60s, false));
+        ASSERT_EQ(peer.disconnect(), 0);                // its FIN
+        const auto until  = steady::now() + kHangBound; // half its bound: only the peer's close ends it before
         int        passes = 0;
-        while (steady::now() < begun + 3000ms && state.destroyed == 0) {
+        while (steady::now() < until && state.destroyed == 0) {
             if (asked)
                 for (auto &[id, session] : server->sessions())
                     session->ready_to_write();
@@ -1292,25 +1284,26 @@ TEST_F(SessionCloseAfterPeer, ALingeringSessionAskedAtEveryPassEndsAtItsPeersClo
             ++passes;
             std::this_thread::sleep_for(1ms);
         }
-        took[asked] = std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - begun).count();
-        std::cout << "[ LINGER   ] bound 1500 ms, the peer's FIN, " << (asked ? "asked at every pass" : "not asked") << ": ended after "
-                  << took[asked] << " ms, " << passes << " passes\n";
-        EXPECT_EQ(state.destroyed, 1);
+        took[asked] = passes;
+        std::cout << "[ LINGER   ] bound 60 s, the peer's FIN, " << (asked ? "asked at every pass" : "not asked") << ": "
+                  << (state.destroyed == 1 ? "ended" : "NOT ended") << " after " << passes << " passes\n";
+        EXPECT_EQ(state.destroyed, 1) << "the session was deaf to its peer's close";
         next_shape();
     }
-    EXPECT_LT(took[1], 750) << "the session was deaf to its peer's close until its bound";
-    EXPECT_LE(took[1], std::max(10 * took[0], 100LL)) << "asked, it ended long after the control (" << took[0] << " ms)";
+    EXPECT_LE(took[1], std::max(10 * took[0], 100)) << "asked, it ended long after the control (" << took[0] << " passes)";
 }
 
 TEST_F(SessionCloseAfterPeer, ALingeringSessionAskedAtEveryPassReadsAPeerStillSending) {
-    std::size_t sent[2] = {0, 0};
+    // More than the two sockets' buffers hold: a session that does not read its peer never takes it.
+    constexpr std::size_t enough = std::size_t{64} << 20;
     for (const bool asked : {false, true}) {
         SCOPED_TRACE(asked ? "asked at every pass" : "control: not asked");
-        ASSERT_NO_FATAL_FAILURE(lingering_session_asked([](auto &) {}, false, 5000ms, false));
+        ASSERT_NO_FATAL_FAILURE(lingering_session_asked([](auto &) {}, false, 60s, false));
         ASSERT_EQ(peer.set_nonblocking(true), 0);
         const std::string chunk(std::size_t{16} << 10, 'u');
-        const auto        until = steady::now() + 400ms;
-        while (steady::now() < until && state.destroyed == 0) {
+        const auto        until = steady::now() + kHangBound;
+        std::size_t       sent  = 0;
+        while (sent < enough && steady::now() < until && state.destroyed == 0) {
             if (asked)
                 for (auto &[id, session] : server->sessions())
                     session->ready_to_write();
@@ -1319,15 +1312,15 @@ TEST_F(SessionCloseAfterPeer, ALingeringSessionAskedAtEveryPassReadsAPeerStillSe
                 const auto n = peer.write(chunk.data(), chunk.size());
                 if (n <= 0)
                     break;
-                sent[asked] += static_cast<std::size_t>(n);
+                sent += static_cast<std::size_t>(n);
             }
         }
-        std::cout << "[ LINGER   ] bound 5 s, the peer still sending for 400 ms, " << (asked ? "asked at every pass" : "not asked")
-                  << ": the peer sent " << sent[asked] << " octets\n";
+        std::cout << "[ LINGER   ] bound 60 s, the peer still sending, " << (asked ? "asked at every pass" : "not asked") << ": the peer sent "
+                  << sent << " octets\n";
         EXPECT_EQ(state.destroyed, 0) << "the session ended before its bound with its peer still sending";
+        EXPECT_GE(sent, enough) << "the session does not read its peer: the peer's sends stopped";
         next_shape();
     }
-    EXPECT_GE(sent[1], sent[0] / 10) << "asked at every pass, the session read a tenth of what the control read";
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

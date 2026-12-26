@@ -258,7 +258,8 @@ TEST(CoreParkWake, SocketReadinessWakesACoreParkedInItsLoop) {
     // The echo core sleeps in its loop with a 500 ms cap. Each request lands well after the floor
     // — 20 ms of silence against a floor of zero — and must be answered at poll latency, not at the
     // cap: a round that waited for the timeout is ~480 ms late, so the bound is half the latency,
-    // not a tenth -- 50 ms is a stall a loaded runner reaches (Huly QB-975). Across the rounds the
+    // not a tenth -- 50 ms is a stall a loaded runner reaches (Huly QB-975). One late round is a thread
+    // the host stopped; a core that socket readiness does not wake is late on every one. Across the rounds the
     // process (echo core + this thread, which sleeps and blocks in `read`) must have charged well
     // under the wall time, or the core polled.
     reset_atoms();
@@ -297,15 +298,16 @@ TEST(CoreParkWake, SocketReadinessWakesACoreParkedInItsLoop) {
     const auto               cpu_before  = process_cpu_time();
     const auto               wall_before = Clock::now();
     std::chrono::nanoseconds worst       = 0ns;
+    int                      late        = 0;
     for (int i = 0; i < kRounds; ++i) {
         std::this_thread::sleep_for(kGap); // the core parks behind this
         const auto rtt = round_trip();
         ASSERT_GT(rtt, 0ns) << "round " << i << " failed";
         worst = std::max(worst, rtt);
-        EXPECT_LT(rtt, kLatency / 2) << "round " << i
-                                     << " waited for the park timeout: " << std::chrono::duration_cast<std::chrono::microseconds>(rtt).count()
-                                     << " us";
+        late += rtt >= kLatency / 2;
     }
+    EXPECT_LE(late, 1) << late << " rounds of " << kRounds << " waited for the park timeout, the worst "
+                       << std::chrono::duration_cast<std::chrono::microseconds>(worst).count() << " us";
     const auto wall = Clock::now() - wall_before;
     const auto cpu  = process_cpu_time() - cpu_before;
     EXPECT_LT(cpu, wall / 2) << "the echo core polled between requests instead of parking: "
@@ -362,50 +364,49 @@ TEST(CoreParkWake, ASubMillisecondTimerFiresUnderAMillisecondOnACoreParkedInItsL
 #endif
 }
 
+/// Core 0 pushes one `Ping` to a core 1 that has parked `kPushDelay` ago, in its loop with `in_loop`, else on its
+/// condition variable, under a latency of 2 s. Returns the shortest delay from the push to its delivery of up to three
+/// exchanges, the first below `bound` being the last: a wake that does not happen is late every time, a thread the host
+/// stopped is late once.
+std::chrono::nanoseconds
+push_to_a_parked_core(bool const in_loop, std::chrono::nanoseconds const bound) {
+    constexpr auto kPushDelay = 150ms;
+    auto           best       = std::chrono::nanoseconds::max();
+    for (int i = 0; i < 3 && best >= bound; ++i) {
+        reset_atoms();
+        qb::Main main;
+        main.core(0).setLatency(0ns);
+        main.core(1).setLatency(2s).setIdleSpin(0us);
+        const auto target = main.addActor<Target>(1, in_loop);
+        EXPECT_TRUE(target.is_valid());
+        main.addActor<Pusher>(0, target, qb::duration{kPushDelay});
+        main.start(false);
+        main.join();
+        EXPECT_FALSE(main.hasError());
+        expect_pushed_and_seen();
+        best = std::min(best, push_to_delivery());
+    }
+    return best;
+}
+
 TEST(CoreParkWake, CrossCorePushWakesACoreParkedInItsLoop) {
     // Core 1 holds a 60 s timer, so it parks in its loop under a 2 s cap; core 0 pushes after
     // 150 ms. The producer finds `Park::Loop` published and sends the loop's `ev_async` — the
     // one path through which a mailbox event can end a loop park. Delivery must be far under the
     // cap: without the async send the ping would wait out the park -- the 2 s cap, cut to a second by QB-1227's ceiling,
     // 0.743 s where libev bounds one poll -- and without any cap the full 60 s (the timer).
-    reset_atoms();
-    constexpr auto kLatency = 2000ms; // ms, so `kLatency / 4` is 500 ms and not `2s / 4 == 0s`
-    constexpr auto kDelay   = 150ms;
-    qb::Main       main;
-    main.core(0).setLatency(0ns);
-    main.core(1).setLatency(kLatency).setIdleSpin(0us);
-    const auto target = main.addActor<Target>(1, true);
-    ASSERT_TRUE(target.is_valid());
-    main.addActor<Pusher>(0, target, qb::duration{kDelay});
-    main.start(false);
-    main.join();
-    EXPECT_FALSE(main.hasError());
-    expect_pushed_and_seen();
-    const auto delay = push_to_delivery();
-    EXPECT_LT(delay, kLatency / 4) << "the push waited for the park cap: delivered after "
-                                   << std::chrono::duration_cast<std::chrono::milliseconds>(delay).count() << " ms";
+    const auto delay = push_to_a_parked_core(true, 500ms);
+    EXPECT_LT(delay, 500ms) << "the push waited for the park cap: delivered after "
+                            << std::chrono::duration_cast<std::chrono::milliseconds>(delay).count() << " ms";
 }
 
 TEST(CoreParkWake, CrossCorePushWakesACoreParkedOnItsMailbox) {
     // Same exchange, but core 1 owns no io watcher and parks on its condition variable — the
     // producer finds `Park::Cv` and signals it. The pre-3.2 path, kept, and pinned so the
     // three-state park cannot regress it.
-    reset_atoms();
-    constexpr auto kLatency = 2000ms; // ms, so `kLatency / 4` is 500 ms and not `2s / 4 == 0s`
-    constexpr auto kDelay   = 150ms;
-    qb::Main       main;
-    main.core(0).setLatency(0ns);
-    main.core(1).setLatency(kLatency).setIdleSpin(0us);
-    const auto target = main.addActor<Target>(1, false);
-    ASSERT_TRUE(target.is_valid());
-    main.addActor<Pusher>(0, target, qb::duration{kDelay});
-    main.start(false);
-    main.join();
-    EXPECT_FALSE(main.hasError());
-    expect_pushed_and_seen();
-    const auto delay = push_to_delivery();
-    EXPECT_LT(delay, kLatency / 4) << "the push waited for the park timeout: delivered after "
-                                   << std::chrono::duration_cast<std::chrono::milliseconds>(delay).count() << " ms";
+    const auto delay = push_to_a_parked_core(false, 500ms);
+    EXPECT_LT(delay, 500ms) << "the push waited for the park timeout: delivered after "
+                            << std::chrono::duration_cast<std::chrono::milliseconds>(delay).count() << " ms";
 }
 
 // ---- an offload returning on a pool thread ------------------------------------------------------

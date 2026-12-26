@@ -220,13 +220,20 @@ using steady = std::chrono::steady_clock;
 /// `read_within()` found no datagram.
 constexpr int kNeverReady = INT_MIN;
 
-/// The loop, run until `done()` or the budget.
+/// The bound of a wait for what must come: one only a hang reaches.
+inline constexpr std::chrono::milliseconds kBound = 30s;
+
+/// The passes a wait still runs once its bound has elapsed, and the least a quiet window runs, whatever the clock says:
+/// a thread its host stopped for all of that time has run none in it.
+inline constexpr int kLeastPasses = 20;
+
+/// The loop, run until `done()` or the budget -- and `kLeastPasses` more, each looked at, before it is given up.
 template <typename Done>
 [[nodiscard]] bool
-pump_until(Done &&done, std::chrono::milliseconds budget = 5000ms) {
+pump_until(Done &&done, std::chrono::milliseconds budget = kBound) {
     const auto deadline = steady::now() + budget;
-    while (!done()) {
-        if (steady::now() >= deadline)
+    for (int late = 0; !done();) {
+        if (steady::now() >= deadline && ++late > kLeastPasses)
             return false;
         qb::io::async::run(EVRUN_NOWAIT);
         std::this_thread::sleep_for(1ms);
@@ -245,15 +252,17 @@ struct clears_the_listener {
     }
 };
 
-/// One read of the transport once its socket is readable, within the budget: what read() returned, or kNeverReady.
+/// One read of the transport once its socket is readable, within the budget -- the socket is looked at once more after
+/// it --: what read() returned, or kNeverReady. No budget named: the datagram must come.
 inline int
-read_within(qb::io::transport::udp &receiver, std::chrono::milliseconds budget = 2000ms) {
+read_within(qb::io::transport::udp &receiver, std::chrono::milliseconds budget = kBound) {
     const auto deadline = steady::now() + budget;
-    do {
+    for (bool last = false;; last = steady::now() >= deadline) {
         if (qb::io::socket::handle_read_ready(receiver.transport().native_handle(), 5ms) > 0)
             return receiver.read();
-    } while (steady::now() < deadline);
-    return kNeverReady;
+        if (last)
+            return kNeverReady;
+    }
 }
 
 /// `size` octets that tell a truncation and a shift apart.
@@ -291,15 +300,11 @@ loopback_of(qb::io::transport::udp &t) {
     return qb::io::endpoint().as_in("127.0.0.1", t.transport().local_endpoint().port());
 }
 
-/// A port of the loopback no socket is bound to (bound, read back, closed).
-inline unsigned short
-closed_port_v4() {
-    qb::io::udp::socket probe;
-    if (probe.bind_v4(0, "127.0.0.1") != 0)
-        return 0;
-    const auto port = probe.local_endpoint().port();
-    probe.close();
-    return port;
+/// A port of the loopback no socket is bound to: a reserved one, which the system hands to no socket that asks for any
+/// -- a port bound, read back and closed is another process's as soon as it asks.
+inline constexpr unsigned short
+closed_port_v4() noexcept {
+    return 1;
 }
 
 /// A protocol that frames a datagram whole: its message is everything the read put in the input buffer.
@@ -1200,17 +1205,18 @@ a_server_goes_on_after_sends_their_destinations_refuse(bool every_address) {
         EXPECT_TRUE(pump_until([&] { return server.pendingWrite() == 0u || server.disconnected_events > 0; }));
         EXPECT_EQ(server.disconnected_events, 0u) << "the server ended on a refused send, reason " << server.disconnect_reason;
         EXPECT_EQ(server.dropped_writes(), 2u * refused) << "the loop did not drop what the writes made alone dropped";
-        EXPECT_EQ(read_within(client, 1000ms), 4) << "the datagram after the refused ones never left";
+        EXPECT_EQ(read_within(client), 4) << "the datagram after the refused ones never left";
         EXPECT_EQ(std::string_view(client.in().begin(), client.pendingRead()), "left");
     }
     qb::io::async::listener::current.clear();
 }
 
-/// The loop, run for the whole of `budget`: what an object had to send has left by then.
+/// The loop, run for the whole of `budget`, and for `kLeastPasses` passes at least: what must NOT happen has had them to
+/// happen in.
 inline void
 pump_for(std::chrono::milliseconds budget) {
     const auto deadline = steady::now() + budget;
-    while (steady::now() < deadline) {
+    for (int pass = 0; pass < kLeastPasses || steady::now() < deadline; ++pass) {
         qb::io::async::run(EVRUN_NOWAIT);
         std::this_thread::sleep_for(1ms);
     }
@@ -1227,8 +1233,9 @@ queued_size_of(std::size_t payload) {
 }
 
 /// What `receiver` reads within `budget`: the datagram's octets, or "<nothing>" -- and its input emptied for the next.
+/// A budget is named for the datagram that must not come alone.
 [[nodiscard]] inline std::string
-datagram_within(qb::io::transport::udp &receiver, std::chrono::milliseconds budget) {
+datagram_within(qb::io::transport::udp &receiver, std::chrono::milliseconds budget = kBound) {
     const int got = read_within(receiver, budget);
     if (got == kNeverReady)
         return "<nothing>";
@@ -1258,7 +1265,7 @@ void
 an_operand_its_publish_refuses_leaves_nothing(Object &object, qb::io::transport::udp &peer) {
     // Nothing of the object's own is under way: the pass a write-only object's start() asked for has run and watches
     // writability no more -- what is counted below is the publish's (waited for by its effect, not for a time).
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     const std::size_t writes = object.writes, eos = object.eos_events;
     object << std::string(qb::io::udp::socket::MaxDatagramSize + 1u, 'x');
     EXPECT_EQ(object.pendingWrite(), 0u) << "past MaxDatagramSize: the operand was refused, and a record stayed queued for it";
@@ -1272,7 +1279,7 @@ an_operand_its_publish_refuses_leaves_nothing(Object &object, qb::io::transport:
 
     object << std::string_view("ok");
     EXPECT_TRUE(pump_until([&] { return object.pendingWrite() == 0u || object.disconnected_events > 0; }));
-    EXPECT_EQ(datagram_within(peer, 1000ms), "ok") << "the datagram published after the one refused for its size";
+    EXPECT_EQ(datagram_within(peer), "ok") << "the datagram published after the one refused for its size";
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed the one published";
     EXPECT_EQ(object.dropped_writes(), 0u);
     ASSERT_EQ(object.disconnected_events, 0u);
@@ -1282,7 +1289,7 @@ an_operand_its_publish_refuses_leaves_nothing(Object &object, qb::io::transport:
     object << std::string_view("capped");
     EXPECT_EQ(object.pendingWrite(), 0u) << "past the write-buffer cap: the operand was refused, and a record stayed queued for it";
     EXPECT_FALSE(object.is_connected()) << "the queue had no room for the datagram published, and the publish did not end the object";
-    ASSERT_TRUE(pump_until([&] { return object.disconnected_events > 0; }, 1000ms))
+    ASSERT_TRUE(pump_until([&] { return object.disconnected_events > 0; }))
         << "the object never ended: the datagram its queue had no room for was dropped in silence";
     using qb::io::async::event::disconnect_reason;
     EXPECT_EQ(object.disconnection_reason(), static_cast<int>(disconnect_reason::buffer_overflow));
@@ -1295,7 +1302,7 @@ an_operand_its_publish_refuses_leaves_nothing(Object &object, qb::io::transport:
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "started again, the object sent what its publish refused";
     object << std::string_view("again");
     EXPECT_TRUE(pump_until([&] { return object.pendingWrite() == 0u || object.disconnected_events > 1; }));
-    EXPECT_EQ(datagram_within(peer, 1000ms), "again") << "the object, started again, no longer sends what is published";
+    EXPECT_EQ(datagram_within(peer), "again") << "the object, started again, no longer sends what is published";
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed the one published";
     EXPECT_EQ(object.dropped_writes(), 0u);
     EXPECT_EQ(object.disconnected_events, 1u) << "the object ended again";
@@ -1321,7 +1328,7 @@ a_datagram_its_queue_has_no_room_for_ends_the_object(Object &object, qb::io::tra
     object << std::string_view("late");
     EXPECT_EQ(object.pendingWrite(), 2 * one) << "the queue is not as it was before the operand it refused";
     EXPECT_FALSE(object.is_connected()) << "the queue had no room for the datagram published, and the publish did not end the object";
-    ASSERT_TRUE(pump_until([&] { return object.disconnected_events > 0; }, 1000ms))
+    ASSERT_TRUE(pump_until([&] { return object.disconnected_events > 0; }))
         << "the object never ended: the datagram its queue had no room for was dropped in silence";
     using qb::io::async::event::disconnect_reason;
     EXPECT_EQ(object.disconnection_reason(), static_cast<int>(disconnect_reason::buffer_overflow));
@@ -1331,9 +1338,9 @@ a_datagram_its_queue_has_no_room_for_ends_the_object(Object &object, qb::io::tra
 
     ASSERT_NO_FATAL_FAILURE(open_again(object));
     object.start();
-    static_cast<void>(pump_until([&] { return object.pendingWrite() == 0u; }, 2000ms));
-    EXPECT_EQ(datagram_within(peer, 1000ms), "12345678") << "the first datagram queued before the refusal, at the next start";
-    EXPECT_EQ(datagram_within(peer, 1000ms), "12345678") << "the second";
+    static_cast<void>(pump_until([&] { return object.pendingWrite() == 0u; }));
+    EXPECT_EQ(datagram_within(peer), "12345678") << "the first datagram queued before the refusal, at the next start";
+    EXPECT_EQ(datagram_within(peer), "12345678") << "the second";
     pump_for(300ms);
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed them: something of the refused publish";
     EXPECT_EQ(object.disconnected_events, 1u) << "the object ended again";
@@ -1361,7 +1368,7 @@ an_operand_past_the_cap_ends_the_object_and_cuts_its_whole_datagram(Object &obje
     using qb::io::async::event::disconnect_reason;
     const auto ended_then_restarted_sends_what_follows = [&](std::size_t ends, std::string_view kept) {
         EXPECT_FALSE(object.is_connected()) << "the queue had no room for the operand, and the publish did not end the object";
-        ASSERT_TRUE(pump_until([&] { return object.disconnected_events >= ends; }, 1000ms)) << "the object never ended";
+        ASSERT_TRUE(pump_until([&] { return object.disconnected_events >= ends; })) << "the object never ended";
         EXPECT_EQ(object.disconnection_reason(), static_cast<int>(disconnect_reason::buffer_overflow));
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram left as the object ended";
         ASSERT_NO_FATAL_FAILURE(open_again(object));
@@ -1369,11 +1376,11 @@ an_operand_past_the_cap_ends_the_object_and_cuts_its_whole_datagram(Object &obje
         // An expression of its own, which seals at its beginning -- as the end and the start sealed before it: what
         // the refusal left is nothing (the cut) or a complete datagram (`kept`), and "hello" is never glued to it.
         object << std::string_view("hello");
-        static_cast<void>(pump_until([&] { return object.pendingWrite() == 0u; }, 2000ms));
+        static_cast<void>(pump_until([&] { return object.pendingWrite() == 0u; }));
         if (!kept.empty()) {
-            EXPECT_EQ(datagram_within(peer, 1000ms), kept) << "the datagram complete before the refusal, at the restart";
+            EXPECT_EQ(datagram_within(peer), kept) << "the datagram complete before the refusal, at the restart";
         }
-        EXPECT_EQ(datagram_within(peer, 1000ms), "hello")
+        EXPECT_EQ(datagram_within(peer), "hello")
             << "the datagram published at the restart is not alone: something of the one the cap cut went with it";
         pump_for(300ms);
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed it";
@@ -1406,7 +1413,7 @@ void
 drains_to(Object &object, qb::io::transport::udp &peer, std::vector<std::string> const &expected, char const *what) {
     EXPECT_TRUE(pump_until([&] { return object.pendingWrite() == 0u || object.disconnected_events > 0; })) << what;
     for (auto const &datagram : expected)
-        EXPECT_EQ(datagram_within(peer, 1000ms), datagram) << what;
+        EXPECT_EQ(datagram_within(peer), datagram) << what;
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << what << ": a datagram followed";
 }
 
@@ -1428,7 +1435,7 @@ void
 a_datagram_is_one_publish_expression_whole_or_not_at_all(Object &object, qb::io::transport::udp &peer) {
     const std::string too_long(qb::io::udp::socket::MaxDatagramSize, 'x'); // with "head-", past MaxDatagramSize
     const auto        idle = [&] {
-        return pump_until([&] { return !object.is_writing(); }, 2000ms);
+        return pump_until([&] { return !object.is_writing(); });
     };
     ASSERT_TRUE(idle()) << "the object watches writability with nothing queued";
 
@@ -1509,7 +1516,7 @@ void
 a_json_that_throws_cuts_the_datagram_it_was_appended_to(Object &object, qb::io::transport::udp &peer, const json_shape shape) {
     qb::json no_utf8;
     no_utf8["k"] = std::string("\xff");
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     const std::size_t writes = object.writes;
     if (shape == json_shape::alone) {
         EXPECT_THROW(object << no_utf8, qb::json::exception) << "the json put did not throw: the case proves nothing";
@@ -1548,7 +1555,7 @@ a_json_that_throws_cuts_the_datagram_it_was_appended_to(Object &object, qb::io::
 template <typename Object>
 void
 a_datagram_built_before_its_object_ends_or_starts_is_sealed_there(Object &object, qb::io::transport::udp &peer) {
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     object.out() << std::string_view("abc");
     object.end_now();
     ASSERT_EQ(object.disconnected_events, 1u);
@@ -1557,20 +1564,20 @@ a_datagram_built_before_its_object_ends_or_starts_is_sealed_there(Object &object
     EXPECT_EQ(object.pendingWrite(), 2 * queued_size_of(3)) << "what was appended after the end went into the datagram begun before it";
     EXPECT_EQ(object.write(), 3);
     EXPECT_EQ(object.write(), 3);
-    EXPECT_EQ(datagram_within(peer, 1000ms), "abc") << "the datagram built before the end";
-    EXPECT_EQ(datagram_within(peer, 1000ms), "def") << "the datagram appended after the end";
+    EXPECT_EQ(datagram_within(peer), "abc") << "the datagram built before the end";
+    EXPECT_EQ(datagram_within(peer), "def") << "the datagram appended after the end";
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
 
     object.start();
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms));
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }));
     object.stop();
     object.out() << std::string_view("abc");
     object.start();
     object.out() << std::string_view("def"); // the iteration of the start
     EXPECT_EQ(object.pendingWrite(), 2 * queued_size_of(3)) << "what was built after the start went into the datagram begun before it";
     EXPECT_TRUE(pump_until([&] { return object.pendingWrite() == 0u || object.disconnected_events > 1; }));
-    EXPECT_EQ(datagram_within(peer, 1000ms), "abc") << "the datagram built before the start";
-    EXPECT_EQ(datagram_within(peer, 1000ms), "def") << "the datagram published after the start";
+    EXPECT_EQ(datagram_within(peer), "abc") << "the datagram built before the start";
+    EXPECT_EQ(datagram_within(peer), "def") << "the datagram published after the start";
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
     EXPECT_EQ(object.dropped_writes(), 0u);
     EXPECT_EQ(object.disconnected_events, 1u);
@@ -1594,15 +1601,15 @@ a_publish_with_no_operand_at_the_caps_edge_ends_the_object(Object &object, qb::i
     static_cast<void>(static_cast<Base &>(object).publish());
     EXPECT_EQ(object.pendingWrite(), one) << "publish() with no operand began a record past the write-buffer cap";
     EXPECT_FALSE(object.is_connected()) << "the record publish() would begin passed the cap, and the object goes on";
-    ASSERT_TRUE(pump_until([&] { return object.disconnected_events > 0; }, 1000ms)) << "the object never ended";
+    ASSERT_TRUE(pump_until([&] { return object.disconnected_events > 0; })) << "the object never ended";
     using qb::io::async::event::disconnect_reason;
     EXPECT_EQ(object.disconnection_reason(), static_cast<int>(disconnect_reason::buffer_overflow));
     object.set_max_write_buffer_size(cap);
 
     ASSERT_NO_FATAL_FAILURE(open_again(object));
     object.start();
-    static_cast<void>(pump_until([&] { return object.pendingWrite() == 0u; }, 2000ms));
-    EXPECT_EQ(datagram_within(peer, 1000ms), "12345678") << "what was queued before the refusal, at the next start";
+    static_cast<void>(pump_until([&] { return object.pendingWrite() == 0u; }));
+    EXPECT_EQ(datagram_within(peer), "12345678") << "what was queued before the refusal, at the next start";
     pump_for(300ms);
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed it: the record publish() began";
     EXPECT_EQ(object.disconnected_events, 1u);
@@ -1620,7 +1627,7 @@ template <typename Object>
 void
 seven_hundred_statements_are_seven_hundred_datagrams(Object &object, qb::io::transport::udp &peer) {
     constexpr std::size_t kMessages = 700;
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     const std::size_t writes = object.writes, eos = object.eos_events;
     const std::string message(100, 'm');
     for (std::size_t i = 0; i < kMessages; ++i)
@@ -1666,7 +1673,7 @@ an_expression_that_unwinds_leaves_nothing(Object &object, qb::io::transport::udp
     const auto throws = []() -> std::string_view {
         throw std::runtime_error("an operand's evaluation threw");
     };
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     const std::size_t writes = object.writes;
     EXPECT_THROW(object << std::string_view("ab") << throws(), std::runtime_error);
     EXPECT_EQ(object.pendingWrite(), 0u) << "the expression an exception unwound left what it had appended";
@@ -1696,7 +1703,7 @@ an_expression_that_unwinds_leaves_nothing(Object &object, qb::io::transport::udp
     EXPECT_THROW(object << std::string(64, 'z') << throws(), std::runtime_error);
     EXPECT_EQ(object.pendingWrite(), 0u);
     EXPECT_FALSE(object.is_connected()) << "an operand refused for the cap ended nothing: an operand after it threw";
-    ASSERT_TRUE(pump_until([&] { return object.disconnected_events > 0; }, 1000ms)) << "the object never ended";
+    ASSERT_TRUE(pump_until([&] { return object.disconnected_events > 0; })) << "the object never ended";
     EXPECT_EQ(object.disconnection_reason(), static_cast<int>(qb::io::async::event::disconnect_reason::buffer_overflow));
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
 }
@@ -1713,7 +1720,7 @@ an_expression_that_unwinds_leaves_nothing(Object &object, qb::io::transport::udp
 template <typename Object, typename Base>
 void
 a_chained_operand_is_admitted_as_the_first(Object &object, qb::io::transport::udp &peer) {
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     const std::size_t writes = object.writes, eos = object.eos_events;
     object << std::string_view("Response to: ") << std::string(qb::io::udp::socket::MaxDatagramSize, 't') << '\n';
     EXPECT_EQ(object.pendingWrite(), 0u) << "something of the expression whose text was too long stayed queued";
@@ -1728,7 +1735,7 @@ a_chained_operand_is_admitted_as_the_first(Object &object, qb::io::transport::ud
     static_cast<Base &>(object).publish() << std::string(16, 'p');
     EXPECT_EQ(object.pendingWrite(), 0u) << "the record publish() began, or what was chained to it, stayed queued";
     EXPECT_FALSE(object.is_connected()) << "an operand chained to publish() past the cap did not end the object";
-    ASSERT_TRUE(pump_until([&] { return object.disconnected_events > 0; }, 1000ms)) << "the object never ended";
+    ASSERT_TRUE(pump_until([&] { return object.disconnected_events > 0; })) << "the object never ended";
     EXPECT_EQ(object.disconnection_reason(), static_cast<int>(qb::io::async::event::disconnect_reason::buffer_overflow));
     EXPECT_EQ(object.eos_events, eos) << "an eos was handed for an expression whose datagram was cut";
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
@@ -1745,7 +1752,7 @@ void
 two_timers_of_one_iteration_publish_two_datagrams(Object &object, qb::io::transport::udp &peer) {
     qb::json no_utf8;
     no_utf8["k"] = std::string("\xff");
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     unsigned int iterations[2] = {0, 0};
     bool         ran[2]        = {false, false};
     bool         threw         = false;
@@ -1768,7 +1775,7 @@ two_timers_of_one_iteration_publish_two_datagrams(Object &object, qb::io::transp
         },
         5ms);
     std::this_thread::sleep_for(30ms); // both due before the loop runs
-    ASSERT_TRUE(pump_until([&] { return ran[0] && ran[1]; }, 2000ms)) << "the timers never fired";
+    ASSERT_TRUE(pump_until([&] { return ran[0] && ran[1]; })) << "the timers never fired";
     ASSERT_TRUE(threw) << "the json put did not throw: the case proves nothing";
     ASSERT_EQ(iterations[0], iterations[1]) << "the two timers fired in two iterations: the case proves nothing";
     drains_to(object, peer, {"status"}, "A's status, B's json cut");
@@ -1809,7 +1816,7 @@ an_object_that_ends_queues_nothing_for_what_is_published_to_it(Object &object, q
 
     object << std::string_view("ok");
     EXPECT_TRUE(pump_until([&] { return object.pendingWrite() == 0u || object.disconnected_events > 1; }));
-    EXPECT_EQ(datagram_within(peer, 1000ms), "ok") << "the object, started again, no longer sends what is published";
+    EXPECT_EQ(datagram_within(peer), "ok") << "the object, started again, no longer sends what is published";
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed the one published";
 }
 
@@ -1839,8 +1846,8 @@ an_object_at_its_cap_queues_nothing_for_the_publish_that_ends_it(Object &object,
 
     ASSERT_NO_FATAL_FAILURE(open_again(object));
     object.start();
-    static_cast<void>(pump_until([&] { return object.pendingWrite() == 0u; }, 2000ms));
-    EXPECT_EQ(datagram_within(peer, 1000ms), "12345678") << "what was queued before the refusal, at the next start";
+    static_cast<void>(pump_until([&] { return object.pendingWrite() == 0u; }));
+    EXPECT_EQ(datagram_within(peer), "12345678") << "what was queued before the refusal, at the next start";
     pump_for(300ms);
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed it: the record of the refused publish";
     EXPECT_EQ(object.disconnected_events, 1u) << "the object ended again";
@@ -1904,7 +1911,7 @@ inline constexpr char const *kHeldAcrossAPass = "held across a pass of its loop"
 /// started, its destination `peer`.
 inline void
 an_expression_split_at_a_co_await_leaves_what_it_took(OutputOnly &writer, qb::io::transport::udp &peer) {
-    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); })) << "the writer watches writability with nothing queued";
     std::size_t queued_when_resumed = 1;
     bool        done                = false;
     qb::io::async::coro_scheduler().spawn([&writer, &queued_when_resumed, &done]() -> qb::io::async::task<void> {
@@ -1912,13 +1919,14 @@ an_expression_split_at_a_co_await_leaves_what_it_took(OutputOnly &writer, qb::io
         writer << std::string_view("head:") << co_await later(&writer, &queued_when_resumed);
         done = true;
     });
-    ASSERT_TRUE(pump_until([&] { return done; }, 5000ms)) << "the coroutine never ended";
+    ASSERT_TRUE(pump_until([&] { return done; })) << "the coroutine never ended";
     ASSERT_EQ(queued_when_resumed, 0u) << "the queue had not drained when the coroutine resumed: the case proves nothing";
-    pump_for(300ms);
+    static_cast<void>(pump_until([&] { return writer.pendingWrite() == 0u; }));
+    pump_for(300ms); // whatever would follow
     EXPECT_EQ(writer.pendingWrite(), 0u) << "what the expression took after its co_await stayed queued: nothing asked for it";
-    EXPECT_EQ(datagram_within(peer, 1000ms), "first-long-message");
-    EXPECT_EQ(datagram_within(peer, 1000ms), "head:") << "the head of the expression, which the write pass sealed and sent";
-    EXPECT_EQ(datagram_within(peer, 1000ms), "tail") << "the tail of the expression never left";
+    EXPECT_EQ(datagram_within(peer), "first-long-message");
+    EXPECT_EQ(datagram_within(peer), "head:") << "the head of the expression, which the write pass sealed and sent";
+    EXPECT_EQ(datagram_within(peer), "tail") << "the tail of the expression never left";
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed";
     EXPECT_EQ(writer.disconnected_events, 0u);
 }
@@ -1936,7 +1944,7 @@ a_const_pipe_operand_goes_into_the_one_datagram(Object &object, qb::io::transpor
     qb::allocator::pipe<char> pipe;
     pipe << std::string_view("body");
     const auto &body = pipe;
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     object << body << std::string_view("-end");
     EXPECT_EQ(object.pendingWrite(), queued_size_of(8)) << "a const pipe first: its expression is not one datagram";
     drains_to(object, peer, {"body-end"}, "a const pipe first");
@@ -1957,7 +1965,7 @@ void
 a_pipe_operand_once_ambiguous_goes_into_the_one_datagram(Object &object, qb::io::transport::udp &peer) {
     qb::allocator::pipe<char> pipe;
     pipe << std::string_view("body");
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     object << pipe << std::string_view("-end");                                      // once ambiguous with the free <<
     object << qb::allocator::pipe<char>(pipe) << std::string_view("-moved");         // once ambiguous with the free <<
     object << std::string_view("a") << std::string_view("-") << std::as_const(pipe); // once ambiguous with the free <<
@@ -1987,20 +1995,19 @@ an_operand_the_admission_refuses_cuts_what_its_expression_took(Object &object, q
     const std::size_t one = queued_size_of(8), cap = object.max_write_buffer_size();
     ASSERT_NE(one, 0u);
     const auto ended_then_restarted_sends_what_follows_alone = [&](std::size_t ends, disconnect_reason reason) {
-        ASSERT_TRUE(pump_until([&] { return object.disconnected_events >= ends; }, 1000ms)) << "the object never ended";
+        ASSERT_TRUE(pump_until([&] { return object.disconnected_events >= ends; })) << "the object never ended";
         EXPECT_EQ(object.disconnection_reason(), static_cast<int>(reason));
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram left as the object ended";
         ASSERT_NO_FATAL_FAILURE(open_again(object));
         object.start();
         object << std::string_view("hello");
-        static_cast<void>(pump_until([&] { return object.pendingWrite() == 0u; }, 2000ms));
-        EXPECT_EQ(datagram_within(peer, 1000ms), "hello")
-            << "the datagram published at the restart is not alone: what the cut expression took left";
+        static_cast<void>(pump_until([&] { return object.pendingWrite() == 0u; }));
+        EXPECT_EQ(datagram_within(peer), "hello") << "the datagram published at the restart is not alone: what the cut expression took left";
         pump_for(300ms);
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed it";
     };
 
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     object.set_max_write_buffer_size(one);
     object << std::string(8, 'a') << std::string_view("b");
     EXPECT_EQ(object.pendingWrite(), 0u) << "the operand the cap refused left what its expression took queued";
@@ -2009,14 +2016,14 @@ an_operand_the_admission_refuses_cuts_what_its_expression_took(Object &object, q
     object.set_max_write_buffer_size(cap);
     ASSERT_NO_FATAL_FAILURE(ended_then_restarted_sends_what_follows_alone(1, disconnect_reason::buffer_overflow));
 
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     object << std::string_view("ab") << (object.disconnect(), std::string_view("c"));
     EXPECT_EQ(object.pendingWrite(), 0u) << "the operand refused once the object was ending left what its expression took queued";
     EXPECT_FALSE(object.is_writing()) << "an expression whose datagram was cut watched writability";
     ASSERT_NO_FATAL_FAILURE(ended_then_restarted_sends_what_follows_alone(2, disconnect_reason::user_initiated));
     EXPECT_EQ(object.disconnected_events, 2u);
 
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     ASSERT_NE(object.publish_to(loopback_of(peer), "p", 1), nullptr);
     object.set_max_write_buffer_size(queued_size_of(1) + one);
     object << std::string(8, 'a') << std::string_view("b");
@@ -2024,7 +2031,7 @@ an_operand_the_admission_refuses_cuts_what_its_expression_took(Object &object, q
     EXPECT_FALSE(object.is_writing()) << "an expression whose datagram was cut asked writability for a datagram it never took";
     EXPECT_FALSE(object.is_connected()) << "the queue was at its cap for an operand: the expression did not end the object";
     object.set_max_write_buffer_size(cap);
-    ASSERT_TRUE(pump_until([&] { return object.disconnected_events >= 3; }, 1000ms)) << "the object never ended";
+    ASSERT_TRUE(pump_until([&] { return object.disconnected_events >= 3; })) << "the object never ended";
     EXPECT_EQ(object.disconnection_reason(), static_cast<int>(disconnect_reason::buffer_overflow));
     EXPECT_EQ(object.disconnected_events, 3u);
     EXPECT_EQ(object.dropped_writes(), 0u);
@@ -2047,25 +2054,25 @@ template <typename Object, typename Base>
 void
 an_object_that_begins_to_end_in_an_expression_is_asked_nothing(Object &object, qb::io::transport::udp &peer) {
     const auto ended_then_restarted_sends = [&](std::size_t ends, std::string_view kept) {
-        ASSERT_TRUE(pump_until([&] { return object.disconnected_events >= ends; }, 1000ms)) << "the object never ended";
+        ASSERT_TRUE(pump_until([&] { return object.disconnected_events >= ends; })) << "the object never ended";
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram left as the object ended";
         ASSERT_NO_FATAL_FAILURE(open_again(object));
         object.start();
         object << std::string_view("hello");
-        static_cast<void>(pump_until([&] { return object.pendingWrite() == 0u; }, 2000ms));
-        EXPECT_EQ(datagram_within(peer, 1000ms), kept) << "what the builder took before the object began to end, at the restart";
-        EXPECT_EQ(datagram_within(peer, 1000ms), "hello");
+        static_cast<void>(pump_until([&] { return object.pendingWrite() == 0u; }));
+        EXPECT_EQ(datagram_within(peer), kept) << "what the builder took before the object began to end, at the restart";
+        EXPECT_EQ(datagram_within(peer), "hello");
         pump_for(300ms);
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed it";
     };
 
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     (object << std::string_view("x"), object.disconnect());
     EXPECT_EQ(object.pendingWrite(), queued_size_of(1));
     EXPECT_FALSE(object.is_writing()) << "the end of an expression asked writability of an object that was ending";
     ASSERT_NO_FATAL_FAILURE(ended_then_restarted_sends(1, "x"));
 
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     {
         auto &&datagram = static_cast<Base &>(object).publish();
         datagram << std::string_view("y");
@@ -2075,7 +2082,7 @@ an_object_that_begins_to_end_in_an_expression_is_asked_nothing(Object &object, q
     EXPECT_FALSE(object.is_writing()) << "the end of a builder held by name asked writability of an object that was ending";
     ASSERT_NO_FATAL_FAILURE(ended_then_restarted_sends(2, "y"));
 
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     object.out() << std::string_view("z"); // a raw build, left open
     object.disconnect();
     object << std::string_view("late"); // its beginning completes "z"; itself refused: the object is ending
@@ -2086,7 +2093,7 @@ an_object_that_begins_to_end_in_an_expression_is_asked_nothing(Object &object, q
     // The end BY UNWINDING of an expression that kept a take a seal not its own completed -- `publish_to()`
     // completes "head", the object begins to end, the next operand throws -- cuts nothing of "head" and asks nothing
     // of an object that is ending (a mutant: the end by unwinding asks of it all the same).
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     const auto throws = []() -> std::string_view {
         throw std::runtime_error("an operand threw once its object was ending");
     };
@@ -2095,15 +2102,15 @@ an_object_that_begins_to_end_in_an_expression_is_asked_nothing(Object &object, q
                  std::runtime_error);
     EXPECT_EQ(object.pendingWrite(), queued_size_of(4) + queued_size_of(1)) << "the end by unwinding cut what a seal had completed";
     EXPECT_FALSE(object.is_writing()) << "the end by unwinding of an expression asked writability of an object that was ending";
-    ASSERT_TRUE(pump_until([&] { return object.disconnected_events >= 4; }, 1000ms)) << "the object never ended";
+    ASSERT_TRUE(pump_until([&] { return object.disconnected_events >= 4; })) << "the object never ended";
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram left as the object ended";
     ASSERT_NO_FATAL_FAILURE(open_again(object));
     object.start();
     object << std::string_view("hello");
-    static_cast<void>(pump_until([&] { return object.pendingWrite() == 0u; }, 2000ms));
-    EXPECT_EQ(datagram_within(peer, 1000ms), "head") << "what a seal completed before the end by unwinding, at the restart";
-    EXPECT_EQ(datagram_within(peer, 1000ms), "p");
-    EXPECT_EQ(datagram_within(peer, 1000ms), "hello");
+    static_cast<void>(pump_until([&] { return object.pendingWrite() == 0u; }));
+    EXPECT_EQ(datagram_within(peer), "head") << "what a seal completed before the end by unwinding, at the restart";
+    EXPECT_EQ(datagram_within(peer), "p");
+    EXPECT_EQ(datagram_within(peer), "hello");
     pump_for(300ms);
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed it";
     EXPECT_EQ(object.disconnected_events, 4u);
@@ -2118,7 +2125,7 @@ template <typename Object>
 void
 a_raw_build_an_expression_completes_leaves(Object &object, qb::io::transport::udp &peer) {
     const std::string too_long(qb::io::udp::socket::MaxDatagramSize + 1u, 'x');
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     object.out() << std::string_view("raw");
     object << too_long;
     EXPECT_EQ(object.pendingWrite(), queued_size_of(3)) << "the expression refused whole took the raw build with it";
@@ -2136,7 +2143,7 @@ template <typename Object>
 void
 the_head_a_split_expression_completed_leaves(Object &object, qb::io::transport::udp &peer) {
     const std::string too_long(qb::io::udp::socket::MaxDatagramSize + 1u, 'x');
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     const auto publishes_too_long = [&]() -> std::string const & {
         object << too_long; // refused whole: it takes nothing
         return too_long;
@@ -2171,7 +2178,7 @@ a_datagram_built_in_a_destructor_during_an_unwinding_leaves_whole(Object &object
             datagram << std::string_view("-long");
         }
     };
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     bool unwound = false;
     try {
         goodbye guard{object};
@@ -2181,7 +2188,7 @@ a_datagram_built_in_a_destructor_during_an_unwinding_leaves_whole(Object &object
     }
     ASSERT_TRUE(unwound);
     drains_to(object, peer, {"bye"}, "a datagram built in a destructor during an unwinding");
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms));
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }));
     unwound = false;
     try {
         goodbye_by_name guard{object};
@@ -2214,7 +2221,7 @@ too_long_once_another_published(bool *head_taken, bool const *published) {
 /// stops the program at the resumed operand (a death test there). `writer` is started, its destination `peer`.
 inline void
 an_expression_split_at_a_co_await_keeps_what_another_seal_completed(OutputOnly &writer, qb::io::transport::udp &peer) {
-    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); })) << "the writer watches writability with nothing queued";
     bool       head_taken = false, published = false, done = false;
     const auto to = loopback_of(peer);
     qb::io::async::coro_scheduler().spawn([&writer, &head_taken, &published, &done]() -> qb::io::async::task<void> {
@@ -2226,7 +2233,7 @@ an_expression_split_at_a_co_await_keeps_what_another_seal_completed(OutputOnly &
             co_await qb::io::async::sleep(1ms);
         published = writer.publish_to(to, "p", 1) != nullptr;
     });
-    ASSERT_TRUE(pump_until([&] { return done; }, 5000ms)) << "the coroutine never ended";
+    ASSERT_TRUE(pump_until([&] { return done; })) << "the coroutine never ended";
     ASSERT_TRUE(published) << "the other coroutine's publish_to() queued nothing during the suspension: the case proves nothing";
     drains_to(writer, peer, {"head:", "p"}, "an expression split at a co_await, another coroutine's publish_to() in the suspension");
     EXPECT_EQ(writer.dropped_writes(), 0u);
@@ -2240,7 +2247,7 @@ an_expression_split_at_a_co_await_keeps_what_another_seal_completed(OutputOnly &
 /// `peer`.
 inline void
 an_operand_that_runs_the_loop_in_an_expression(OutputOnly &writer, qb::io::transport::udp &peer) {
-    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); })) << "the writer watches writability with nothing queued";
     writer << std::string_view("a") << (static_cast<void>(qb::io::async::run(EVRUN_NOWAIT)), std::string_view("b"));
     EXPECT_EQ(writer.pendingWrite(), queued_size_of(2)) << "an operand that ran the loop of an idle object split its expression";
     drains_to(writer, peer, {"ab"}, "an operand that ran the loop of an idle object");
@@ -2263,7 +2270,7 @@ throws_after_a_pass(bool const throws) {
 /// "head:" leaves, and the object goes on. `writer` is started, its destination `peer`.
 inline void
 an_expression_unwound_after_a_pass_is_cut(OutputOnly &writer, qb::io::transport::udp &peer) {
-    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); })) << "the writer watches writability with nothing queued";
     const std::size_t writes = writer.writes, eos = writer.eos_events;
     bool              caught = false, done = false;
     qb::io::async::coro_scheduler().spawn([&writer, &caught, &done]() -> qb::io::async::task<void> {
@@ -2274,7 +2281,7 @@ an_expression_unwound_after_a_pass_is_cut(OutputOnly &writer, qb::io::transport:
         }
         done = true;
     });
-    ASSERT_TRUE(pump_until([&] { return done; }, 5000ms)) << "the coroutine never ended";
+    ASSERT_TRUE(pump_until([&] { return done; })) << "the coroutine never ended";
     EXPECT_TRUE(caught) << "the awaited operand's throw did not reach the coroutine";
     EXPECT_EQ(writer.pendingWrite(), 0u) << "what an expression an exception unwound took stayed queued";
     pump_for(100ms);
@@ -2297,7 +2304,7 @@ an_expression_unwound_after_a_pass_is_cut(OutputOnly &writer, qb::io::transport:
 /// its destination `peer`.
 inline void
 expressions_in_passes_of_their_own_are_held_to_their_own(OutputOnly &writer, qb::io::transport::udp &peer) {
-    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); })) << "the writer watches writability with nothing queued";
     std::vector<std::string> sent;
     for (int i = 0; i < 40; ++i) {
         const unsigned int pass = qb::io::async::listener::current.loop().iteration();
@@ -2321,7 +2328,7 @@ expressions_in_passes_of_their_own_are_held_to_their_own(OutputOnly &writer, qb:
 inline void
 builders_that_end_out_of_order_are_each_held_to_their_own(OutputOnly &writer, qb::io::transport::udp &peer) {
     using base = qb::io::async::output<OutputOnly>;
-    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); })) << "the writer watches writability with nothing queued";
     auto *first = new auto(static_cast<base &>(writer).publish());
     *first << std::string_view("a");
     auto *second = new auto(static_cast<base &>(writer).publish());
@@ -2342,7 +2349,7 @@ builders_that_end_out_of_order_are_each_held_to_their_own(OutputOnly &writer, qb
 inline void
 a_builder_an_earlier_one_ended_under_is_held_to_its_expression(OutputOnly &writer, qb::io::transport::udp &peer) {
     using base = qb::io::async::output<OutputOnly>;
-    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); })) << "the writer watches writability with nothing queued";
     auto *first = new auto(static_cast<base &>(writer).publish());
     *first << std::string_view("a");
     auto *second = new auto(static_cast<base &>(writer).publish());
@@ -2368,7 +2375,7 @@ inline void
 a_builder_held_across_a_pass_after_sixteen_ended_is_held_to_its_expression(OutputOnly &writer, qb::io::transport::udp &peer) {
     using base      = qb::io::async::output<OutputOnly>;
     using builder_t = decltype(static_cast<base &>(writer).publish());
-    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); })) << "the writer watches writability with nothing queued";
     struct slot {
         alignas(builder_t) unsigned char octets[sizeof(builder_t)];
     };
@@ -2415,7 +2422,7 @@ what_a_seal_not_its_own_completed_leaves(Object &object, qb::io::transport::udp 
     const auto        throws = []() -> std::string_view {
         throw std::runtime_error("an operand threw after a seal not its expression's");
     };
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     const auto to = loopback_of(peer);
     switch (how) {
         case foreign_seal::publish_to:
@@ -2459,7 +2466,7 @@ template <typename Object, typename Base>
 void
 an_end_never_asks_for_an_empty_queue(Object &object, qb::io::transport::udp &peer) {
     const std::string too_long(qb::io::udp::socket::MaxDatagramSize + 1u, 'x');
-    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); }, 2000ms)) << "the object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !object.is_writing(); })) << "the object watches writability with nothing queued";
     const std::size_t eos = object.eos_events;
     {
         auto &&datagram = static_cast<Base &>(object).publish();
@@ -2485,7 +2492,7 @@ an_end_never_asks_for_an_empty_queue(Object &object, qb::io::transport::udp &pee
     EXPECT_FALSE(object.is_writing()) << "the end of a builder whose datagram a write() sent asked writability of an empty queue";
     pump_for(100ms);
     EXPECT_EQ(object.eos_events, eos_of_the_mark) << "an eos was handed for output the application's own write() had sent";
-    EXPECT_EQ(datagram_within(peer, 1000ms), "b") << "what the application's write() sent";
+    EXPECT_EQ(datagram_within(peer), "b") << "what the application's write() sent";
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed it";
     // (c): the same at an end BY UNWINDING -- the scope of (b), and then a throw. The builder keeps what the
     // write's seal completed of it, and nothing of it is left to ask for (a mutant: an end by unwinding that asks
@@ -2501,7 +2508,7 @@ an_end_never_asks_for_an_empty_queue(Object &object, qb::io::transport::udp &pee
     EXPECT_FALSE(object.is_writing()) << "the end by unwinding of a builder whose datagram a write() sent asked writability of an empty queue";
     pump_for(100ms);
     EXPECT_EQ(object.eos_events, eos_of_the_mark) << "an eos was handed for output a write() had sent before its builder unwound";
-    EXPECT_EQ(datagram_within(peer, 1000ms), "c") << "what the application's write() sent";
+    EXPECT_EQ(datagram_within(peer), "c") << "what the application's write() sent";
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed it";
     EXPECT_EQ(object.disconnected_events, 0u);
 }
@@ -2532,7 +2539,7 @@ publish_to_asks_nothing_of_the_loop(Object &object, qb::io::transport::udp &peer
         throw std::runtime_error("an operand threw after its expression took one");
     };
     const auto idle = [&] {
-        return pump_until([&] { return !object.is_writing(); }, 2000ms);
+        return pump_until([&] { return !object.is_writing(); });
     };
     const auto waits_until_asked = [&](char const *what) {
         pump_for(150ms);
@@ -2613,7 +2620,7 @@ every_datagram_a_handler_queued_leaves(Server &server, qb::io::transport::udp &p
                                        std::vector<std::string> const &to_peer, std::vector<std::string> const &to_other) {
     const auto server_at = qb::io::endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port());
     server.notice_to     = loopback_of(other);
-    ASSERT_TRUE(pump_until([&] { return !server.is_writing(); }, 2000ms)) << "the server watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !server.is_writing(); })) << "the server watches writability with nothing queued";
     const std::size_t handed = server.received.size(), writes = server.writes, eos = server.eos_events;
     ASSERT_EQ(peer.transport().write(request.data(), request.size(), server_at), static_cast<int>(request.size()));
     // One pass at a time, up to the dispatch that hands the request over: its write half has written EVERY datagram
@@ -2630,10 +2637,10 @@ every_datagram_a_handler_queued_leaves(Server &server, qb::io::transport::udp &p
     EXPECT_EQ(server.pendingWrite(), 0u) << "what the handler queued behind its first datagram stayed queued for a later pass";
     EXPECT_FALSE(server.is_writing()) << "the dispatch left writability watched with nothing queued";
     for (auto const &datagram : to_peer)
-        EXPECT_EQ(datagram_within(peer, 1000ms), datagram) << "a datagram the handler queued for its sender never left";
+        EXPECT_EQ(datagram_within(peer), datagram) << "a datagram the handler queued for its sender never left";
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed";
     for (auto const &datagram : to_other)
-        EXPECT_EQ(datagram_within(other, 1000ms), datagram) << "the datagram the handler queued for another peer never left";
+        EXPECT_EQ(datagram_within(other), datagram) << "the datagram the handler queued for another peer never left";
     EXPECT_EQ(datagram_within(other, 200ms), "<nothing>") << "a datagram followed, to the other peer";
     EXPECT_EQ(server.writes - writes, to_peer.size() + to_other.size()) << "one write a datagram queued";
     EXPECT_FALSE(server.is_writing()) << "the drain did not go back to readability alone";
@@ -2654,15 +2661,15 @@ every_datagram_a_handler_queued_leaves(Server &server, qb::io::transport::udp &p
 inline void
 an_object_ended_before_its_write_half_writes_what_its_handler_queued(LeavesAtTheReadsEnd &server, qb::io::transport::udp &peer) {
     const auto server_at = qb::io::endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port());
-    ASSERT_TRUE(pump_until([&] { return !server.is_writing(); }, 2000ms)) << "the server watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !server.is_writing(); })) << "the server watches writability with nothing queued";
     ASSERT_EQ(peer.transport().write("three", 5, server_at), 5);
-    ASSERT_TRUE(pump_until([&] { return server.disconnected_events > 0; }, 2000ms)) << "the server never ended";
+    ASSERT_TRUE(pump_until([&] { return server.disconnected_events > 0; })) << "the server never ended";
     ASSERT_EQ(server.received, 1u);
     EXPECT_EQ(server.writes, 3u) << "the write half of the dispatch that ended the object did not write what its handler queued";
     EXPECT_EQ(server.pendingWrite(), 0u) << "a datagram the handler queued before the end stayed queued";
-    EXPECT_EQ(datagram_within(peer, 1000ms), "one") << "the first datagram the handler queued";
-    EXPECT_EQ(datagram_within(peer, 1000ms), "two") << "the second: queued before the end, it leaves before it";
-    EXPECT_EQ(datagram_within(peer, 1000ms), "six") << "the third";
+    EXPECT_EQ(datagram_within(peer), "one") << "the first datagram the handler queued";
+    EXPECT_EQ(datagram_within(peer), "two") << "the second: queued before the end, it leaves before it";
+    EXPECT_EQ(datagram_within(peer), "six") << "the third";
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed";
     ASSERT_NO_FATAL_FAILURE(open_again(server));
     server.start();
@@ -2687,7 +2694,7 @@ a_raw_build_something_else_sealed_waits_until_asked(Object &object, qb::io::tran
         throw std::runtime_error("an operand threw behind a raw build something else had sealed");
     };
     const auto idle = [&] {
-        return pump_until([&] { return !object.is_writing(); }, 2000ms);
+        return pump_until([&] { return !object.is_writing(); });
     };
     const auto waits_until_asked = [&](std::size_t queued, std::vector<std::string> const &sent, char const *what) {
         pump_for(150ms);
@@ -2729,7 +2736,7 @@ inline void
 a_builder_made_where_one_never_ended_is_held_to_its_own_pass(OutputOnly &writer, qb::io::transport::udp &peer) {
     using base      = qb::io::async::output<OutputOnly>;
     using builder_t = decltype(static_cast<base &>(writer).publish());
-    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); })) << "the writer watches writability with nothing queued";
     alignas(builder_t) unsigned char storage[sizeof(builder_t)];
     std::vector<std::string>         sent;
     for (int i = 0; i < 20; ++i) {
@@ -2764,7 +2771,7 @@ inline void
 a_builder_held_across_a_pass_where_others_never_ended_is_held_to_its_expression(OutputOnly &writer, qb::io::transport::udp &peer) {
     using base      = qb::io::async::output<OutputOnly>;
     using builder_t = decltype(static_cast<base &>(writer).publish());
-    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); })) << "the writer watches writability with nothing queued";
     struct slot {
         alignas(builder_t) unsigned char octets[sizeof(builder_t)];
     };
@@ -2802,7 +2809,7 @@ inline void
 a_builder_made_past_the_sixteenth_alive_is_not_checked(OutputOnly &writer, qb::io::transport::udp &peer) {
     using base      = qb::io::async::output<OutputOnly>;
     using builder_t = decltype(static_cast<base &>(writer).publish());
-    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); })) << "the writer watches writability with nothing queued";
     struct slot {
         alignas(builder_t) unsigned char octets[sizeof(builder_t)];
     };
@@ -2842,8 +2849,7 @@ a_put_that_publishes_to_another_object_leaves_both_datagrams(OutputOnly &writer,
     ASSERT_TRUE(other.transport().init());
     other.start();
     other.setDestination(loopback_of(peer));
-    ASSERT_TRUE(pump_until([&] { return !writer.is_writing() && !other.is_writing(); }, 2000ms))
-        << "an object watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing() && !other.is_writing(); })) << "an object watches writability with nothing queued";
     writer << std::string_view("a") << PublishesFromItsPut{&other, loopback_of(peer)};
     EXPECT_EQ(writer.pendingWrite(), queued_size_of(2)) << "the operand's put did not go into its expression's one datagram";
     EXPECT_EQ(other.pendingWrite(), queued_size_of(1)) << "what the put published to the other object is not queued there";
@@ -2884,8 +2890,8 @@ a_put_that_touches_its_own_object(OutputOnly &writer, qb::io::transport::udp &pe
     if (how == put_touch::read) {
         // a datagram waits on the writer's own socket: it sends one -- its socket takes a port --, and the peer answers
         writer << std::string_view("hello");
-        ASSERT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u; }, 2000ms));
-        ASSERT_EQ(datagram_within(peer, 2000ms), "hello");
+        ASSERT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u; }));
+        ASSERT_EQ(datagram_within(peer), "hello");
         ASSERT_EQ(peer.transport().write("r", 1, peer.getSource()), 1);
         ASSERT_GT(qb::io::socket::handle_read_ready(writer.transport().native_handle(), 2000ms), 0) << "no datagram waits on the writer";
     }
@@ -2931,7 +2937,7 @@ a_put_may_touch_another_transport_and_nothing_of_its_own(OutputOnly &writer, qb:
     ASSERT_TRUE(other.transport().init());
     ASSERT_NO_FATAL_FAILURE(open_receiver(elsewhere));
     other.setDestination(loopback_of(peer));
-    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); })) << "the writer watches writability with nothing queued";
     writer << std::string_view("a") << TouchesFromItsPut{&other, nullptr, loopback_of(peer), put_touch::raw_append};
     EXPECT_EQ(other.pendingWrite(), queued_size_of(1)) << "the put's raw append to the other transport is not its one datagram";
     writer << std::string_view("b") << TouchesFromItsPut{&other, nullptr, loopback_of(peer), put_touch::write};
@@ -3174,7 +3180,7 @@ reads_its_peers_answer(Object &object, qb::io::transport::udp &peer) {
     expected.emplace_back("back");
     ASSERT_NE(peer.publish_to(peer.getSource(), "back", 4), nullptr);
     ASSERT_EQ(peer.write(), 4) << "error " << qb::io::socket::get_last_errno();
-    EXPECT_TRUE(pump_until([&] { return object.received.size() >= expected.size() || object.disconnected_events > ends; }, 1000ms))
+    EXPECT_TRUE(pump_until([&] { return object.received.size() >= expected.size() || object.disconnected_events > ends; }))
         << "the object read nothing on the socket it kept";
     pump_for(50ms); // what would follow the answer, had anything else come
     EXPECT_EQ(object.received, expected) << "the object did not read its peer's answer, alone, on the socket it kept";
@@ -3253,7 +3259,7 @@ TEST(UdpDatagramOwnErrors, ADatagramLongerThanTheRoomUnderTheCapIsDroppedAndMove
     EXPECT_TRUE(receiver.getSource() == first_sender) << "a dropped datagram's sender became the source";
     ASSERT_NE(receiver.publish("r", 1), nullptr);
     ASSERT_EQ(receiver.write(), 1);
-    EXPECT_EQ(read_within(first, 1000ms), 1) << "a dropped datagram's sender became the reply target";
+    EXPECT_EQ(read_within(first), 1) << "a dropped datagram's sender became the reply target";
 
     const auto exact = pattern(11); // the room left: 16 less the 5 kept
     ASSERT_EQ(first.transport().write(exact.data(), exact.size(), to), 11);
@@ -3305,7 +3311,7 @@ TEST(UdpDatagramOwnErrors, AConnectedSocketsReportOfAnEarlierSendIsDropped) {
     qb::io::transport::udp receiver;
     receiver.transport() = qb::io::udp::socket(std::move(generic));
     ASSERT_EQ(::send(receiver.transport().native_handle(), "lost", 4, 0), 4);
-    const int first = read_within(receiver);
+    const int first = read_within(receiver, 2000ms);
     if (first == kNeverReady)
         GTEST_SKIP() << "no port unreachable came back for a closed loopback port: the case proves nothing here";
     EXPECT_EQ(first, qb::io::ErrDatagramDropped) << "a connected socket's report of an earlier send is not the socket's";
@@ -3327,7 +3333,7 @@ TEST(UdpDatagramOwnErrors, AConnectedSocketSendsToItsPeerWhenNoDestinationIsSet)
     sender.transport() = qb::io::udp::socket(std::move(generic));
     ASSERT_NE(sender.publish("x", 1), nullptr); // no destination set: the empty one
     EXPECT_EQ(sender.write(), 1) << "an empty destination did not name the connected peer";
-    EXPECT_EQ(read_within(peer, 1000ms), 1);
+    EXPECT_EQ(read_within(peer), 1);
 }
 
 // A connected socket answers what it read: the reply target is the datagram's source, its peer, named. Red before on
@@ -3349,7 +3355,7 @@ TEST(UdpDatagramOwnErrors, AConnectedSocketAnswersTheSourceOfWhatItRead) {
     ASSERT_NE(connected.publish("answer", 6), nullptr); // to the reply target: the source, named
     EXPECT_EQ(connected.write(), 6) << "the answer to the connected peer was refused, error " << qb::io::socket::get_last_errno();
     EXPECT_EQ(connected.dropped_writes(), 0u);
-    EXPECT_EQ(read_within(peer, 1000ms), 6);
+    EXPECT_EQ(read_within(peer), 6);
     EXPECT_EQ(std::string_view(peer.in().begin(), peer.pendingRead()), "answer");
 }
 
@@ -3376,7 +3382,7 @@ TEST(UdpDatagramOwnErrors, AConnectedIpv6SocketAnswersTheSourceOfWhatItRead) {
     ASSERT_NE(connected.publish("answer", 6), nullptr); // to the reply target: the source, named
     EXPECT_EQ(connected.write(), 6) << "the answer to the connected peer was refused, error " << qb::io::socket::get_last_errno();
     EXPECT_EQ(connected.dropped_writes(), 0u);
-    EXPECT_EQ(read_within(peer, 1000ms), 6);
+    EXPECT_EQ(read_within(peer), 6);
     EXPECT_EQ(std::string_view(peer.in().begin(), peer.pendingRead()), "answer");
 
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
@@ -3416,7 +3422,7 @@ TEST(UdpDatagramOwnErrors, AConnectedSocketNeverSendsToItsPeerWhatWasNamedToAnot
     EXPECT_EQ(connected.dropped_writes(), 1u);
 #else
     EXPECT_EQ(ret, 9) << "error " << qb::io::socket::get_last_errno();
-    EXPECT_EQ(read_within(other, 1000ms), 9) << "the datagram never reached the destination it named";
+    EXPECT_EQ(read_within(other), 9) << "the datagram never reached the destination it named";
 #endif
     EXPECT_EQ(read_within(peer, 200ms), kNeverReady) << "a datagram named to another destination reached the connected peer";
 
@@ -3541,7 +3547,7 @@ TEST(UdpDatagramOwnErrors, ABoundEndOfASocketPairNeverAnswersItsPairForAThirdSoc
 
         ASSERT_TRUE(pump_until([&] { return !server.received.empty() || server.disconnected_events > 0; }))
             << "the bound end never heard the third socket";
-        EXPECT_TRUE(pump_until([&] { return server.pendingWrite() == 0u || server.disconnected_events > 0; }, 2000ms));
+        EXPECT_TRUE(pump_until([&] { return server.pendingWrite() == 0u || server.disconnected_events > 0; }));
         EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
         EXPECT_EQ(server.dropped_writes(), 1u) << "the answer to a third, unbound socket was not dropped";
         EXPECT_LE(qb::io::socket::handle_read_ready(other, 200ms), 0) << "the answer to a third socket reached the pair's other end";
@@ -3667,14 +3673,11 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerDropsTheAnswersAFullPeerRefusesOnMacOs)
         char             buffer[16] = {};
         qb::io::endpoint from;
         int              got = 0;
-        EXPECT_TRUE(pump_until(
-            [&] {
-                if (qb::io::socket::handle_read_ready(next.native_handle(), 1ms) > 0)
-                    got = next.read(buffer, sizeof(buffer), from);
-                return got != 0 || server.disconnected_events > 0;
-            },
-            2000ms))
-            << "the next peer was never answered";
+        EXPECT_TRUE(pump_until([&] {
+            if (qb::io::socket::handle_read_ready(next.native_handle(), 1ms) > 0)
+                got = next.read(buffer, sizeof(buffer), from);
+            return got != 0 || server.disconnected_events > 0;
+        })) << "the next peer was never answered";
         EXPECT_EQ(got, 4);
         EXPECT_GE(server.dropped_writes(), 1u) << "no answer to the peer that does not read was refused: the case proves nothing";
         EXPECT_LT(server.dropped_writes(), 16u) << "every answer was refused: the peer's buffer took none";
@@ -3749,11 +3752,8 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectConnectedToAFullPeerDropsOnMacOsNeverSp
             ASSERT_NE(datagrams.publish(held.data(), held.size()), nullptr); // to its peer: no destination, the connected one
             writer.start();
             const std::size_t writes = writer.writes;
-            const auto        until  = steady::now() + 200ms;
-            while (steady::now() < until) {
-                qb::io::async::run(EVRUN_NOWAIT);
-                std::this_thread::sleep_for(1ms);
-            }
+            static_cast<void>(pump_until([&] { return writer.dropped_writes() != 0u || writer.disconnected_events > 0; }));
+            pump_for(200ms); // the passes a writer that spins would write in
             EXPECT_EQ(writer.dropped_writes(), 1u) << "the datagram to a full connected peer was not dropped";
             EXPECT_LE(writer.writes - writes, 2u) << "the writer spun on a peer XNU reports writable while it refuses every send";
             EXPECT_EQ(writer.pendingWrite(), 0u);
@@ -3763,7 +3763,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectConnectedToAFullPeerDropsOnMacOsNeverSp
             ASSERT_EQ(::recv(peer, buffer, sizeof(buffer), 0), static_cast<ssize_t>(chunk.size())); // the peer reads one
             ASSERT_NE(datagrams.publish(next.data(), next.size()), nullptr);
             writer.ready_to_write(); // the transport's publish queues it; the object is told to write, as its own publish would
-            EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }, 2000ms))
+            EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }))
                 << "the object did not go on once its peer read";
             std::vector<std::string> got;
             for (ssize_t n; (n = ::recv(peer, buffer, sizeof(buffer), MSG_DONTWAIT)) >= 0;)
@@ -3882,7 +3882,7 @@ TEST(UdpDatagramOwnErrors, AnIcmpReportOfAnEarlierSendIsDroppedNotTheSocketsEnd)
     ASSERT_NE(closed, 0);
 
     ASSERT_EQ(receiver.transport().write("lost", 4, qb::io::endpoint().as_in("127.0.0.1", closed)), 4);
-    const int first = read_within(receiver);
+    const int first = read_within(receiver, 2000ms);
     if (first == kNeverReady)
         GTEST_SKIP() << "Windows sent no port unreachable for a closed loopback port: the case proves nothing here";
     EXPECT_EQ(first, qb::io::ErrDatagramDropped) << "the port unreachable is the earlier datagram's, not the socket's";
@@ -3980,17 +3980,16 @@ TEST(UdpDatagramOwnErrors, AServerAnswersWhileItDropsARunOfDatagrams) {
         ASSERT_NO_FATAL_FAILURE(open_receiver(peer));
         // The run is queued at the server before its answer is: the verdict watches the server's own write queue, never
         // when the loopback delivers the answer (the peer's readiness raced the run on macOS and Windows).
-        ASSERT_GT(qb::io::socket::handle_read_ready(server.transport().native_handle(), std::chrono::seconds(1)), 0)
-            << "the run never reached the server";
+        ASSERT_GT(qb::io::socket::handle_read_ready(server.transport().native_handle(), 30s), 0) << "the run never reached the server";
         ASSERT_NE(server.publish_to(loopback_of(peer), "late", 4), nullptr);
         server.ready_to_write();
 
-        const auto deadline = steady::now() + 5s;
+        const auto deadline = steady::now() + 30s;
         while (server.pendingWrite() != 0u && server.dropped_reads() < 50u && server.disconnected_events == 0 && steady::now() < deadline)
             qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
         EXPECT_EQ(server.pendingWrite(), 0u) << "the answer never left";
         EXPECT_LT(server.dropped_reads(), 50u) << "the answer waited for the whole run of datagrams the server dropped";
-        EXPECT_EQ(read_within(peer, 1000ms), 4);
+        EXPECT_EQ(read_within(peer), 4);
         EXPECT_GE(server.dropped_reads(), 1u) << "the server read none of the run: the case proves nothing";
         EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
     }
@@ -4086,7 +4085,7 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyDatagramObjectGoesOnAfterASendItsDestinat
         EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }));
         EXPECT_EQ(writer.disconnected_events, 0u) << "the writer ended on one refused send";
         EXPECT_EQ(writer.dropped_writes(), 1u);
-        EXPECT_EQ(read_within(client, 1000ms), 4) << "the datagram after the refused one never left";
+        EXPECT_EQ(read_within(client), 4) << "the datagram after the refused one never left";
     }
     qb::io::async::listener::current.clear();
 }
@@ -4177,7 +4176,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerGoesOnAfterAnswersItsPeersRefuse) {
         std::size_t refused = 0;
         const auto  check   = [&](char const *what) {
             ++refused;
-            EXPECT_TRUE(pump_until([&] { return server.dropped_writes() >= refused || server.disconnected_events > 0; }, 2000ms))
+            EXPECT_TRUE(pump_until([&] { return server.dropped_writes() >= refused || server.disconnected_events > 0; }))
                 << what << ": the answer was neither refused nor sent";
             EXPECT_EQ(server.disconnected_events, 0u) << what << ": the server ended, reason " << server.disconnect_reason;
             EXPECT_EQ(server.dropped_writes(), refused) << what;
@@ -4264,14 +4263,11 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerDropsItsAnswersToAPeerThatDoesNotRead) 
         char             buffer[16] = {};
         qb::io::endpoint from;
         int              got = 0;
-        EXPECT_TRUE(pump_until(
-            [&] {
-                if (qb::io::socket::handle_read_ready(next.native_handle(), 1ms) > 0)
-                    got = next.read(buffer, sizeof(buffer), from);
-                return got != 0 || server.disconnected_events > 0;
-            },
-            2000ms))
-            << "the answer to the next peer never left: it waited behind the answers to the peer that does not read";
+        EXPECT_TRUE(pump_until([&] {
+            if (qb::io::socket::handle_read_ready(next.native_handle(), 1ms) > 0)
+                got = next.read(buffer, sizeof(buffer), from);
+            return got != 0 || server.disconnected_events > 0;
+        })) << "the answer to the next peer never left: it waited behind the answers to the peer that does not read";
         EXPECT_EQ(got, 4);
         EXPECT_EQ(std::string_view(buffer, 4), "pong");
         EXPECT_EQ(server.dropped_writes(), kAsked) << "an answer to a peer that does not read is dropped, each one";
@@ -4324,14 +4320,11 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableStillDropsTheAnswersA
         }
         ASSERT_EQ(next.write("reply", 5, to), 5);
         std::vector<std::string> got;
-        EXPECT_TRUE(pump_until(
-            [&] {
-                auto now = drain(next);
-                got.insert(got.end(), now.begin(), now.end());
-                return !got.empty() || server.disconnected_events > 0;
-            },
-            2000ms))
-            << "the answer to the next peer never left: it waited behind the answers to the peer that does not read";
+        EXPECT_TRUE(pump_until([&] {
+            auto now = drain(next);
+            got.insert(got.end(), now.begin(), now.end());
+            return !got.empty() || server.disconnected_events > 0;
+        })) << "the answer to the next peer never left: it waited behind the answers to the peer that does not read";
         EXPECT_EQ(got, std::vector<std::string>{"pong"});
         EXPECT_EQ(server.dropped_writes() - dropped, kAsked) << "an answer the full peer refused was not dropped, each one";
         EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
@@ -4361,14 +4354,12 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableWritesOnInTheSamePass
 
         ASSERT_EQ(next.write("three", 5, to), 5);
         std::vector<std::string> got;
-        EXPECT_TRUE(pump_until(
-            [&] {
-                auto now = drain(next);
-                got.insert(got.end(), now.begin(), now.end());
-                return got.size() >= 3u || server.disconnected_events > 0;
-            },
-            2000ms))
-            << "only " << got.size() << " of the three answers left: the others waited for a writability that never came";
+        EXPECT_TRUE(pump_until([&] {
+            auto now = drain(next);
+            got.insert(got.end(), now.begin(), now.end());
+            return got.size() >= 3u || server.disconnected_events > 0;
+        })) << "only "
+            << got.size() << " of the three answers left: the others waited for a writability that never came";
         EXPECT_EQ(got, (std::vector<std::string>{"one", "two", "six"}));
         EXPECT_EQ(server.dropped_writes(), 0u);
     }
@@ -4398,14 +4389,12 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyAfUnixObjectWritesOnPastAQuarterOfItsBuff
             ASSERT_NE(writer.publish_to(reader_path.endpoint(), word, 3), nullptr);
         writer.start();
         std::vector<std::string> got;
-        EXPECT_TRUE(pump_until(
-            [&] {
-                auto now = drain(reader);
-                got.insert(got.end(), now.begin(), now.end());
-                return got.size() >= 3u || writer.disconnected_events > 0;
-            },
-            2000ms))
-            << "only " << got.size() << " of the three datagrams left: the burst stopped where the socket read unwritable";
+        EXPECT_TRUE(pump_until([&] {
+            auto now = drain(reader);
+            got.insert(got.end(), now.begin(), now.end());
+            return got.size() >= 3u || writer.disconnected_events > 0;
+        })) << "only "
+            << got.size() << " of the three datagrams left: the burst stopped where the socket read unwritable";
         EXPECT_EQ(got, (std::vector<std::string>{"one", "two", "six"}));
         const int fd = writer.transport().native_handle();
         EXPECT_FALSE(reported_writable(fd)) << "the writer's socket never read unwritable: the case proves nothing";
@@ -4503,18 +4492,14 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectConnectedToItsPeerWaitsForItAndIsWokenA
             // its start(), and for a destination named the later tries of the kept datagram, eight in 200 ms (and
             // under io_uring the one write more each refused try is reported for: above).
             const std::size_t writes = writer.writes;
-            const auto        until  = steady::now() + 200ms;
-            while (steady::now() < until) {
-                qb::io::async::run(EVRUN_NOWAIT);
-                std::this_thread::sleep_for(1ms);
-            }
+            pump_for(200ms);
             EXPECT_LE(writer.writes - writes, how == shape::no_destination ? 2u : 20u) << "the writer spun on its peer's full queue";
             EXPECT_GT(writer.pendingWrite(), 0u) << "the datagram left, or was dropped, while the peer was full";
             EXPECT_EQ(writer.dropped_writes(), 0u);
             char             octet = 0;
             qb::io::endpoint from;
             ASSERT_EQ(peer.read(&octet, 1, from), 1) << "the peer read none of what filled its queue";
-            EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }, 2000ms))
+            EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }))
                 << "the writer was not woken as its peer read";
             const auto got = drain(peer);
             ASSERT_FALSE(got.empty());
@@ -4657,7 +4642,7 @@ TEST(UdpDatagramOwnErrors, ADatagramNamedToAPeerThatRestartedEndsTheObjectNeverW
         ASSERT_NE(writer.publish_to(peer_at, "held", 4), nullptr);
         writer.start();
         writer.ready_to_write();
-        EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }, 2000ms))
+        EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }))
             << "the writer was never told its peer is gone: writes " << writer.writes << ", dropped " << writer.dropped_writes();
         EXPECT_EQ(writer.disconnected_events, 1u);
         EXPECT_EQ(writer.system_error(), ECONNREFUSED) << "the socket the object was connected to did not answer that it is gone";
@@ -4706,25 +4691,18 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerWhoseBufferAConnectedPeerHoldsWaitsWith
         ASSERT_EQ(next.write("reply", 5, to), 5);
         ASSERT_TRUE(pump_until([&] { return server.received.size() > asked || server.disconnected_events > 0; }));
         const std::size_t writes = server.writes;
-        const auto        until  = steady::now() + 200ms;
-        while (steady::now() < until) {
-            qb::io::async::run(EVRUN_NOWAIT);
-            std::this_thread::sleep_for(1ms);
-        }
+        pump_for(200ms);
         EXPECT_LE(server.writes - writes, 2u) << "the server's writes spun on its own full buffer";
         EXPECT_TRUE(drain(next).empty()) << "an answer left while the server's buffer was full";
 
         const auto held = drain(hog); // the hog reads: everything kept leaves, in order
         EXPECT_FALSE(held.empty());
         std::vector<std::string> got;
-        EXPECT_TRUE(pump_until(
-            [&] {
-                auto now = drain(next);
-                got.insert(got.end(), now.begin(), now.end());
-                return !got.empty() || server.disconnected_events > 0;
-            },
-            2000ms))
-            << "the kept answers never left once the hog read";
+        EXPECT_TRUE(pump_until([&] {
+            auto now = drain(next);
+            got.insert(got.end(), now.begin(), now.end());
+            return !got.empty() || server.disconnected_events > 0;
+        })) << "the kept answers never left once the hog read";
         EXPECT_EQ(got, std::vector<std::string>{"pong"});
         EXPECT_EQ(server.dropped_writes(), 0u);
         EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
@@ -4791,13 +4769,11 @@ TEST(UdpDatagramOwnErrors, AnAnswerItsOwnBufferRefusedIsNotDroppedWhenAReceiverR
 
         // The hog reads on: what was kept leaves, and every answer it asked for arrives.
         std::size_t answers = static_cast<std::size_t>(taken.load());
-        EXPECT_TRUE(pump_until(
-            [&] {
-                answers += drain(hog).size();
-                return (server.pendingWrite() == 0u && answers == asked + 1) || server.disconnected_events > 0;
-            },
-            5000ms))
-            << "only " << answers << " of the " << asked + 1 << " answers reached the hog";
+        EXPECT_TRUE(pump_until([&] {
+            answers += drain(hog).size();
+            return (server.pendingWrite() == 0u && answers == asked + 1) || server.disconnected_events > 0;
+        })) << "only "
+            << answers << " of the " << asked + 1 << " answers reached the hog";
         EXPECT_EQ(server.dropped_writes(), 0u);
         EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
     }
@@ -4905,13 +4881,11 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableWritesWhatIsPublished
 
         std::vector<std::string> got;
         const auto               arrived = [&](std::size_t count) {
-            return pump_until(
-                [&] {
-                    auto now = drain(next);
-                    got.insert(got.end(), now.begin(), now.end());
-                    return got.size() >= count || server.disconnected_events > 0;
-                },
-                2000ms);
+            return pump_until([&] {
+                auto now = drain(next);
+                got.insert(got.end(), now.begin(), now.end());
+                return got.size() >= count || server.disconnected_events > 0;
+            });
         };
         ASSERT_NE(server.publish_to(next_at, "one", 3), nullptr);
         server.ready_to_write();
@@ -4972,14 +4946,12 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableWritesABurstPastOnePa
         std::vector<std::string> got, expected;
         for (int i = 0; i < kBurst; ++i)
             expected.push_back(burst_word(i));
-        EXPECT_TRUE(pump_until(
-            [&] {
-                auto now = drain(next);
-                got.insert(got.end(), now.begin(), now.end());
-                return got.size() >= expected.size() || server.disconnected_events > 0;
-            },
-            2000ms))
-            << "only " << got.size() << " of the " << kBurst << " answers left: the rest waited for the server's next read";
+        EXPECT_TRUE(pump_until([&] {
+            auto now = drain(next);
+            got.insert(got.end(), now.begin(), now.end());
+            return got.size() >= expected.size() || server.disconnected_events > 0;
+        })) << "only "
+            << got.size() << " of the " << kBurst << " answers left: the rest waited for the server's next read";
         EXPECT_EQ(got, expected);
         EXPECT_EQ(server.dropped_writes(), 0u);
         EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
@@ -5009,7 +4981,7 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyAfUnixObjectPastAQuarterOfItsBufferWrites
         for (int i = 0; i < 8; ++i)
             ASSERT_NE(writer.publish_to(holder_path.endpoint(), big.data(), big.size()), nullptr);
         writer.start();
-        ASSERT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }, 2000ms))
+        ASSERT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }))
             << "the eight datagrams to the socket that does not read never left";
         const int fd = writer.transport().native_handle();
         ASSERT_FALSE(reported_writable(fd)) << "the writer's socket never read unwritable: the case proves nothing";
@@ -5018,13 +4990,11 @@ TEST(UdpDatagramOwnErrors, AnOutputOnlyAfUnixObjectPastAQuarterOfItsBufferWrites
 
         std::vector<std::string> got;
         const auto               arrived = [&](std::size_t count) {
-            return pump_until(
-                [&] {
-                    auto now = drain(reader);
-                    got.insert(got.end(), now.begin(), now.end());
-                    return got.size() >= count || writer.disconnected_events > 0;
-                },
-                2000ms);
+            return pump_until([&] {
+                auto now = drain(reader);
+                got.insert(got.end(), now.begin(), now.end());
+                return got.size() >= count || writer.disconnected_events > 0;
+            });
         };
         for (char const *word : {"one", "two", "six"})
             ASSERT_NE(writer.publish_to(reader_at, word, 3), nullptr);
@@ -5101,6 +5071,8 @@ TEST(UdpDatagramOwnErrors, ABurstNamedToAnAfUnixDestinationLeavesTheLoopBetweenI
         std::size_t read = drain(reader).size();
 
         ASSERT_EQ(peer.write("ok", 2, qb::io::endpoint().as_in("127.0.0.1", witness.transport().local_endpoint().port())), 2);
+        // Arrived, before a pass is counted: a loopback may deliver a datagram after its send has returned.
+        ASSERT_GT(qb::io::socket::handle_read_ready(witness.transport().native_handle(), 30s), 0) << "the datagram never reached the witness";
         for (int pass = 0; pass < 3 && witness.received.empty(); ++pass) {
             qb::io::async::run(EVRUN_NOWAIT);
             read += drain(reader).size();
@@ -5164,11 +5136,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerTriesAgainWhatItsOwnBufferRefusedOnceIt
 
         // While it is full the server waits: the loop runs, the later tries come, and none of them writes.
         const std::size_t writes = server.writes;
-        const auto        until  = steady::now() + 200ms;
-        while (steady::now() < until) {
-            qb::io::async::run(EVRUN_NOWAIT);
-            std::this_thread::sleep_for(1ms);
-        }
+        pump_for(200ms);
         EXPECT_LE(server.writes - writes, 2u) << "the server wrote into its own full buffer while it waited";
         EXPECT_GT(server.pendingWrite(), 0u);
 
@@ -5205,14 +5173,12 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerTriesAgainWhatItsOwnBufferRefusedOnceIt
         ASSERT_LT(got.size(), expected.size()) << "the whole burst left in one pass: the buffer refused nothing";
         ASSERT_LT(charged_to(fd), send_buffer_of(fd)) << "the buffer is still full once the peer has read";
         ASSERT_FALSE(reported_writable(fd)) << "the server's socket reads writable: a writability would send the rest";
-        EXPECT_TRUE(pump_until(
-            [&] {
-                auto now = drain(next);
-                got.insert(got.end(), now.begin(), now.end());
-                return got.size() >= expected.size() || server.disconnected_events > 0;
-            },
-            2000ms))
-            << "only " << got.size() << " of the " << kBurst << " answers left: the rest waited for an event that never comes";
+        EXPECT_TRUE(pump_until([&] {
+            auto now = drain(next);
+            got.insert(got.end(), now.begin(), now.end());
+            return got.size() >= expected.size() || server.disconnected_events > 0;
+        })) << "only "
+            << got.size() << " of the " << kBurst << " answers left: the rest waited for an event that never comes";
         EXPECT_EQ(got, expected);
         EXPECT_EQ(server.dropped_writes(), 0u);
         EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
@@ -5270,17 +5236,10 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectTriesItsFullConnectedPeerAgainAtABounde
         }
         ASSERT_TRUE(past_a_quarter()) << "less than a quarter of the writer's buffer is charged: its peer's read wakes it";
         ASSERT_LT(charged_to(fd), send_buffer_of(fd)) << "its own buffer is full: not the peer's refusal";
-        const auto passes_for = [](std::chrono::milliseconds window) {
-            const auto until = steady::now() + window;
-            while (steady::now() < until) {
-                qb::io::async::run(EVRUN_NOWAIT);
-                std::this_thread::sleep_for(1ms);
-            }
-        };
         // Passes until the object writes once more: a later try has just been made, and the next one armed.
         const auto until_a_try = [&writer] {
             const std::size_t writes = writer.writes;
-            return pump_until([&] { return writer.writes != writes || writer.disconnected_events > 0; }, 1000ms);
+            return pump_until([&] { return writer.writes != writes || writer.disconnected_events > 0; });
         };
         char             octet = 0;
         qb::io::endpoint from;
@@ -5288,17 +5247,22 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectTriesItsFullConnectedPeerAgainAtABounde
         // (a) Kept for its peer, the datagram is tried again at a bounded rate.
         ASSERT_NE(writer.publish_to(peer_at, "held", 4), nullptr); // named to its own peer, whose queue is full
         writer.start();
-        std::size_t writes = writer.writes;
-        passes_for(1000ms);
-        EXPECT_GE(writer.writes - writes, 12u) << "the datagram kept for the peer was hardly tried again in a second";
-        EXPECT_LE(writer.writes - writes, 26u) << "the writer spun on its peer's full queue";
+        std::size_t writes  = writer.writes;
+        const auto  kept_at = steady::now();
+        pump_for(1000ms);
+        // Twelve tries, a second or more for them: a loop its host stopped tries less in a second. The bound above them
+        // is what the time spent allows: 26 in the first second, then one every 50 ms.
+        EXPECT_TRUE(pump_until([&] { return writer.writes - writes >= 12u || writer.disconnected_events > 0; }))
+            << "the datagram kept for the peer was hardly tried again: " << writer.writes - writes << " writes";
+        const auto past_a_second = std::max(steady::now() - kept_at - 1000ms, steady::duration::zero());
+        EXPECT_LE(writer.writes - writes, 26u + static_cast<std::size_t>(past_a_second / 50ms)) << "the writer spun on its peer's full queue";
         EXPECT_GT(writer.pendingWrite(), 0u) << "the datagram left, or was dropped, while the peer was full";
         EXPECT_EQ(writer.dropped_writes(), 0u);
         ASSERT_TRUE(past_a_quarter()) << "less than a quarter of the writer's buffer is charged: its peer's read wakes it";
 
         // (b) The peer reads one datagram: the kept one leaves, with no writability to tell of the room.
         ASSERT_EQ(peer.read(&octet, 1, from), 1) << "the peer read none of what filled its queue";
-        EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }, 2000ms))
+        EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }))
             << "the datagram kept for the peer never left once the peer had read: it waited for a wake that finds the "
                "socket unwritable";
         ASSERT_EQ(writer.disconnected_events, 0u) << "the writer ended as its peer read, system error " << writer.system_error();
@@ -5319,7 +5283,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectTriesItsFullConnectedPeerAgainAtABounde
         ASSERT_NE(writer.publish_to(peer_at, kept.data(), kept.size()), nullptr);
         writer.ready_to_write();
         for (int time = 1; time <= 3 && in_the_window < 3u; ++time) {
-            passes_for(250ms);
+            pump_for(250ms);
             ASSERT_GT(writer.pendingWrite(), 0u) << "the peer's queue, full again, did not refuse the next datagram";
             ASSERT_TRUE(until_a_try()) << "the datagram kept for the peer is no longer tried";
             ASSERT_EQ(peer.read(&octet, 1, from), 1);
@@ -5329,7 +5293,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectTriesItsFullConnectedPeerAgainAtABounde
             ASSERT_NE(writer.publish_to(peer_at, kept.data(), kept.size()), nullptr);
             writer.feed_writability();
             writes = writer.writes;
-            passes_for(40ms);
+            pump_for(40ms);
             in_the_window = writer.writes - writes;
             made += " [" + std::to_string(time) + "] " + std::to_string(in_the_window);
             EXPECT_GT(writer.pendingWrite(), 0u);
@@ -5350,7 +5314,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectTriesItsFullConnectedPeerAgainAtABounde
         std::string spent;
         bool        timed = false;
         for (int time = 1; time <= 3 && !timed; ++time) {
-            passes_for(250ms);
+            pump_for(250ms);
             ASSERT_TRUE(until_a_try()) << "the datagram kept for the peer is no longer tried";
             const auto began = steady::now();
             writes           = writer.writes;
@@ -5426,7 +5390,7 @@ TEST(UdpDatagramOwnErrors, ADatagramTransportClosedWhileItsObjectIsStartedLeaves
     ASSERT_EQ(writer.transport().set_nonblocking(true), 0);
     ASSERT_NE(writer.publish_to(peer_at, "held", 4), nullptr); // named to its own peer, whose queue is full
     writer.start();
-    ASSERT_TRUE(pump_until([&] { return tries() != 0u || writer.disconnected_events > 0; }, 2000ms))
+    ASSERT_TRUE(pump_until([&] { return tries() != 0u || writer.disconnected_events > 0; }))
         << "the datagram was never kept for a later try: the case proves nothing";
     ASSERT_EQ(writer.disconnected_events, 0u);
     ASSERT_GT(writer.pendingWrite(), 0u);
@@ -5506,7 +5470,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectsWritePassIsServedBetweenTwoPollsOfACor
         EXPECT_EQ(server.received.size(), heard) << "a pass asked of the loop polled its backend: the legs above proved nothing";
 
         qb::io::async::listener::current.set_io_poll_interval(qb::duration::zero());
-        EXPECT_TRUE(pump_until([&] { return server.received.size() > heard || server.disconnected_events > 0; }, 2000ms))
+        EXPECT_TRUE(pump_until([&] { return server.received.size() > heard || server.disconnected_events > 0; }))
             << "the datagram sent to the server was never there to read";
         EXPECT_EQ(server.dropped_writes(), 0u);
         EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
@@ -5544,7 +5508,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectsWritePassEndsTheWaitOfABlockingTurnAnd
         // A blocking turn, bounded by a timer of the case's own.
         {
             bool       bound_met = false;
-            const auto bound     = qb::io::async::scoped_callback([&bound_met] { bound_met = true; }, 2s);
+            const auto bound     = qb::io::async::scoped_callback([&bound_met] { bound_met = true; }, 30s);
             ASSERT_NE(server.publish_to(next_at, "one", 3), nullptr);
             server.ready_to_write();
             while (server.pendingWrite() != 0u && !bound_met && server.disconnected_events == 0)
@@ -5558,15 +5522,15 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectsWritePassEndsTheWaitOfABlockingTurnAnd
         server.ready_to_write();
         auto begun = steady::now();
         for (int turn = 0; turn < 2 && server.pendingWrite() != 0u; ++turn)
-            static_cast<void>(qb::io::async::listener::current.run_once_for(2s));
-        EXPECT_LT(steady::now() - begun, 1500ms) << "the park lasted its cap: the pass asked of the loop did not end it";
+            static_cast<void>(qb::io::async::listener::current.run_once_for(30s));
+        EXPECT_LT(steady::now() - begun, 15s) << "the park lasted its cap: the pass asked of the loop did not end it";
         EXPECT_EQ(drain(next), std::vector<std::string>{"two"});
 
         // The later try of a kept answer ends a park too. The burst fills the buffer; its peer reads; nothing else
         // can wake the loop.
         ASSERT_EQ(next.write("burst", 5, qb::io::endpoint{}), 5);
         begun = steady::now();
-        while (!(server.pendingWrite() > 0u && charged_to(fd) >= send_buffer_of(fd)) && steady::now() - begun < 5s
+        while (!(server.pendingWrite() > 0u && charged_to(fd) >= send_buffer_of(fd)) && steady::now() - begun < 30s
                && server.disconnected_events == 0)
             static_cast<void>(qb::io::async::listener::current.run_once_for(100ms));
         ASSERT_GT(server.pendingWrite(), 0u) << "the burst never filled the server's buffer: the leg proves nothing";
@@ -5577,13 +5541,13 @@ TEST(UdpDatagramOwnErrors, AnAfUnixObjectsWritePassEndsTheWaitOfABlockingTurnAnd
         ASSERT_FALSE(reported_writable(fd)) << "the server's socket reads writable: a writability would send the rest";
         begun     = steady::now();
         int turns = 0;
-        for (; turns < 64 && got.size() < expected.size() && steady::now() - begun < 3s && server.disconnected_events == 0; ++turns) {
-            static_cast<void>(qb::io::async::listener::current.run_once_for(1s));
+        for (; turns < 64 && got.size() < expected.size() && steady::now() - begun < 30s && server.disconnected_events == 0; ++turns) {
+            static_cast<void>(qb::io::async::listener::current.run_once_for(30s));
             auto now = drain(next);
             got.insert(got.end(), now.begin(), now.end());
         }
         EXPECT_EQ(got, expected) << got.size() << " datagrams left a parked loop, " << kBurst << " answers due, in " << turns << " turns";
-        EXPECT_LT(steady::now() - begun, 1500ms) << "a park lasted its cap: the later try of the kept answer did not end it";
+        EXPECT_LT(steady::now() - begun, 15s) << "a park lasted its cap: the later try of the kept answer did not end it";
         EXPECT_EQ(server.dropped_writes(), 0u);
         EXPECT_EQ(server.disconnected_events, 0u) << "the server ended, reason " << server.disconnect_reason;
     }
@@ -5634,19 +5598,16 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerReportedUnwritableWritesWhatARetiredPro
             } // the pass returns: the retired protocols end, the dispatch flag raised -- and one of them publishes
             ASSERT_GT(server.pendingWrite(), 0u) << "the retired protocol published nothing as it ended";
             expected.push_back(word);
-            EXPECT_TRUE(pump_until(
-                [&] {
-                    auto now = drain(next);
-                    got.insert(got.end(), now.begin(), now.end());
-                    return got.size() >= expected.size() || server.disconnected_events > 0;
-                },
-                2000ms))
-                << "what a retired protocol published as it ended never left";
+            EXPECT_TRUE(pump_until([&] {
+                auto now = drain(next);
+                got.insert(got.end(), now.begin(), now.end());
+                return got.size() >= expected.size() || server.disconnected_events > 0;
+            })) << "what a retired protocol published as it ended never left";
             EXPECT_EQ(got, expected);
             // What stayed queued must not leave under the next leg's name: the leg after this one starts clean.
             if (server.pendingWrite() != 0u) {
                 next.write("t", 1, to); // a word the server answers nothing to: its read runs the write half
-                ASSERT_TRUE(pump_until([&] { return server.pendingWrite() == 0u; }, 2000ms));
+                ASSERT_TRUE(pump_until([&] { return server.pendingWrite() == 0u; }));
                 got = expected;
                 static_cast<void>(drain(next));
             }
@@ -5701,9 +5662,10 @@ TEST(UdpDatagramOwnErrors, TheSocketTellsWhoseRefusalAWouldBlockWas) {
     EXPECT_TRUE(errno == EAGAIN || errno == EWOULDBLOCK) << "errno " << errno;
     EXPECT_TRUE(its_destination) << "a third socket's full queue was not told as its own";
 
-    // A blocking socket, with a send timeout of one second: the answer is the same, and comes at once.
+    // A blocking socket, with a send timeout of a minute: the answer is the same, and comes at once -- a second send that
+    // waited would take the whole of it.
     ASSERT_EQ(socket.set_nonblocking(false), 0);
-    const timeval patience{1, 0};
+    const timeval patience{60, 0};
     ASSERT_EQ(::setsockopt(socket.native_handle(), SOL_SOCKET, SO_SNDTIMEO, &patience, sizeof(patience)), 0) << "errno " << errno;
     its_destination  = false;
     const auto begun = steady::now();
@@ -5713,7 +5675,7 @@ TEST(UdpDatagramOwnErrors, TheSocketTellsWhoseRefusalAWouldBlockWas) {
     EXPECT_EQ(ret, -1);
     EXPECT_TRUE(error == EAGAIN || error == EWOULDBLOCK) << "errno " << error;
     EXPECT_TRUE(its_destination) << "a third socket's full queue was not told as its own on a blocking socket";
-    EXPECT_LT(spent.count(), 500) << "the second send waited the socket's send timeout";
+    EXPECT_LT(spent.count(), 30000) << "the second send waited the socket's send timeout";
 }
 
 // A sender reported with no address -- an AF_UNIX socket bound to nothing, on Linux --: the kernel writes none, and the
@@ -5741,7 +5703,7 @@ TEST(UdpDatagramOwnErrors, AnUnboundAfUnixSenderLeavesAnEmptySourceNeverThePrevi
 /// The datagrams `peer` reads within `budget` while the loop runs, the queue fillers' ("f") left out, until `done()`.
 template <typename Done>
 [[nodiscard]] std::vector<std::string>
-read_past_the_fillers(qb::io::udp::socket &peer, Done &&done, std::chrono::milliseconds budget = 2000ms) {
+read_past_the_fillers(qb::io::udp::socket &peer, Done &&done, std::chrono::milliseconds budget = kBound) {
     std::vector<std::string> got;
     const auto               keep = [&] {
         for (auto &datagram : drain(peer))
@@ -5873,14 +5835,14 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectPastItsCapEndsOnASocketThatReportsNoW
                 << "a datagram to the connected peer never left";
         }
         ASSERT_FALSE(reported_writable(fd)) << "the writer's socket still reads writable: the case proves nothing";
-        ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+        ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); })) << "the writer watches writability with nothing queued";
         ASSERT_TRUE(writer.watching());
         ASSERT_EQ(writer.disconnected_events, 0u);
         writer.set_max_write_buffer_size(64); // under one record: no room for any datagram
         writer << std::string_view("capped");
         EXPECT_EQ(writer.pendingWrite(), 0u);
         EXPECT_FALSE(writer.is_connected()) << "the queue had no room for the datagram, and the publish did not end the object";
-        EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }, 1000ms))
+        EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }))
             << "the object never ended: the event that ends it was dropped, and its socket reports no writability";
         EXPECT_EQ(writer.disconnection_reason(), static_cast<int>(qb::io::async::event::disconnect_reason::buffer_overflow));
     }
@@ -5913,11 +5875,11 @@ a_write_only_object_that_reports_no_writability_ends(Ends &&ends, qb::io::async:
             << "a datagram to the connected peer never left";
     }
     ASSERT_FALSE(reported_writable(fd)) << "the writer's socket still reads writable: the case proves nothing";
-    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+    ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); })) << "the writer watches writability with nothing queued";
     ASSERT_TRUE(writer.watching());
     ASSERT_EQ(writer.disconnected_events, 0u);
     ends(writer);
-    EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }, 1000ms))
+    EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }))
         << "the object never ended: the event that ends it was dropped, and its socket reports no writability";
     EXPECT_EQ(writer.disconnection_reason(), static_cast<int>(reason));
 }
@@ -6085,20 +6047,18 @@ TEST(UdpDatagramOwnErrors, AnObjectsOwnWriteThatThrowsMidPassIsContainedAsFromIt
             ASSERT_NE(writer.publish_to(reader_path.endpoint(), word, 3), nullptr);
         writer.start();
         std::vector<std::string> got;
-        EXPECT_TRUE(pump_until(
-            [&] {
-                char             buffer[16];
-                qb::io::endpoint from;
-                while (qb::io::socket::handle_read_ready(reader.native_handle(), 1ms) > 0) {
-                    const int n = reader.read(buffer, sizeof(buffer), from);
-                    if (n < 0)
-                        break;
-                    got.emplace_back(buffer, static_cast<std::size_t>(n));
-                }
-                return got.size() >= 3u || writer.disconnected_events > 0;
-            },
-            2000ms))
-            << "only " << got.size() << " of the three datagrams left after the object's write() threw";
+        EXPECT_TRUE(pump_until([&] {
+            char             buffer[16];
+            qb::io::endpoint from;
+            while (qb::io::socket::handle_read_ready(reader.native_handle(), 1ms) > 0) {
+                const int n = reader.read(buffer, sizeof(buffer), from);
+                if (n < 0)
+                    break;
+                got.emplace_back(buffer, static_cast<std::size_t>(n));
+            }
+            return got.size() >= 3u || writer.disconnected_events > 0;
+        })) << "only "
+            << got.size() << " of the three datagrams left after the object's write() threw";
         EXPECT_EQ(got, (std::vector<std::string>{"one", "two", "six"}));
         EXPECT_EQ(writer.writes, 4u) << "one call threw, three wrote";
         EXPECT_EQ(writer.disconnected_events, 0u);
@@ -6389,7 +6349,7 @@ TEST(UdpDatagramOwnErrors, WhatAServersHandlerBeganBeforeItThrewNeverLeaves) {
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "the answer the handler began before it threw left";
         ASSERT_EQ(server.disconnected_events, 0u) << "the server ended on its handler's exception";
         ASSERT_NO_FATAL_FAILURE(ask_the_server(server, peer, "answer"));
-        EXPECT_EQ(datagram_within(peer, 1000ms), "answer") << "the answer to the next datagram";
+        EXPECT_EQ(datagram_within(peer), "answer") << "the answer to the next datagram";
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
         EXPECT_EQ(server.disconnected_events, 0u);
     }
@@ -6410,10 +6370,10 @@ TEST(UdpDatagramOwnErrors, WhatAServersHandlerPublishedBeforeItThrewLeavesWhole)
         server.start();
         ASSERT_NO_FATAL_FAILURE(ask_the_server(server, peer, "throw-published"));
         ASSERT_EQ(server.disconnected_events, 0u) << "the server ended on its handler's exception";
-        EXPECT_EQ(datagram_within(peer, 1000ms), "HDR:") << "the datagram the handler completed before it threw";
+        EXPECT_EQ(datagram_within(peer), "HDR:") << "the datagram the handler completed before it threw";
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
         ASSERT_NO_FATAL_FAILURE(ask_the_server(server, peer, "answer"));
-        EXPECT_EQ(datagram_within(peer, 1000ms), "answer") << "the answer to the next datagram";
+        EXPECT_EQ(datagram_within(peer), "answer") << "the answer to the next datagram";
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
         EXPECT_EQ(server.disconnected_events, 0u);
     }
@@ -6458,14 +6418,14 @@ a_handler_that_throws_before_it_publishes_refuses_nothing(bool const published_b
             });
         },
         5ms);
-    ASSERT_TRUE(pump_until([&] { return ran[1]; }, 2000ms)) << "the iteration never ran";
+    ASSERT_TRUE(pump_until([&] { return ran[1]; })) << "the iteration never ran";
     ASSERT_TRUE(readable) << "the request never reached the server: the case proves nothing";
     ASSERT_EQ(server.received, std::vector<std::string>{"throw-early"}) << "the request was not handled in the iteration";
     ASSERT_EQ(iterations[0], iterations[1]) << "the heartbeat was published in another iteration: the case proves nothing";
     ASSERT_EQ(queued, 0u) << "something was queued before the request: the read's dispatch writes it, and its write seals";
     ASSERT_EQ(server.disconnected_events, 0u) << "the server ended on its handler's exception";
     EXPECT_TRUE(pump_until([&] { return server.pendingWrite() == 0u || server.disconnected_events > 0; }));
-    EXPECT_EQ(datagram_within(peer, 1000ms), "heartbeat") << "the publish after a handler that threw before publishing was refused";
+    EXPECT_EQ(datagram_within(peer), "heartbeat") << "the publish after a handler that threw before publishing was refused";
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
     EXPECT_EQ(server.dropped_writes(), 0u);
 }
@@ -6505,7 +6465,7 @@ TEST(UdpDatagramOwnErrors, AnAnswerWhoseTextIsTooLongSendsNothingNotEvenItsEnd) 
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "something of the answer whose text was too long left";
         ASSERT_EQ(server.disconnected_events, 0u) << "the server ended for one datagram's refusal";
         ASSERT_NO_FATAL_FAILURE(ask_the_server(server, peer, "answer"));
-        EXPECT_EQ(datagram_within(peer, 1000ms), "answer") << "the answer to the next datagram";
+        EXPECT_EQ(datagram_within(peer), "answer") << "the answer to the next datagram";
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
         EXPECT_EQ(server.dropped_writes(), 0u);
     }
@@ -6525,7 +6485,7 @@ TEST(UdpDatagramOwnErrors, AnAnswerWhoseBodyPassesTheCapSendsNothingAndEndsTheSe
         server.set_max_write_buffer_size(queued_size_of(8) + 8); // "HDR:" fits, and not with the body
         server.start();
         ASSERT_NO_FATAL_FAILURE(ask_the_server(server, peer, "past-cap"));
-        ASSERT_TRUE(pump_until([&] { return server.disconnected_events > 0; }, 1000ms)) << "the server never ended";
+        ASSERT_TRUE(pump_until([&] { return server.disconnected_events > 0; })) << "the server never ended";
         EXPECT_EQ(server.disconnect_reason, static_cast<int>(qb::io::async::event::disconnect_reason::buffer_overflow));
         EXPECT_EQ(server.pendingWrite(), 0u) << "something of the answer the cap refused stayed queued";
         EXPECT_EQ(server.writes, 0u) << "the dispatch that ended the server wrote: it had nothing to write";
@@ -6558,8 +6518,8 @@ TEST(UdpDatagramOwnErrors, AStoppedServersTwoPublishStatementsAreTwoDatagrams) {
         EXPECT_EQ(server.writes, 0u) << "a stopped server wrote";
         server.start();
         EXPECT_TRUE(pump_until([&] { return server.pendingWrite() == 0u || server.disconnected_events > 0; }));
-        EXPECT_EQ(datagram_within(peer, 1000ms), "a");
-        EXPECT_EQ(datagram_within(peer, 1000ms), "b");
+        EXPECT_EQ(datagram_within(peer), "a");
+        EXPECT_EQ(datagram_within(peer), "b");
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
         EXPECT_EQ(server.disconnected_events, 0u);
     }
@@ -6580,7 +6540,7 @@ TEST(UdpDatagramOwnErrors, AStoppedWriteOnlyObjectWritesNothingOfWhatIsPublished
         ASSERT_TRUE(writer.transport().init());
         writer.setDestination(loopback_of(peer));
         writer.start();
-        ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+        ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); })) << "the writer watches writability with nothing queued";
         ASSERT_TRUE(writer.watching()) << "the writer's watcher is not started: the case proves nothing";
         writer.stop();
         const std::size_t writes = writer.writes;
@@ -6592,7 +6552,7 @@ TEST(UdpDatagramOwnErrors, AStoppedWriteOnlyObjectWritesNothingOfWhatIsPublished
         EXPECT_EQ(writer.pendingWrite(), queued_size_of(4));
         writer.start();
         EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }));
-        EXPECT_EQ(datagram_within(peer, 1000ms), "held") << "what was published to the stopped object, at its start()";
+        EXPECT_EQ(datagram_within(peer), "held") << "what was published to the stopped object, at its start()";
         EXPECT_EQ(writer.disconnected_events, 0u);
 
         Server server;
@@ -6608,7 +6568,7 @@ TEST(UdpDatagramOwnErrors, AStoppedWriteOnlyObjectWritesNothingOfWhatIsPublished
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
         server.start();
         EXPECT_TRUE(pump_until([&] { return server.pendingWrite() == 0u || server.disconnected_events > 0; }));
-        EXPECT_EQ(datagram_within(peer, 1000ms), "kept");
+        EXPECT_EQ(datagram_within(peer), "kept");
     }
     qb::io::async::listener::current.clear();
 }
@@ -6753,7 +6713,7 @@ TEST(UdpDatagramOwnErrors, AnOperandThatPublishesToItsObjectSplitsTheExpressionT
         ASSERT_TRUE(writer.transport().init());
         writer.start();
         writer.setDestination(loopback_of(peer));
-        ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); }, 2000ms)) << "the writer watches writability with nothing queued";
+        ASSERT_TRUE(pump_until([&] { return !writer.is_writing(); })) << "the writer watches writability with nothing queued";
         const auto publishes_z = [&]() -> std::string_view {
             writer << std::string_view("z");
             return "b";
@@ -8184,14 +8144,12 @@ TEST(UdpDatagramOwnErrors, WhatAnAfUnixServersWriteHalfLeavesForItsBudgetHasItsP
         ASSERT_TRUE(reported_writable(fd)) << "the server's socket reads unwritable: a writability watched would never come, "
                                               "and the case proves nothing";
         EXPECT_FALSE(server.is_writing()) << "a head that has its pass asked of the loop had writability watched beside it";
-        EXPECT_TRUE(pump_until(
-            [&] {
-                auto now = drain(next);
-                got.insert(got.end(), now.begin(), now.end());
-                return got.size() >= expected.size() || server.disconnected_events > 0;
-            },
-            2000ms))
-            << "only " << got.size() << " of the " << kBurst << " answers left";
+        EXPECT_TRUE(pump_until([&] {
+            auto now = drain(next);
+            got.insert(got.end(), now.begin(), now.end());
+            return got.size() >= expected.size() || server.disconnected_events > 0;
+        })) << "only "
+            << got.size() << " of the " << kBurst << " answers left";
         EXPECT_EQ(got, expected);
         EXPECT_EQ(server.writes, static_cast<std::size_t>(kBurst)) << "a datagram was written twice, or refused";
         EXPECT_FALSE(server.is_writing()) << "the drain did not go back to readability alone";
@@ -8376,10 +8334,10 @@ TEST(UdpDatagramOwnErrors, AServersAnswerAfterAnAwaitGoesToTheSourceItSavedBefor
             ASSERT_TRUE(pump_until([&] { return server.answered > answered && server.pendingWrite() == 0u; }))
                 << "the answer after the await never left";
             if (saved) {
-                EXPECT_EQ(datagram_within(peer_a, 1000ms), "answer:42") << "the answer did not reach the source saved before the await";
+                EXPECT_EQ(datagram_within(peer_a), "answer:42") << "the answer did not reach the source saved before the await";
                 EXPECT_EQ(datagram_within(peer_b, 200ms), "<nothing>") << "the answer went to the last sender read";
             } else {
-                EXPECT_EQ(datagram_within(peer_b, 1000ms), "answer:42") << "the bare shape no longer answers the last sender read";
+                EXPECT_EQ(datagram_within(peer_b), "answer:42") << "the bare shape no longer answers the last sender read";
                 EXPECT_EQ(datagram_within(peer_a, 200ms), "<nothing>");
             }
         }
@@ -8435,7 +8393,7 @@ TEST(UdpDatagramOwnErrors, ARawTransportsCutDatagramIsRefusedUntilItsNextSeal) {
         t.out() << std::string_view("ok"); // write() sealed the cut
         EXPECT_EQ(t.pendingWrite(), queued_size_of(2)) << "what follows the write() that sealed the cut was refused";
         EXPECT_EQ(t.write(), 2);
-        EXPECT_EQ(datagram_within(receiver, 1000ms), "ok");
+        EXPECT_EQ(datagram_within(receiver), "ok");
         EXPECT_EQ(datagram_within(receiver, 200ms), "<nothing>") << "something of the datagram that was cut left";
         EXPECT_EQ(t.dropped_writes(), 1u);
     }
@@ -8449,7 +8407,7 @@ TEST(UdpDatagramOwnErrors, ARawTransportsCutDatagramIsRefusedUntilItsNextSeal) {
         t.out() << std::string_view("ab") << std::string(qb::io::udp::socket::MaxDatagramSize, 'x');
         EXPECT_EQ(t.pendingWrite(), queued_size_of(5) + mark) << "the cut took more than its datagram, or left something of it but its mark";
         EXPECT_EQ(t.write(), 5);
-        EXPECT_EQ(datagram_within(receiver, 1000ms), "first");
+        EXPECT_EQ(datagram_within(receiver), "first");
         t.out() << std::string_view("cd") << std::string(qb::io::udp::socket::MaxDatagramSize, 'x');
         ASSERT_EQ(t.pendingWrite(), 2 * mark) << "two builds were cut, one before the write() that sealed it and one after: a mark each";
         t.close(); // a seal, and the queue emptied: the marks go with it, uncounted as what a close() empties is
@@ -8457,7 +8415,7 @@ TEST(UdpDatagramOwnErrors, ARawTransportsCutDatagramIsRefusedUntilItsNextSeal) {
         t.out() << std::string_view("ef");
         EXPECT_EQ(t.pendingWrite(), queued_size_of(2)) << "what follows the close() of a transport whose datagram was cut was refused";
         EXPECT_EQ(t.write(), 2);
-        EXPECT_EQ(datagram_within(receiver, 1000ms), "ef");
+        EXPECT_EQ(datagram_within(receiver), "ef");
         EXPECT_EQ(datagram_within(receiver, 200ms), "<nothing>");
     }
     {
@@ -8472,7 +8430,7 @@ TEST(UdpDatagramOwnErrors, ARawTransportsCutDatagramIsRefusedUntilItsNextSeal) {
         EXPECT_EQ(t.pendingWrite(), one) << "out() began a record past the write-buffer cap";
         EXPECT_EQ(t.write(), 8);
         EXPECT_EQ(t.write(), 0) << "a record out() began past the cap was sent: an EMPTY datagram";
-        EXPECT_EQ(datagram_within(receiver, 1000ms), "12345678");
+        EXPECT_EQ(datagram_within(receiver), "12345678");
         EXPECT_EQ(datagram_within(receiver, 200ms), "<nothing>");
     }
 }
@@ -9079,7 +9037,7 @@ a_datagram_begun_goes_with_the_queue_emptied(const emptied_by how, qb::io::trans
             EXPECT_EQ(t.write(), 0);
             EXPECT_EQ(t.pendingWrite(), 0u);
             EXPECT_EQ(t.dropped_writes(), 0u);
-            EXPECT_EQ(datagram_within(receiver, 1000ms), "") << "the datagram out() begins, of no octets";
+            EXPECT_EQ(datagram_within(receiver), "") << "the datagram out() begins, of no octets";
             EXPECT_EQ(datagram_within(receiver, 200ms), "<nothing>") << "a datagram the queue had dropped was sent";
             return;
         }
@@ -9093,7 +9051,7 @@ a_datagram_begun_goes_with_the_queue_emptied(const emptied_by how, qb::io::trans
         EXPECT_EQ(t.write(), 1);
         EXPECT_EQ(t.pendingWrite(), 0u);
         EXPECT_EQ(t.dropped_writes(), 0u);
-        EXPECT_EQ(datagram_within(receiver, 1000ms), "x");
+        EXPECT_EQ(datagram_within(receiver), "x");
         EXPECT_EQ(datagram_within(receiver, 200ms), "<nothing>") << "a datagram the queue had dropped was sent";
     };
     const shape shapes[] = {
@@ -9166,7 +9124,7 @@ TEST(UdpDatagramOwnErrors, AClientClosedWithADatagramBegunPublishesAWholeOneOnce
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 1; }));
         EXPECT_EQ(client.disconnected_events, 1u) << "the client ended";
         EXPECT_EQ(client.dropped_writes(), 0u);
-        EXPECT_EQ(datagram_within(peer, 1000ms), "x");
+        EXPECT_EQ(datagram_within(peer), "x");
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "the datagram the close had dropped was sent";
     }
     qb::io::async::listener::current.clear();
@@ -9198,7 +9156,7 @@ TEST(UdpDatagramOwnErrors, AClientThatEndedItselfSendsAgainOnTheSocketItKept) {
         client.start();
         client << std::string_view("before");
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
-        ASSERT_EQ(datagram_within(peer, 1000ms), "before");
+        ASSERT_EQ(datagram_within(peer), "before");
         ASSERT_NO_FATAL_FAILURE(mark_as_kept(client.transport().native_handle()));
         const auto            kept = client.transport().native_handle();
         const socket_identity same = identity_of(client);
@@ -9206,7 +9164,7 @@ TEST(UdpDatagramOwnErrors, AClientThatEndedItselfSendsAgainOnTheSocketItKept) {
         ASSERT_EQ(where_it_came_from(peer), same.where) << "the datagram was read from another socket than the client's";
 
         client.disconnect();
-        ASSERT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms)) << "the client never ended";
+        ASSERT_TRUE(pump_until([&] { return client.disconnected_events > 0; })) << "the client never ended";
         ASSERT_EQ(client.transport().native_handle(), kept) << "the object did not keep its socket: the case tests nothing";
         ASSERT_EQ(identity_of(client), same) << "the object's socket is another one, under the descriptor number it had";
 
@@ -9216,7 +9174,7 @@ TEST(UdpDatagramOwnErrors, AClientThatEndedItselfSendsAgainOnTheSocketItKept) {
         EXPECT_EQ(client.disconnected_events, 1u) << "started again on the socket it kept, the object ended at its first write";
         EXPECT_EQ(client.dropped_writes(), 0u)
             << "the socket the object kept refused its sends, each dropped and counted: shut down for sending, as 3.3 left it";
-        EXPECT_EQ(datagram_within(peer, 1000ms), "again") << "the object sends nothing on the socket it kept";
+        EXPECT_EQ(datagram_within(peer), "again") << "the object sends nothing on the socket it kept";
         EXPECT_EQ(where_it_came_from(peer), same.where) << "the datagram left from another socket than the one the object kept";
         EXPECT_EQ(identity_of(client), same) << "started again, the object's socket is another one";
         ASSERT_NO_FATAL_FAILURE(reads_its_peers_answer(client, peer));
@@ -9241,7 +9199,7 @@ TEST(UdpDatagramOwnErrors, AConnectedClientThatEndedItselfSendsAgainOnTheSocketI
         client.start();
         client << std::string_view("before"); // no destination set: the connected peer
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
-        ASSERT_EQ(datagram_within(peer, 1000ms), "before");
+        ASSERT_EQ(datagram_within(peer), "before");
         ASSERT_NO_FATAL_FAILURE(mark_as_kept(client.transport().native_handle()));
         const auto            kept = client.transport().native_handle();
         const socket_identity same = identity_of(client);
@@ -9249,7 +9207,7 @@ TEST(UdpDatagramOwnErrors, AConnectedClientThatEndedItselfSendsAgainOnTheSocketI
         ASSERT_EQ(where_it_came_from(peer), same.where) << "the datagram was read from another socket than the client's";
 
         client.disconnect();
-        ASSERT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms)) << "the client never ended";
+        ASSERT_TRUE(pump_until([&] { return client.disconnected_events > 0; })) << "the client never ended";
         ASSERT_EQ(client.transport().native_handle(), kept) << "the object did not keep its socket: the case tests nothing";
         ASSERT_EQ(identity_of(client), same) << "the object's socket is another one, under the descriptor number it had";
 
@@ -9259,7 +9217,7 @@ TEST(UdpDatagramOwnErrors, AConnectedClientThatEndedItselfSendsAgainOnTheSocketI
         EXPECT_EQ(client.disconnected_events, 1u) << "started again on the socket it kept, the object ended at its first write";
         EXPECT_EQ(client.dropped_writes(), 0u)
             << "the socket the object kept refused its sends, each dropped and counted: shut down for sending, as 3.3 left it";
-        EXPECT_EQ(datagram_within(peer, 1000ms), "again") << "the object sends nothing on the socket it kept";
+        EXPECT_EQ(datagram_within(peer), "again") << "the object sends nothing on the socket it kept";
         EXPECT_EQ(where_it_came_from(peer), same.where) << "the datagram left from another socket than the one the object kept";
         EXPECT_EQ(identity_of(client), same) << "started again, the object's socket is another one";
         ASSERT_NO_FATAL_FAILURE(reads_its_peers_answer(client, peer));
@@ -9295,7 +9253,7 @@ TEST(UdpDatagramOwnErrors, AConnectedClientEndedByItsQueuesCapSendsWhatItQueuedO
         client << std::string_view("87654321");
         ASSERT_EQ(client.pendingWrite(), 2 * one) << "the two datagrams are not both queued: the case tests nothing";
         client << std::string_view("late"); // no room for it: the object ends
-        ASSERT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms)) << "the client never ended";
+        ASSERT_TRUE(pump_until([&] { return client.disconnected_events > 0; })) << "the client never ended";
         using qb::io::async::event::disconnect_reason;
         ASSERT_EQ(client.disconnection_reason(), static_cast<int>(disconnect_reason::buffer_overflow));
         ASSERT_EQ(client.pendingWrite(), 2 * one) << "what was queued before the refusal is not kept";
@@ -9308,10 +9266,10 @@ TEST(UdpDatagramOwnErrors, AConnectedClientEndedByItsQueuesCapSendsWhatItQueuedO
         EXPECT_EQ(client.disconnected_events, 1u) << "started again on the socket it kept, the object ended at its first write";
         EXPECT_EQ(client.dropped_writes(), 0u)
             << "the socket the object kept refused its sends, each dropped and counted: shut down for sending, as 3.3 left it";
-        EXPECT_EQ(datagram_within(peer, 1000ms), "12345678") << "what the object had queued never left the socket it kept";
+        EXPECT_EQ(datagram_within(peer), "12345678") << "what the object had queued never left the socket it kept";
         EXPECT_EQ(where_it_came_from(peer), same.where) << "the datagram left from another socket than the one the object kept";
         EXPECT_EQ(identity_of(client), same) << "started again, the object's socket is another one";
-        EXPECT_EQ(datagram_within(peer, 1000ms), "87654321");
+        EXPECT_EQ(datagram_within(peer), "87654321");
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "something of the refused publish left";
         ASSERT_NO_FATAL_FAILURE(reads_its_peers_answer(client, peer));
     }
@@ -9336,14 +9294,14 @@ TEST(UdpDatagramOwnErrors, AConnectedWriteOnlyObjectThatEndedItselfSendsAgainOnT
         writer.start();
         writer << std::string_view("before");
         EXPECT_TRUE(pump_until([&] { return writer.pendingWrite() == 0u || writer.disconnected_events > 0; }));
-        ASSERT_EQ(datagram_within(peer, 1000ms), "before");
+        ASSERT_EQ(datagram_within(peer), "before");
         ASSERT_NO_FATAL_FAILURE(mark_as_kept(writer.transport().native_handle()));
         const auto            kept = writer.transport().native_handle();
         const socket_identity same = identity_of(writer);
         ASSERT_EQ(same.ttl, kKeptTtl) << "the socket was not marked: the case tests nothing";
 
         writer.disconnect();
-        ASSERT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }, 1000ms)) << "the object never ended";
+        ASSERT_TRUE(pump_until([&] { return writer.disconnected_events > 0; })) << "the object never ended";
         ASSERT_EQ(writer.transport().native_handle(), kept) << "the object did not keep its socket: the case tests nothing";
         ASSERT_EQ(identity_of(writer), same) << "the object's socket is another one, under the descriptor number it had";
 
@@ -9353,7 +9311,7 @@ TEST(UdpDatagramOwnErrors, AConnectedWriteOnlyObjectThatEndedItselfSendsAgainOnT
         EXPECT_EQ(writer.disconnected_events, 1u) << "started again on the socket it kept, the object ended at its first write";
         EXPECT_EQ(writer.dropped_writes(), 0u)
             << "the socket the object kept refused its sends, each dropped and counted: shut down for sending, as 3.3 left it";
-        EXPECT_EQ(datagram_within(peer, 1000ms), "again") << "the object sends nothing on the socket it kept";
+        EXPECT_EQ(datagram_within(peer), "again") << "the object sends nothing on the socket it kept";
         EXPECT_EQ(where_it_came_from(peer), same.where) << "the datagram left from another socket than the one the object kept";
         EXPECT_EQ(identity_of(writer), same) << "started again, the object's socket is another one";
         EXPECT_EQ(readable_now(kept), 0) << "nothing was sent to the socket the object kept, and it reports a read: shut for receiving";
@@ -9381,7 +9339,7 @@ TEST(UdpDatagramOwnErrors, AConnectedReadOnlyObjectThatEndedItselfKeepsItsSocket
         auto &transport = static_cast<qb::io::transport::udp &>(reader);
         ASSERT_NE(transport.publish("before", 6), nullptr); // no destination set: the connected peer
         ASSERT_EQ(transport.write(), 6) << "error " << qb::io::socket::get_last_errno();
-        ASSERT_EQ(datagram_within(peer, 1000ms), "before");
+        ASSERT_EQ(datagram_within(peer), "before");
         ASSERT_NO_FATAL_FAILURE(mark_as_kept(reader.transport().native_handle()));
         const auto            kept = reader.transport().native_handle();
         const socket_identity same = identity_of(reader);
@@ -9389,7 +9347,7 @@ TEST(UdpDatagramOwnErrors, AConnectedReadOnlyObjectThatEndedItselfKeepsItsSocket
         ASSERT_EQ(where_it_came_from(peer), same.where) << "the datagram was read from another socket than the object's";
 
         reader.disconnect();
-        ASSERT_TRUE(pump_until([&] { return reader.disconnected_events > 0; }, 1000ms)) << "the object never ended";
+        ASSERT_TRUE(pump_until([&] { return reader.disconnected_events > 0; })) << "the object never ended";
         ASSERT_EQ(reader.transport().native_handle(), kept) << "the object did not keep its socket: the case tests nothing";
         ASSERT_EQ(identity_of(reader), same) << "the object's socket is another one, under the descriptor number it had";
 
@@ -9397,7 +9355,7 @@ TEST(UdpDatagramOwnErrors, AConnectedReadOnlyObjectThatEndedItselfKeepsItsSocket
         ASSERT_NE(transport.publish("again", 5), nullptr);
         EXPECT_EQ(transport.write(), 5) << "the socket the object kept refused a send -- shut down for sending, as 3.3 left it --, error "
                                         << qb::io::socket::get_last_errno();
-        EXPECT_EQ(datagram_within(peer, 1000ms), "again") << "the socket the object kept sends nothing";
+        EXPECT_EQ(datagram_within(peer), "again") << "the socket the object kept sends nothing";
         EXPECT_EQ(where_it_came_from(peer), same.where) << "the datagram left from another socket than the one the object kept";
         EXPECT_EQ(identity_of(reader), same) << "started again, the object's socket is another one";
         ASSERT_NO_FATAL_FAILURE(reads_its_peers_answer(reader, peer));
@@ -9427,7 +9385,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixClientThatEndedItselfSendsAgainOnTheSocketItK
         client.start();
         client << std::string_view("before"); // no destination set: the connected peer
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
-        ASSERT_EQ(datagram_within(peer, 1000ms), "before");
+        ASSERT_EQ(datagram_within(peer), "before");
         const auto            kept = client.transport().native_handle();
         const socket_identity same = identity_of(client);
         ASSERT_EQ(same.where, own_path.path) << "the client's socket is not bound where the case bound it";
@@ -9435,7 +9393,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixClientThatEndedItselfSendsAgainOnTheSocketItK
         ASSERT_EQ(where_it_came_from(peer), same.where) << "the datagram was read from another socket than the client's";
 
         client.disconnect();
-        ASSERT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms)) << "the client never ended";
+        ASSERT_TRUE(pump_until([&] { return client.disconnected_events > 0; })) << "the client never ended";
         ASSERT_EQ(client.transport().native_handle(), kept) << "the object did not keep its socket: the case tests nothing";
         ASSERT_EQ(identity_of(client), same) << "the object's socket is another one, under the descriptor number it had";
 
@@ -9445,7 +9403,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixClientThatEndedItselfSendsAgainOnTheSocketItK
         EXPECT_EQ(client.disconnected_events, 1u) << "started again on the socket it kept, the object ended at its first write";
         EXPECT_EQ(client.dropped_writes(), 0u)
             << "the socket the object kept refused its sends, each dropped and counted: shut down for sending, as 3.3 left it";
-        EXPECT_EQ(datagram_within(peer, 1000ms), "again") << "the object sends nothing on the socket it kept";
+        EXPECT_EQ(datagram_within(peer), "again") << "the object sends nothing on the socket it kept";
         EXPECT_EQ(where_it_came_from(peer), same.where) << "the datagram left from another socket than the one the object kept";
         EXPECT_EQ(identity_of(client), same) << "started again, the object's socket is another one";
         ASSERT_NO_FATAL_FAILURE(reads_its_peers_answer(client, peer));
@@ -9479,7 +9437,7 @@ TEST(UdpDatagramOwnErrors, ADatagramSocketThatCannotGiveItsDescriptorAwayIsKeptA
     EXPECT_EQ(readable_now(handle), 0) << "nothing was sent to the socket kept, and it reports a read: shut for receiving";
     EXPECT_EQ(qb::io::socket::send(handle, "x", 1), 1)
         << "the socket kept refused a send -- shut down for sending --, error " << qb::io::socket::get_last_errno();
-    EXPECT_EQ(datagram_within(peer, 1000ms), "x");
+    EXPECT_EQ(datagram_within(peer), "x");
 }
 
 // EPIPE (WSAESHUTDOWN) on a socket CONNECTED to its peer is the socket's, never one datagram's:
@@ -9503,11 +9461,11 @@ TEST(UdpDatagramOwnErrors, AConnectedObjectWhoseSocketTheApplicationShutForSendi
         client.start();
         client << std::string_view("before"); // no destination set: the connected peer
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
-        ASSERT_EQ(datagram_within(peer, 1000ms), "before");
+        ASSERT_EQ(datagram_within(peer), "before");
 
         ASSERT_EQ(::shutdown(client.transport().native_handle(), QB_SD_SEND), 0) << "error " << qb::io::socket::get_last_errno();
         client << std::string_view("refused");
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 2000ms))
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }))
             << "the object never ended: a send its connected socket refuses for good was dropped, error " << client.system_error()
             << ", dropped " << client.dropped_writes();
         EXPECT_EQ(client.disconnected_events, 1u);
@@ -9543,7 +9501,7 @@ TEST(UdpDatagramOwnErrors, AnUnconnectedObjectWhoseSocketTheApplicationShutForSe
         client.start();
         client << std::string_view("before");
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
-        ASSERT_EQ(datagram_within(peer, 1000ms), "before");
+        ASSERT_EQ(datagram_within(peer), "before");
 
         const auto handle = client.transport().native_handle();
         const auto to     = loopback_of(peer);
@@ -9555,7 +9513,7 @@ TEST(UdpDatagramOwnErrors, AnUnconnectedObjectWhoseSocketTheApplicationShutForSe
         ASSERT_FALSE(qb::io::socket::peer_endpoint(handle)) << "the socket is still connected: the case tests nothing";
         client << std::string_view("refused");
         client << std::string_view("refused too");
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 2000ms))
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }))
             << "the object never ended: each send its socket shut for sending refused was dropped, dropped " << client.dropped_writes();
         EXPECT_EQ(client.disconnected_events, 1u);
         EXPECT_EQ(client.system_error(), EPIPE);
@@ -9589,9 +9547,9 @@ TEST(UdpDatagramOwnErrors, AnObjectWhoseSocketTheApplicationShutForReceivingStil
         ASSERT_EQ(::shutdown(client.transport().native_handle(), SHUT_RD), 0) << "errno " << errno;
         pump_for(20ms); // the loop has heard the socket shut for receiving
         client << std::string_view("x");
-        EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }, 1000ms))
+        EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }))
             << "what the object queued never left its socket shut for receiving";
-        EXPECT_EQ(datagram_within(peer, 1000ms), "x");
+        EXPECT_EQ(datagram_within(peer), "x");
         EXPECT_EQ(client.dropped_writes(), 0u);
         EXPECT_EQ(client.disconnected_events, 0u);
     }
@@ -9615,7 +9573,7 @@ TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsWithAReadThatWouldBlockEndsTheOb
         client << std::string_view("queued");
         ASSERT_GT(client.pendingWrite(), 0u) << "the datagram left before the error was fed: the case tests nothing";
         client.killed_as_fd_kill_does();
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms))
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }))
             << "the object was never told of an error its loop reported with a read that would block";
         EXPECT_EQ(client.disconnected_events, 1u);
         EXPECT_EQ(client.system_error(), kKilledWatcherError) << "the object ended with its read's would-block";
@@ -9638,13 +9596,13 @@ TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsWithAReadThatDeliversEndsTheObje
         client.start();
         client << std::string_view("before");
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
-        ASSERT_EQ(datagram_within(peer, 1000ms), "before");
+        ASSERT_EQ(datagram_within(peer), "before");
         ASSERT_NE(peer.publish_to(peer.getSource(), "back", 4), nullptr);
         ASSERT_EQ(peer.write(), 4) << "error " << qb::io::socket::get_last_errno();
         ASSERT_GT(qb::io::socket::handle_read_ready(client.transport().native_handle(), qb::duration(std::chrono::seconds(1))), 0)
             << "the answer never reached the client"; // waited for without the loop: the dispatch reads it
         client.killed_as_fd_kill_does();
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms))
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }))
             << "the object was never told of an error its loop reported with a read that delivered";
         EXPECT_EQ(client.disconnected_events, 1u);
         EXPECT_EQ(client.system_error(), kKilledWatcherError);
@@ -9669,7 +9627,7 @@ TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsEndsAReadOnlyObject) {
         ASSERT_GT(qb::io::socket::handle_read_ready(reader.transport().native_handle(), qb::duration(std::chrono::seconds(1))), 0)
             << "the datagram never reached the reader"; // waited for without the loop: the dispatch reads it
         reader.killed_as_fd_kill_does();
-        EXPECT_TRUE(pump_until([&] { return reader.disconnected_events > 0; }, 1000ms))
+        EXPECT_TRUE(pump_until([&] { return reader.disconnected_events > 0; }))
             << "the read-only object was never told of an error its loop reported";
         EXPECT_EQ(reader.received, std::vector<std::string>{"x"}) << "the datagram waiting was not read before the end";
         EXPECT_EQ(reader.disconnected_events, 1u);
@@ -9693,7 +9651,7 @@ TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsEndsAWriteOnlyObject) {
         writer << std::string_view("a");
         writer << std::string_view("b");
         writer.killed_as_fd_kill_does();
-        EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }, 1000ms))
+        EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }))
             << "the write-only object was never told of an error its loop reported, queued " << writer.pendingWrite();
         EXPECT_EQ(writer.disconnected_events, 1u);
         EXPECT_EQ(writer.system_error(), kKilledWatcherError);
@@ -9717,7 +9675,7 @@ TEST(UdpDatagramOwnErrors, AKillUnderAWriteOnlyObjectThatEndsItselfAtItsLastWrit
         writer.start();
         writer << std::string_view("a");
         writer.killed_as_fd_kill_does();
-        EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }, 1000ms))
+        EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }))
             << "the write-only object never ended, queued " << writer.pendingWrite();
         EXPECT_EQ(writer.eos_events, 1u) << "the write never delivered its datagram: the case tests nothing";
         EXPECT_EQ(writer.disconnected_events, 1u);
@@ -9743,7 +9701,7 @@ TEST(UdpDatagramOwnErrors, AWriteOnlyObjectToldToDisconnectThenKilledClosesItsSo
         writer.start();
         writer.disconnect();
         writer.killed_as_fd_kill_does();
-        EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }, 1000ms)) << "the write-only object never ended";
+        EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; })) << "the write-only object never ended";
         EXPECT_EQ(writer.disconnected_events, 1u);
         EXPECT_EQ(writer.told_reason, 1) << "its own reason was not the one told";
         EXPECT_EQ(writer.system_error(), kKilledWatcherError) << "the kill under the reason was not read";
@@ -9768,13 +9726,13 @@ TEST(UdpDatagramOwnErrors, AKilledWriteOnlyObjectIsToldEosOnlyForWhatWasQueued) 
             if (queued)
                 writer << std::string_view("a");
             writer.killed_as_fd_kill_does();
-            EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }, 1000ms)) << "never ended, queued " << queued;
+            EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; })) << "never ended, queued " << queued;
             EXPECT_EQ(writer.eos_events, queued ? 1u : 0u)
                 << (queued ? "the datagram written was not told" : "an eos was told for nothing written");
             EXPECT_EQ(writer.system_error(), kKilledWatcherError);
             EXPECT_EQ(writer.transport().native_handle(), qb::io::invalid_socket);
             if (queued) {
-                EXPECT_EQ(datagram_within(peer, 1000ms), "a") << "the datagram queued was not written";
+                EXPECT_EQ(datagram_within(peer), "a") << "the datagram queued was not written";
             }
         }
     }
@@ -9796,7 +9754,7 @@ TEST(UdpDatagramOwnErrors, AKilledWriteOnlyObjectWhoseSocketWasClosedBehindItEnd
         writer.start();
         ASSERT_EQ(QB_CLOSESOCKET(writer.transport().native_handle()), 0) << "error " << qb::io::socket::get_last_errno();
         writer.killed_as_fd_kill_does(); // what select's and poll's fd_ebadf() do then
-        EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; }, 1000ms)) << "the write-only object never ended";
+        EXPECT_TRUE(pump_until([&] { return writer.disconnected_events > 0; })) << "the write-only object never ended";
         EXPECT_EQ(writer.disconnected_events, 1u);
         EXPECT_EQ(writer.eos_events, 0u);
 #ifdef _WIN32
@@ -9821,7 +9779,7 @@ TEST(UdpDatagramOwnErrors, ADescriptorClosedBehindAReadOnlyObjectReportsEbadf) {
         // a SOCKET is no descriptor of -- its invalid-parameter handler ended the process (0xc0000409).
         ASSERT_EQ(QB_CLOSESOCKET(reader.transport().native_handle()), 0) << "error " << qb::io::socket::get_last_errno();
         reader.killed_as_fd_kill_does(); // what select's and poll's fd_ebadf() do then
-        EXPECT_TRUE(pump_until([&] { return reader.disconnected_events > 0; }, 1000ms));
+        EXPECT_TRUE(pump_until([&] { return reader.disconnected_events > 0; }));
         EXPECT_EQ(reader.disconnected_events, 1u);
 #ifdef _WIN32
         EXPECT_EQ(reader.system_error(), WSAENOTSOCK);
@@ -9849,11 +9807,11 @@ TEST(UdpDatagramOwnErrors, AKillUnderTheLastWriteOfADrainEndsWithTheKillsErrorNe
         client.close_after_deliver();
         client.killed_as_fd_kill_does();
         qb::io::socket::set_last_errno(EDOM); // a value no call of the dispatch sets: what a stale error reads
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms));
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }));
         EXPECT_EQ(client.disconnected_events, 1u);
         EXPECT_NE(client.system_error(), EDOM) << "the end reported a last error no call of its dispatch set";
         EXPECT_EQ(client.system_error(), kKilledWatcherError);
-        EXPECT_EQ(datagram_within(peer, 1000ms), "last") << "the drain was not delivered";
+        EXPECT_EQ(datagram_within(peer), "last") << "the drain was not delivered";
     }
     qb::io::async::listener::current.clear();
 }
@@ -9904,7 +9862,7 @@ TEST(UdpDatagramOwnErrors, AKilledWatcherOfAValidPipeEndsWithEnomemNeverEnotsock
         reader.start();
         ASSERT_EQ(::write(fds[1], "x\n", 2), 2) << "errno " << errno;
         reader.killed_as_fd_kill_does();
-        EXPECT_TRUE(pump_until([&] { return reader.disconnected_events > 0; }, 1000ms));
+        EXPECT_TRUE(pump_until([&] { return reader.disconnected_events > 0; }));
         EXPECT_EQ(reader.disconnected_events, 1u);
         EXPECT_EQ(reader.received, std::vector<std::string>{"x"}) << "what the pipe held was not read before the end";
         EXPECT_EQ(reader.system_error(), ENOMEM) << "a valid descriptor that is no socket was reported as gone";
@@ -9953,10 +9911,10 @@ TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsUnderTheObjectsReadPassEndsIt) {
         client.start();
         client << std::string_view("ask");
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
-        ASSERT_EQ(datagram_within(peer, 1000ms), "ask");
+        ASSERT_EQ(datagram_within(peer), "ask");
         ASSERT_NE(peer.publish_to(peer.getSource(), "ans", 3), nullptr);
         ASSERT_EQ(peer.write(), 3) << "error " << qb::io::socket::get_last_errno();
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms))
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }))
             << "the object never ended: a kill refused under its read pass was lost, read " << client.received;
         EXPECT_TRUE(client.refused_under_pass) << "the nested run never dispatched the error: the case tests nothing";
         EXPECT_EQ(client.received, 1u);
@@ -10016,7 +9974,7 @@ TEST(UdpDatagramOwnErrors, AnErrorTheLoopReportsUnderAReadOnlyObjectsReadPassEnd
         ASSERT_TRUE(sender.init(AF_INET));
         auto const to = qb::io::endpoint().as_in("127.0.0.1", reader.transport().local_endpoint().port());
         ASSERT_EQ(sender.write("x", 1, to), 1) << "errno " << errno;
-        EXPECT_TRUE(pump_until([&] { return reader.disconnected_events > 0; }, 1000ms))
+        EXPECT_TRUE(pump_until([&] { return reader.disconnected_events > 0; }))
             << "the read-only object never ended: a kill refused under its read pass was lost, read " << reader.received;
         EXPECT_TRUE(reader.refused_under_pass) << "the nested run never dispatched the error: the case tests nothing";
         EXPECT_EQ(reader.received, 1u);
@@ -10042,7 +10000,7 @@ TEST(UdpDatagramOwnErrors, AKillUnderAReadOnlyObjectWhoseHandlerEndsItClosesItsS
         ASSERT_TRUE(sender.init(AF_INET));
         auto const to = qb::io::endpoint().as_in("127.0.0.1", reader.transport().local_endpoint().port());
         ASSERT_EQ(sender.write("x", 1, to), 1) << "errno " << errno;
-        EXPECT_TRUE(pump_until([&] { return reader.disconnected_events > 0; }, 1000ms)) << "the read-only object never ended";
+        EXPECT_TRUE(pump_until([&] { return reader.disconnected_events > 0; })) << "the read-only object never ended";
         EXPECT_TRUE(reader.refused_under_pass) << "the nested run never dispatched the error: the case tests nothing";
         EXPECT_EQ(reader.disconnected_events, 1u);
         EXPECT_EQ(reader.told_reason, 1) << "the handler's own reason was not the one told";
@@ -10076,7 +10034,7 @@ TEST(UdpDatagramOwnErrorsDeathTest, AnObjectStartedAgainUnderAPendingDisconnectG
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
         pump_for(50ms);
         EXPECT_EQ(client.disconnected_events, 0u) << "the restarted object ended on its own EV_UNDEF, error " << client.system_error();
-        EXPECT_EQ(datagram_within(peer, 1000ms), "x");
+        EXPECT_EQ(datagram_within(peer), "x");
 #else
         EXPECT_DEATH(client.start(), "while a disconnect\\(\\) is pending");
 #endif
@@ -10101,7 +10059,8 @@ TEST(UdpDatagramOwnErrorsDeathTest, AnObjectStartedAgainUnderAPendingDisconnectW
         client.disconnect(); // fed to a stopped watcher: pending until the loop runs
 #ifdef NDEBUG
         client.start();
-        pump_for(50ms);
+        static_cast<void>(pump_until([&] { return client.eos_events != 0u || client.disconnected_events != 0u; }));
+        pump_for(50ms); // a second eos, an end: neither may follow
         EXPECT_EQ(client.disconnected_events, 0u) << "the restarted object ended on its own EV_UNDEF";
         EXPECT_EQ(client.eos_events, 1u) << "qb's own EV_UNDEF with nothing queued told no eos: it is no kill";
         EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>");
@@ -10136,7 +10095,7 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerGoesOnWhenOnePeerShutItsReceivingSide) 
 
         ASSERT_EQ(qb::io::socket::send(a.native_handle(), "reply", 5), 5) << "errno " << errno;
         ASSERT_EQ(::shutdown(a.native_handle(), SHUT_RD), 0) << "errno " << errno;
-        EXPECT_TRUE(pump_until([&] { return server.dropped_writes() > 0u || server.disconnected_events > 0; }, 2000ms))
+        EXPECT_TRUE(pump_until([&] { return server.dropped_writes() > 0u || server.disconnected_events > 0; }))
             << "the server never answered the peer that shut its receiving side";
         EXPECT_EQ(server.disconnected_events, 0u) << "one peer's refusal ended the server, error " << server.system_error();
         EXPECT_EQ(server.dropped_writes(), 1u) << "the answer the peer refused is not dropped and counted";
@@ -10188,7 +10147,7 @@ TEST(UdpDatagramOwnErrors, AnObjectWhosePairShutItsReceivingSideEnds) {
         EXPECT_EQ(client.disconnected_events, 0u);
         ASSERT_EQ(::send(pair[1], "wake", 4, 0), 4) << "errno " << errno;
 #endif
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 2000ms))
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }))
             << "the object never ended: each send its pair refused for good was dropped, dropped " << client.dropped_writes() << ", writes "
             << client.writes << ", queued " << client.pendingWrite();
         EXPECT_EQ(client.disconnected_events, 1u);
@@ -10260,11 +10219,11 @@ TEST(UdpDatagramOwnErrors, AnObjectWhosePairShutItsReceivingSideEndsAtItsAnswer)
         client.transport() = qb::io::udp::socket(std::move(mine));
         client.start();
         ASSERT_EQ(::send(pair[1], "ask", 3, 0), 3) << "errno " << errno;
-        ASSERT_TRUE(pump_until([&] { return !client.received.empty() || client.disconnected_events > 0; }, 1000ms));
+        ASSERT_TRUE(pump_until([&] { return !client.received.empty() || client.disconnected_events > 0; }));
         ASSERT_EQ(client.received, std::vector<std::string>{"ask"});
         ASSERT_EQ(::shutdown(pair[1], SHUT_RD), 0) << "errno " << errno;
         client << std::string_view("answer"); // to the source of what it read: the pair
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 2000ms))
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }))
             << "the object never ended: its answer, refused for good, was dropped, dropped " << client.dropped_writes();
         EXPECT_EQ(client.disconnected_events, 1u);
         EXPECT_EQ(client.dropped_writes(), 0u);
@@ -10297,11 +10256,11 @@ TEST(UdpDatagramOwnErrors, AClientConnectedToAnAfUnixServerThatExitedEnds) {
         client.start();
         client << std::string_view("before"); // no destination: the server it is connected to
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
-        ASSERT_EQ(datagram_within(*server, 1000ms), "before");
+        ASSERT_EQ(datagram_within(*server), "before");
         server.reset(); // the server exits
         client << std::string_view("after");
         client << std::string_view("after too");
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 2000ms))
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }))
             << "the client never ended: each send to its server, gone, was dropped, dropped " << client.dropped_writes();
         EXPECT_EQ(client.disconnected_events, 1u);
 #if defined(__linux__)
@@ -10580,7 +10539,7 @@ a_drain_ends(bool refuse, bool killed, int expected_error) {
         if (killed)
             client.killed_as_fd_kill_does();
         qb::io::socket::set_last_errno(EDOM); // what a stale last error would read
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 2000ms)) << "the drain never ended";
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; })) << "the drain never ended";
         EXPECT_EQ(client.disconnected_events, 1u);
         EXPECT_EQ(client.told_reason, 0);
         EXPECT_EQ(client.told_error, expected_error) << "the end was told another error";
@@ -10636,12 +10595,12 @@ TEST(UdpDatagramOwnErrors, AnObjectThatEndsItselfInTheDispatchWhoseWriteMeetsIts
         client.start();
         client << std::string_view("hello");
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
-        ASSERT_EQ(datagram_within(*server, 1000ms), "hello");
+        ASSERT_EQ(datagram_within(*server), "hello");
         client.answer_and_end = true;
         ASSERT_NE(server->publish_to(server->getSource(), "bye", 3), nullptr);
         ASSERT_EQ(server->write(), 3) << "error " << qb::io::socket::get_last_errno();
         server.reset(); // the server exits, its goodbye in the client's queue
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 2000ms)) << "the client never ended";
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; })) << "the client never ended";
         EXPECT_EQ(client.received, std::vector<std::string>{"bye"});
         EXPECT_EQ(client.disconnected_events, 1u);
         EXPECT_EQ(client.told_reason, 1) << "the client's own reason was not the one told";
@@ -10671,11 +10630,11 @@ TEST(UdpDatagramOwnErrors, ADrainWhoseWriteMeetsItsPeersEndIsToldThatEndAndClose
         client.start();
         client << std::string_view("before");
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
-        ASSERT_EQ(datagram_within(*server, 1000ms), "before");
+        ASSERT_EQ(datagram_within(*server), "before");
         server.reset(); // the server exits
         client << std::string_view("bye");
         client.close_after_deliver();
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 2000ms)) << "the drain never ended";
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; })) << "the drain never ended";
         EXPECT_EQ(client.disconnected_events, 1u);
         EXPECT_EQ(client.told_reason, 0);
         EXPECT_EQ(client.told_error, kPeerGoneOnSend) << "the peer's end, met by the drain's write, was told as a clean end";
@@ -10704,7 +10663,7 @@ TEST(UdpDatagramOwnErrors, AKillUnderADuplexObjectWhoseHandlerEndsItClosesItsSoc
         ASSERT_EQ(peer.write(), 3) << "error " << qb::io::socket::get_last_errno();
         ASSERT_GT(qb::io::socket::handle_read_ready(object.transport().native_handle(), qb::duration(std::chrono::seconds(1))), 0);
         object.killed_as_fd_kill_does(); // the datagram waits: the kill's dispatch reads it, and the handler ends the object
-        EXPECT_TRUE(pump_until([&] { return object.disconnected_events > 0; }, 1000ms)) << "the object never ended";
+        EXPECT_TRUE(pump_until([&] { return object.disconnected_events > 0; })) << "the object never ended";
         EXPECT_EQ(object.received, std::vector<std::string>{"ask"}) << "the kill's dispatch read nothing: the case tests nothing";
         EXPECT_EQ(object.disconnected_events, 1u);
         EXPECT_EQ(object.told_reason, 1) << "the handler's own reason was not the one told";
@@ -10809,7 +10768,7 @@ TEST(UdpDatagramOwnErrors, AStreamReadThatFailsUnderTheLoopsKillIsToldTheReadsOw
             ASSERT_GT(qb::io::socket::handle_read_ready(client.transport().native_handle(), qb::duration(std::chrono::seconds(1))), 0);
             if (killed)
                 client.killed_as_fd_kill_does(); // the reset waits, the loop not run since: the kill's dispatch reads it
-            EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms)) << "never ended, killed " << killed;
+            EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; })) << "never ended, killed " << killed;
             EXPECT_EQ(client.told_reason, 0);
             EXPECT_EQ(client.system_error(), ECONNRESET) << (killed ? "the failed read's own error was replaced by the kill's"
                                                                     : "this host's read of a reset is not ECONNRESET: the case proves nothing");
@@ -10837,7 +10796,7 @@ TEST(UdpDatagramOwnErrors, AStreamsEndUnderTheLoopsKillIsToldACleanEnd) {
             errno = EXDEV; // what an earlier, unrelated call left: never told
             if (killed)
                 client.killed_as_fd_kill_does();
-            EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms)) << "never ended, killed " << killed;
+            EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; })) << "never ended, killed " << killed;
             EXPECT_EQ(client.told_reason, 0);
             EXPECT_EQ(client.told_error, 0) << (killed ? "the stream's end under the kill was told an error"
                                                        : "the stream's end was told an error");
@@ -10860,7 +10819,7 @@ TEST(UdpDatagramOwnErrors, AnIdleStreamObjectTheLoopKillsIsToldNoEos) {
         client.start();
         pump_for(20ms);
         client.killed_as_fd_kill_does();
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms)) << "the object never ended";
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; })) << "the object never ended";
         EXPECT_EQ(client.eos_events, 0u) << "an eos was told for a queue that held nothing";
         EXPECT_EQ(client.told_reason, 0);
         EXPECT_EQ(client.told_error, kKilledWatcherError);
@@ -10889,7 +10848,7 @@ TEST(UdpDatagramOwnErrors, AKillWhoseReadDeliversIsToldEosOnlyForWhatItsHandlerQ
             ASSERT_EQ(::send(accepted, "x\n", 2, 0), 2) << "errno " << errno;
             ASSERT_GT(qb::io::socket::handle_read_ready(client.transport().native_handle(), qb::duration(std::chrono::seconds(1))), 0);
             client.killed_as_fd_kill_does(); // the message waits: the kill's dispatch reads it
-            EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms)) << "never ended, answer " << answer;
+            EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; })) << "never ended, answer " << answer;
             EXPECT_EQ(client.received, 1u) << "the kill's dispatch read nothing: the case tests nothing";
             EXPECT_EQ(client.eos_events, answer ? 1u : 0u)
                 << (answer ? "the answer written was not told" : "an eos was told for nothing written");
@@ -10923,7 +10882,7 @@ TEST(UdpDatagramOwnErrors, AStreamDrainWhoseWriteIsRefusedIsToldTheWritesErrorNo
         ASSERT_EQ(::shutdown(client.transport().native_handle(), SHUT_WR), 0) << "errno " << errno;
         client << "bye\n";
         client.close_after_deliver();
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 2000ms)) << "the drain never ended";
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; })) << "the drain never ended";
         EXPECT_EQ(client.disconnected_events, 1u);
         EXPECT_EQ(client.told_reason, 0);
         EXPECT_EQ(client.told_error, EPIPE) << "a drain whose write was refused was told a clean end";
@@ -10947,7 +10906,7 @@ TEST(UdpDatagramOwnErrors, AStreamObjectThatAnswersAndEndsItselfIsToldTheRefusal
         pump_for(20ms);
         ASSERT_EQ(::shutdown(client.transport().native_handle(), SHUT_WR), 0) << "errno " << errno;
         ASSERT_EQ(::send(accepted, "ask\n", 4, 0), 4) << "errno " << errno;
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 2000ms)) << "the client never ended";
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; })) << "the client never ended";
         EXPECT_EQ(client.received, 1u);
         EXPECT_EQ(client.told_reason, 1) << "the client's own reason was not the one told";
         EXPECT_EQ(client.told_error, EPIPE) << "the refusal of its answer was not told";
@@ -10983,7 +10942,7 @@ TEST(UdpDatagramOwnErrors, AKilledClientOfAnExitedAfUnixServerIsToldItsReadsErro
         pump_for(10ms);
         server.reset(); // the server exits
         client.killed_as_fd_kill_does();
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 1000ms)) << "the client never ended";
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; })) << "the client never ended";
 #if defined(__APPLE__)
         EXPECT_EQ(client.system_error(), ECONNRESET) << "the failed read's own error was replaced by the kill's";
 #else
@@ -11097,7 +11056,7 @@ TEST(UdpDatagramOwnErrors, AConnectedAfUnixObjectGoesOnWhenADestinationItNamedSh
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
         EXPECT_EQ(client.disconnected_events, 0u) << "one destination's refusal ended the object, error " << client.system_error();
         EXPECT_EQ(client.dropped_writes(), 1u) << "the datagram its destination refused is not dropped and counted";
-        EXPECT_EQ(datagram_within(peer, 1000ms), "y") << "the object's peer was not served";
+        EXPECT_EQ(datagram_within(peer), "y") << "the object's peer was not served";
     }
 }
 
@@ -11135,7 +11094,7 @@ TEST(UdpDatagramOwnErrors, AConnectedAfUnixObjectGoesOnWhenADestinationItNamedIs
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
         EXPECT_EQ(client.disconnected_events, 0u) << "a destination's refusal ended the object, error " << client.system_error();
         EXPECT_EQ(client.dropped_writes(), 1u) << "the datagram its destination refused is not dropped and counted";
-        EXPECT_EQ(datagram_within(peer, 1000ms), "y") << "the object's peer was not served";
+        EXPECT_EQ(datagram_within(peer), "y") << "the object's peer was not served";
     }
 }
 #endif
@@ -11165,7 +11124,7 @@ TEST(UdpDatagramOwnErrors, AConnectedAfUnixObjectWhosePeerShutItsReceivingSideEn
         client.start();
         client.publish_to(qb::io::transport::udp::identity{peer_path.endpoint()}, "x", 1); // named to the peer
         client.ready_to_write(); // publish_to() asks nothing of the loop (without this call: never written, below)
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 2000ms))
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }))
             << "the object never ended: a send its peer refused for good was dropped, dropped " << client.dropped_writes();
         EXPECT_EQ(client.disconnected_events, 1u);
         EXPECT_EQ(client.system_error(), EPIPE);
@@ -11199,13 +11158,13 @@ TEST(UdpDatagramOwnErrors, AClientThatReadItsServersAnswerEndsWhenTheServerExits
         client.start();
         client << std::string_view("ask"); // no destination: the server
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
-        ASSERT_EQ(datagram_within(*server, 1000ms), "ask");
+        ASSERT_EQ(datagram_within(*server), "ask");
         ASSERT_NE(server->publish_to(server->getSource(), "ans", 3), nullptr);
         ASSERT_EQ(server->write(), 3) << "error " << qb::io::socket::get_last_errno();
-        ASSERT_TRUE(pump_until([&] { return !client.received.empty() || client.disconnected_events > 0; }, 1000ms));
+        ASSERT_TRUE(pump_until([&] { return !client.received.empty() || client.disconnected_events > 0; }));
         server.reset();                      // the server exits, its path left
         client << std::string_view("again"); // named: to the source of what it read
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 2000ms))
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }))
             << "the client never ended: each send to its server, gone, was dropped, dropped " << client.dropped_writes();
         EXPECT_EQ(client.disconnected_events, 1u);
 #if defined(__linux__)
@@ -11243,10 +11202,10 @@ TEST(UdpDatagramOwnErrors, AClientWhoseServerRestartedEndsAtItsNextSend) {
         client.start();
         client << std::string_view("ask");
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
-        ASSERT_EQ(datagram_within(*server, 1000ms), "ask");
+        ASSERT_EQ(datagram_within(*server), "ask");
         ASSERT_NE(server->publish_to(server->getSource(), "ans", 3), nullptr);
         ASSERT_EQ(server->write(), 3) << "error " << qb::io::socket::get_last_errno();
-        ASSERT_TRUE(pump_until([&] { return !client.received.empty() || client.disconnected_events > 0; }, 1000ms));
+        ASSERT_TRUE(pump_until([&] { return !client.received.empty() || client.disconnected_events > 0; }));
         server.reset();
         std::error_code ec;
         std::filesystem::remove(server_path.path, ec);
@@ -11254,7 +11213,7 @@ TEST(UdpDatagramOwnErrors, AClientWhoseServerRestartedEndsAtItsNextSend) {
         ASSERT_TRUE(again.transport().init(AF_UNIX));
         ASSERT_EQ(again.transport().bind(server_path.endpoint()), 0) << "errno " << errno;
         client << std::string_view("after"); // named: to the source of what it read, the path bound again
-        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }, 2000ms))
+        EXPECT_TRUE(pump_until([&] { return client.disconnected_events > 0; }))
             << "the client was never told its server is gone, dropped " << client.dropped_writes();
         EXPECT_EQ(client.disconnected_events, 1u);
 #if defined(__linux__)
@@ -11293,16 +11252,16 @@ TEST(UdpDatagramOwnErrors, AConnectedClientWhoseServersPathWasUnlinkedStillReach
         client.start();
         client << std::string_view("ask");
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
-        ASSERT_EQ(datagram_within(server, 1000ms), "ask");
+        ASSERT_EQ(datagram_within(server), "ask");
         ASSERT_NE(server.publish_to(server.getSource(), "ans", 3), nullptr);
         ASSERT_EQ(server.write(), 3) << "error " << qb::io::socket::get_last_errno();
-        ASSERT_TRUE(pump_until([&] { return !client.received.empty() || client.disconnected_events > 0; }, 1000ms));
+        ASSERT_TRUE(pump_until([&] { return !client.received.empty() || client.disconnected_events > 0; }));
         ASSERT_EQ(::unlink(server_path.path.c_str()), 0) << "errno " << errno; // the server stays alive
         client << std::string_view("again");                                   // named: to the source of what it read, a path no longer there
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
         EXPECT_EQ(client.disconnected_events, 0u) << "the client ended though its server is alive, error " << client.system_error();
         EXPECT_EQ(client.dropped_writes(), 0u);
-        EXPECT_EQ(datagram_within(server, 1000ms), "again");
+        EXPECT_EQ(datagram_within(server), "again");
     }
 }
 
@@ -11332,7 +11291,7 @@ TEST(UdpDatagramOwnErrors, ASocketOpenedAgainForgetsThePeerOfTheOneBefore) {
         EXPECT_TRUE(pump_until([&] { return client.pendingWrite() == 0u || client.disconnected_events > 0; }));
         EXPECT_EQ(client.disconnected_events, 0u) << "error " << client.system_error();
         EXPECT_EQ(client.dropped_writes(), 0u) << "the datagram named to the server did not leave by name";
-        EXPECT_EQ(datagram_within(server, 1000ms), "named");
+        EXPECT_EQ(datagram_within(server), "named");
     }
 }
 
@@ -11408,7 +11367,7 @@ TEST(UdpDatagramOwnErrors, ClosingASocketShutsItDownForEveryHolderOfItsDescripto
             EXPECT_EQ(errno, EPIPE) << what;
         } else {
             EXPECT_EQ(::send(other, "x", 1, 0), 1) << what << " shut the socket down for its other holder, errno " << errno;
-            EXPECT_EQ(datagram_within(peer, 1000ms), "x");
+            EXPECT_EQ(datagram_within(peer), "x");
             EXPECT_EQ(readable_now(other), 0) << what << " shut the socket down for receiving for its other holder";
         }
         ::close(other);

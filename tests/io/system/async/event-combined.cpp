@@ -167,15 +167,15 @@ TEST(KernelEventsCombined, FileEvent) {
     std::cout << "Modifying file to trigger event..." << std::endl;
     EXPECT_EQ(system("echo 'modified content' >> test-file.txt"), 0);
 
-    // Run for a bit more to detect the modification
+    // Run until the modification is detected: 30 s is a bound only a watcher that tells nothing reaches
     start_time = std::chrono::steady_clock::now();
-    while (std::chrono::steady_clock::now() - start_time < duration) {
+    do {
         handler.run(EVRUN_NOWAIT);
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
 
         // Print event count
         std::cout << "File events: " << actor.file_events << std::endl;
-    }
+    } while (actor.file_events == 0 && std::chrono::steady_clock::now() - start_time < std::chrono::seconds(30));
 
     // Verify file events were detected
     EXPECT_GT(actor.file_events, 0) << "Expected at least one file event";
@@ -203,13 +203,14 @@ TEST(KernelEventsCombined, BasicTimerAndSignal) {
     sig_event.start();
     timer_event.start();
 
-    // We'll use a direct approach to raise the signal
+    // We'll use a direct approach to raise the signal. The loop ends on the events it waits for: its duration is a bound
+    // only a watcher that tells nothing reaches.
     auto start_time    = std::chrono::steady_clock::now();
-    auto duration      = std::chrono::milliseconds(700);
+    auto duration      = std::chrono::seconds(30);
     bool signal_raised = false;
 
     while (std::chrono::steady_clock::now() - start_time < duration) {
-        if (actor.timer_events == 3 && !signal_raised) {
+        if (actor.timer_events >= 3 && !signal_raised) {
             // Raise the signal after a few timer events
             std::cout << "Raising SIGINT..." << std::endl;
             std::raise(SIGINT);
@@ -258,9 +259,9 @@ TEST(KernelEventsCombined, TimerOnly) {
     auto &event = handler.registerEvent<qb::io::async::event::timer>(actor, 0.05, 0.05);
     event.start();
 
-    // Run event loop for a short time
+    // Run event loop until it has told five timer events, or a bound only a dead timer reaches
     auto start_time = std::chrono::steady_clock::now();
-    auto duration   = std::chrono::milliseconds(400);
+    auto duration   = std::chrono::seconds(30);
 
     while (std::chrono::steady_clock::now() - start_time < duration) {
         handler.run(EVRUN_ONCE);
@@ -311,9 +312,9 @@ TEST(KernelEventsCombined, IOEvents) {
     auto &event = handler.registerEvent<qb::io::async::event::io>(actor, f.native_handle(), EV_READ);
     event.start();
 
-    // Run event loop for a short time
+    // Run event loop until the IO event, or a bound only a watcher that tells nothing reaches
     auto start_time = std::chrono::steady_clock::now();
-    auto duration   = std::chrono::milliseconds(300);
+    auto duration   = std::chrono::seconds(30);
 
     while (std::chrono::steady_clock::now() - start_time < duration) {
         handler.run(EVRUN_NOWAIT);

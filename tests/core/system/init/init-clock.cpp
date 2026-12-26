@@ -145,7 +145,7 @@ class DeadlineInInit : public qb::Actor {
 public:
     qb::io::async::task<bool>
     onInit() override {
-        const auto dl = qb::deadline_in(context(), 500ms);
+        const auto dl = qb::deadline_in(context(), 60s);
         co_await context().sleep(5ms); // resume inside the loop, where the clock is unambiguous
         g_remaining_ns.store(static_cast<std::uint64_t>(qb::remaining(dl, context()).count()), std::memory_order_relaxed);
         kill();
@@ -163,9 +163,9 @@ TEST(InitClock, ADeadlineBuiltInOnInitIsNotAlreadyExpired) {
     }
     const auto left = g_remaining_ns.load();
     EXPECT_GT(left, 0u) << "qb::deadline_in() from onInit() produced an already-spent budget";
-    // ~495 ms should be left; assert a wide band so this is a zero-vs-nonzero test, not a timing one.
-    EXPECT_GT(left, 100'000'000u);
-    EXPECT_LE(left, 500'000'000u);
+    // Nearly the minute should be left; assert a wide band so this is a zero-vs-nonzero test, not a timing one.
+    EXPECT_GT(left, 30'000'000'000u);
+    EXPECT_LE(left, 60'000'000'000u);
 }
 
 TEST(InitClock, TimeIsARealInstantInAChildCreatedFromAPreLoopOnInit) {

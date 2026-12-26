@@ -290,9 +290,11 @@ public:
 template <typename Transport, typename Accept>
 class Server : public async::tcp::server<Server<Transport, Accept>, Session<Transport, Accept>, Accept> {
 public:
-    /// The session is started, its socket installed: the first moment anything can suspend it.
+    /// The session is started, its socket installed: the first moment anything can suspend it. Its linger is a bound no
+    /// wait of a case reaches: a close that waits for its peer ends on its peer's end alone, or fails the case.
     void
     on(Session<Transport, Accept> &session) {
+        session.set_linger(1h);
         if (g_probe.suspend_when_accepted)
             session.pause_reading();
         if (g_probe.accept_limit != 0u && this->session_count() >= g_probe.accept_limit)
@@ -347,7 +349,7 @@ public:
             _peer.set_nonblocking(true);
         }
         // The session's side of the handshake runs on this thread's loop, the client's here.
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        const auto deadline = std::chrono::steady_clock::now() + 30s;
         for (;;) {
             async::run_for(1ms);
             bool up = _server.session_count() == 1u;
@@ -393,7 +395,7 @@ public:
 
     /// What the client has received so far, the loop pumped until it holds `wanted` octets or `budget` has passed.
     [[nodiscard]] std::string
-    received(std::size_t wanted, std::chrono::milliseconds budget = 5s) {
+    received(std::size_t wanted, std::chrono::milliseconds budget = 30s) {
         std::string all;
         const auto  deadline = std::chrono::steady_clock::now() + budget;
         while (all.size() < wanted && std::chrono::steady_clock::now() < deadline) {
@@ -438,7 +440,7 @@ expect_a_suspending_message_is_the_last_of_its_pass_and_the_resume_delivers_the_
     g_probe.suspend_at = 3;
 
     ASSERT_TRUE(io.send(lines(0, 10))); // ten lines in one read
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 3u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 3u; }));
     settle();
     EXPECT_EQ(g_probe.lines, delivered(3)) << "the message that suspended was not the last of its read pass";
     ASSERT_NE(io.session(), nullptr);
@@ -450,14 +452,14 @@ expect_a_suspending_message_is_the_last_of_its_pass_and_the_resume_delivers_the_
     io.session()->resume_reading();
     EXPECT_FALSE(io.session()->reading_paused());
     EXPECT_EQ(g_probe.lines.size(), 3u) << "resume_reading() handed messages to the protocol from inside the call";
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 10u; }, 5s)) << "what the suspension retained was never delivered";
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 10u; })) << "what the suspension retained was never delivered";
     EXPECT_EQ(g_probe.lines, delivered(10));
     ASSERT_NE(io.session(), nullptr) << "the session ended at its resume; reason " << g_probe.reason;
     EXPECT_TRUE(io.session()->is_reading());
 
     // And the session reads on.
     ASSERT_TRUE(io.send(line(10)));
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 11u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 11u; }));
     EXPECT_EQ(g_probe.lines, delivered(11));
     EXPECT_EQ(g_probe.disconnections, 0);
 }
@@ -483,7 +485,7 @@ expect_a_handler_that_suspends_and_resumes_leaves_its_pass_going() {
     const int passes              = g_probe.eofs; // the handshake's read passes, over TLS
 
     ASSERT_TRUE(io.send(lines(0, 5)));
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 5u; }, 5s)) << "a pass whose handler suspended and resumed stopped";
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 5u; })) << "a pass whose handler suspended and resumed stopped";
     settle();
     EXPECT_EQ(g_probe.lines, delivered(5));
     // Five short lines in one write are one segment (one record over TLS) and one read: one pass that left nothing.
@@ -513,7 +515,7 @@ expect_a_resume_of_a_reading_that_is_not_suspended_has_no_effect() {
     ASSERT_TRUE(io.open());
 
     ASSERT_TRUE(io.send("line")); // no delimiter yet: an incomplete message stays in the buffer
-    EXPECT_TRUE(pump_until([] { return g_probe.pending_reads >= 1; }, 5s)) << "the case proves nothing: nothing was read";
+    EXPECT_TRUE(pump_until([] { return g_probe.pending_reads >= 1; })) << "the case proves nothing: nothing was read";
     settle();
     const int told = g_probe.pending_reads;
     ASSERT_NE(io.session(), nullptr);
@@ -527,7 +529,7 @@ expect_a_resume_of_a_reading_that_is_not_suspended_has_no_effect() {
     EXPECT_TRUE(io.session()->is_reading());
 
     ASSERT_TRUE(io.send(" 0\n"));
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 1u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 1u; }));
     EXPECT_EQ(g_probe.lines, delivered(1));
     EXPECT_EQ(g_probe.disconnections, 0);
 }
@@ -554,7 +556,7 @@ expect_a_drain_of_the_output_does_not_read_again() {
 
     ASSERT_TRUE(io.send(line(0)));
     EXPECT_EQ(io.received(4), "ack\n");
-    EXPECT_TRUE(pump_until([] { return g_probe.eos >= 1; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.eos >= 1; }));
     ASSERT_NE(io.session(), nullptr);
     EXPECT_FALSE(io.session()->is_reading()) << "the drain of the output watched readability again under a suspension";
 
@@ -565,7 +567,7 @@ expect_a_drain_of_the_output_does_not_read_again() {
 
     ASSERT_NE(io.session(), nullptr) << "the session ended under its suspension; reason " << g_probe.reason;
     io.session()->resume_reading();
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 4u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 4u; }));
     EXPECT_EQ(g_probe.lines, delivered(4));
 }
 
@@ -598,7 +600,7 @@ expect_ready_to_read_has_no_effect_under_a_suspension() {
 
     ASSERT_NE(io.session(), nullptr) << "the session ended under its suspension; reason " << g_probe.reason;
     io.session()->resume_reading();
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 3u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 3u; }));
     EXPECT_EQ(g_probe.lines, delivered(3));
 }
 
@@ -621,7 +623,7 @@ expect_an_empty_write_arm_under_a_suspension_earns_one_eos_and_reads_nothing() {
     g_probe.arm_at     = 1; // the handler that suspends asks for a write pass with nothing queued
 
     ASSERT_TRUE(io.send(line(0)));
-    EXPECT_TRUE(pump_until([] { return g_probe.eos >= 1 || g_probe.disconnections > 0; }, 5s)) << "the empty arm was never answered";
+    EXPECT_TRUE(pump_until([] { return g_probe.eos >= 1 || g_probe.disconnections > 0; })) << "the empty arm was never answered";
     settle();
     EXPECT_EQ(g_probe.eos, 1) << "an empty arm is answered by exactly one eos, suspended or not";
     EXPECT_EQ(g_probe.disconnections, 0);
@@ -634,7 +636,7 @@ expect_an_empty_write_arm_under_a_suspension_earns_one_eos_and_reads_nothing() {
 
     ASSERT_NE(io.session(), nullptr) << "the session ended under its suspension; reason " << g_probe.reason;
     io.session()->resume_reading();
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 3u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 3u; }));
     EXPECT_EQ(g_probe.lines, delivered(3));
 }
 
@@ -667,7 +669,7 @@ expect_a_readiness_dispatched_under_a_suspension_does_not_end_the_session() {
     EXPECT_FALSE(io.session()->is_reading());
 
     io.session()->resume_reading();
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 2u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 2u; }));
     EXPECT_EQ(g_probe.lines, delivered(2));
 }
 
@@ -691,7 +693,7 @@ expect_the_peers_end_is_seen_at_the_resume_after_what_was_retained_once() {
     g_probe.suspend_at = 1;
 
     ASSERT_TRUE(io.send(lines(0, 5)));
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 1u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 1u; }));
     io.end_of_stream();
     settle(100ms);
     EXPECT_EQ(g_probe.lines, delivered(1));
@@ -699,7 +701,7 @@ expect_the_peers_end_is_seen_at_the_resume_after_what_was_retained_once() {
     ASSERT_NE(io.session(), nullptr);
 
     io.session()->resume_reading();
-    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; }, 5s)) << "the peer's end was never seen after the resume";
+    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; })) << "the peer's end was never seen after the resume";
     settle();
     EXPECT_EQ(g_probe.lines, delivered(5)) << "what the suspension retained was not delivered before the end";
     EXPECT_EQ(g_probe.delivered_at_disconnection, 5u) << "the end was said before what had been received";
@@ -723,14 +725,14 @@ TEST(ReadSuspension, ACloseNotifyFromAPeerThatKeepsTcpOpenEndsTheSessionOnceAfte
     g_probe.suspend_at = 1;
 
     ASSERT_TRUE(io.send(lines(0, 4)));
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 1u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 1u; }));
     static_cast<void>(SSL_shutdown(io.peer().ssl_handle())); // the close_notify alone
     settle(100ms);
     EXPECT_EQ(g_probe.disconnections, 0);
     ASSERT_NE(io.session(), nullptr);
 
     io.session()->resume_reading();
-    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; }, 5s)) << "the close_notify was never seen: the session waits for ever";
+    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; })) << "the close_notify was never seen: the session waits for ever";
     settle();
     EXPECT_EQ(g_probe.lines, delivered(4));
     EXPECT_EQ(g_probe.delivered_at_disconnection, 4u);
@@ -749,7 +751,7 @@ expect_close_after_deliver_reads_through_a_suspension() {
     g_probe.suspend_at = 1;
 
     ASSERT_TRUE(io.send(lines(0, 3)));
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 1u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 1u; }));
     ASSERT_NE(io.session(), nullptr);
     *io.session() << "bye" << Protocol::end;
     io.session()->close_after_deliver();
@@ -758,11 +760,10 @@ expect_close_after_deliver_reads_through_a_suspension() {
     io.session()->pause_reading(); // asked again while the close lingers: the linger's read is not the application's
 
     // Delivered: the session lingers for its peer's end. It reads that end although its reading is suspended -- it
-    // would otherwise wait for the whole linger bound (two seconds by default).
-    const auto asked = std::chrono::steady_clock::now();
+    // would otherwise wait for the whole linger bound, an hour.
     io.end_of_stream();
-    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; }, 5s));
-    EXPECT_LT(std::chrono::steady_clock::now() - asked, 1s) << "the lingering close did not read its peer's end through the suspension";
+    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; }))
+        << "the lingering close did not read its peer's end through the suspension";
     EXPECT_EQ(g_probe.disconnections, 1);
     EXPECT_EQ(g_probe.lines, delivered(1)) << "a session that closes after delivery reads no more messages";
 }
@@ -779,14 +780,13 @@ expect_a_suspension_asked_during_the_linger_of_a_session_with_no_protocol_leaves
 
     ASSERT_TRUE(io.send(line(0)));
     EXPECT_EQ(io.received(4), "bye\n") << "the answer of a session that cleared its protocols never left";
-    ASSERT_TRUE(pump_until([&] { return io.session() != nullptr && io.session()->lingering(); }, 5s))
+    ASSERT_TRUE(pump_until([&] { return io.session() != nullptr && io.session()->lingering(); }))
         << "the case proves nothing: the session does not linger";
     io.session()->pause_reading();
 
-    const auto asked = std::chrono::steady_clock::now();
     io.end_of_stream();
-    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; }, 5s));
-    EXPECT_LT(std::chrono::steady_clock::now() - asked, 1s) << "the lingering close did not read its peer's end through the suspension";
+    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; }))
+        << "the lingering close did not read its peer's end through the suspension";
     EXPECT_EQ(g_probe.disconnections, 1);
 }
 
@@ -835,7 +835,7 @@ expect_a_stop_and_a_start_leave_the_suspension() {
     ASSERT_NE(io.session(), nullptr);
 
     io.session()->resume_reading();
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 2u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 2u; }));
     EXPECT_EQ(g_probe.lines, delivered(2));
 }
 
@@ -865,7 +865,7 @@ expect_a_session_suspended_in_its_constructor_starts_suspended() {
     EXPECT_FALSE(io.session()->is_reading());
 
     io.session()->resume_reading();
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 3u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 3u; }));
     EXPECT_EQ(g_probe.lines, delivered(3));
 }
 
@@ -895,7 +895,7 @@ expect_what_a_suspension_retained_is_delivered_after_a_restart(restart order) {
     g_probe.suspend_at = 1;
 
     ASSERT_TRUE(io.send(lines(0, 4))); // four lines in one read: three are retained
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 1u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 1u; }));
     settle();
     ASSERT_EQ(g_probe.lines, delivered(1));
     ASSERT_NE(io.session(), nullptr);
@@ -922,14 +922,14 @@ expect_what_a_suspension_retained_is_delivered_after_a_restart(restart order) {
     }
     EXPECT_FALSE(io.session()->reading_paused());
     EXPECT_EQ(g_probe.lines.size(), 1u) << "messages were handed to the protocol from inside the call";
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 4u; }, 2s))
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 4u; }))
         << "what the suspension retained waits for the peer's next octets: " << g_probe.lines.size() << " of 4 delivered";
     EXPECT_EQ(g_probe.lines, delivered(4));
     EXPECT_EQ(g_probe.disconnections, 0);
 
     // And the session reads on.
     ASSERT_TRUE(io.send(line(4)));
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 5u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 5u; }));
     EXPECT_EQ(g_probe.lines, delivered(5));
 }
 
@@ -987,7 +987,7 @@ expect_a_session_suspended_before_its_first_handshake_completes_it(int max_tls_v
     EXPECT_FALSE(io.session()->is_reading()) << "the handshake over, a suspended session still watched readability";
 
     io.session()->resume_reading();
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 3u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 3u; }));
     EXPECT_EQ(g_probe.lines, delivered(3));
 }
 
@@ -1015,7 +1015,7 @@ TEST(ReadSuspension, ASuspendedSessionLeavesWhatItsTlsStreamHoldsAndReadsItAtThe
     g_probe.suspend_at = 5;
 
     ASSERT_TRUE(io.send(long_lines(kLines)));
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 5u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 5u; }));
     settle(100ms);
     EXPECT_EQ(g_probe.lines.size(), 5u) << "a suspended session was handed messages";
     EXPECT_EQ(g_probe.disconnections, 0) << "a suspended session read what its TLS stream held up to its cap; reason " << g_probe.reason;
@@ -1026,7 +1026,7 @@ TEST(ReadSuspension, ASuspendedSessionLeavesWhatItsTlsStreamHoldsAndReadsItAtThe
         << "a suspended session read what its TLS stream held";
 
     io.session()->resume_reading();
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= kLines || g_probe.disconnections > 0; }, 5s))
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= kLines || g_probe.disconnections > 0; }))
         << "what the TLS session held was never read after the resume: " << g_probe.lines.size() << " of " << kLines;
     EXPECT_EQ(g_probe.lines.size(), kLines);
     EXPECT_EQ(misordered_long_lines(g_probe.lines), 0u);
@@ -1128,7 +1128,7 @@ TEST(ReadSuspension, AnInputComponentSuspendsAndResumesItsReadingOverTcp) {
 
         const std::string ten = lines(0, 10);
         ASSERT_EQ(client.write(ten.data(), ten.size()), static_cast<int>(ten.size()));
-        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 3u; }, 5s));
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 3u; }));
         settle();
         EXPECT_EQ(reader.seen.lines, delivered(3)) << "the message that suspended was not the last of its read pass";
         EXPECT_TRUE(reader.reading_paused());
@@ -1138,7 +1138,7 @@ TEST(ReadSuspension, AnInputComponentSuspendsAndResumesItsReadingOverTcp) {
 
         reader.resume_reading();
         EXPECT_EQ(reader.seen.lines.size(), 3u) << "resume_reading() handed messages to the protocol from inside the call";
-        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 10u; }, 5s)) << "what the suspension retained was never delivered";
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 10u; })) << "what the suspension retained was never delivered";
         EXPECT_EQ(reader.seen.lines, delivered(10));
         EXPECT_TRUE(reader.is_reading());
 
@@ -1146,12 +1146,12 @@ TEST(ReadSuspension, AnInputComponentSuspendsAndResumesItsReadingOverTcp) {
         reader.seen.suspend_at = 11;
         const std::string more = lines(10, 14);
         ASSERT_EQ(client.write(more.data(), more.size()), static_cast<int>(more.size()));
-        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 11u; }, 5s));
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 11u; }));
         client.close();
         settle(100ms);
         EXPECT_EQ(reader.seen.disconnections, 0) << "a suspended reader learned of its peer's end";
         reader.resume_reading();
-        EXPECT_TRUE(pump_until([&] { return reader.seen.disconnections > 0; }, 5s)) << "the peer's end was never seen after the resume";
+        EXPECT_TRUE(pump_until([&] { return reader.seen.disconnections > 0; })) << "the peer's end was never seen after the resume";
         EXPECT_EQ(reader.seen.lines, delivered(14)) << "what the suspension retained was not delivered before the end";
         EXPECT_EQ(reader.seen.disconnections, 1);
     }
@@ -1180,7 +1180,7 @@ TEST(ReadSuspension, ASuspendedInputComponentLeavesWhatItsTlsStreamHoldsAndReads
 
         const std::string record = long_lines(kLines);
         ASSERT_EQ(pair.client.write(record.data(), record.size()), static_cast<int>(record.size())); // one record
-        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 5u; }, 5s));
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 5u; }));
         settle(100ms);
         EXPECT_EQ(reader.seen.lines.size(), 5u) << "a suspended reader was handed messages";
         EXPECT_EQ(reader.seen.disconnections, 0) << "a suspended reader read what its TLS stream held up to its cap; reason "
@@ -1190,7 +1190,7 @@ TEST(ReadSuspension, ASuspendedInputComponentLeavesWhatItsTlsStreamHoldsAndReads
         EXPECT_EQ(reader.held_input(), record.size() - kCap) << "a suspended reader read what its TLS stream held";
 
         reader.resume_reading();
-        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= kLines || reader.seen.disconnections > 0; }, 5s))
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= kLines || reader.seen.disconnections > 0; }))
             << "what the TLS session held was never read after the resume: " << reader.seen.lines.size() << " of " << kLines;
         EXPECT_EQ(reader.seen.lines.size(), kLines);
         EXPECT_EQ(misordered_long_lines(reader.seen.lines), 0u);
@@ -1223,7 +1223,7 @@ TEST(ReadSuspension, AnInputComponentsSuspensionOutlivesAStopAndAStart) {
         reader.seen.suspend_at  = 1;
         const std::string three = lines(0, 3);
         ASSERT_EQ(client.write(three.data(), three.size()), static_cast<int>(three.size()));
-        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 1u; }, 5s));
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 1u; }));
         settle();
         ASSERT_EQ(reader.seen.lines, delivered(1));
         reader.stop();
@@ -1233,7 +1233,7 @@ TEST(ReadSuspension, AnInputComponentsSuspensionOutlivesAStopAndAStart) {
         EXPECT_EQ(reader.seen.lines.size(), 1u) << "a start delivered what a suspension retained";
         reader.resume_reading();
         EXPECT_EQ(reader.seen.lines.size(), 1u) << "messages were handed to the protocol from inside the call";
-        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 3u; }, 2s))
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 3u; }))
             << "what the suspension retained waits for the peer's next octets: " << reader.seen.lines.size() << " of 3 delivered";
         EXPECT_EQ(reader.seen.lines, delivered(3));
 
@@ -1241,13 +1241,13 @@ TEST(ReadSuspension, AnInputComponentsSuspensionOutlivesAStopAndAStart) {
         reader.seen.suspend_at = 4;
         const std::string more = lines(3, 6);
         ASSERT_EQ(client.write(more.data(), more.size()), static_cast<int>(more.size()));
-        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 4u; }, 5s));
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 4u; }));
         settle();
         ASSERT_EQ(reader.seen.lines, delivered(4));
         reader.stop();
         reader.resume_reading();
         reader.start();
-        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 6u; }, 2s))
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 6u; }))
             << "a resume made while stopped was lost: " << reader.seen.lines.size() << " of 6 delivered";
         EXPECT_EQ(reader.seen.lines, delivered(6));
         EXPECT_EQ(reader.seen.disconnections, 0);
@@ -1280,12 +1280,12 @@ expect_a_transport_taken_from_a_suspended_session_is_read_by_its_new_owner() {
         reader.transport() = std::move(taken.first);
         reader.start();
         EXPECT_FALSE(reader.reading_paused());
-        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 3u; }, 5s))
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 3u; }))
             << "the new owner of a transport taken from a suspended session never read what waited in the socket";
         EXPECT_EQ(reader.seen.lines, delivered(3));
 
         ASSERT_TRUE(io.send(lines(3, 5)));
-        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 5u; }, 5s));
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 5u; }));
         EXPECT_EQ(reader.seen.lines, delivered(5));
         EXPECT_EQ(reader.seen.disconnections, 0);
     }
@@ -1300,7 +1300,7 @@ TEST(ReadSuspension, WhatASuspendedSessionRetainedDoesNotFollowItsTransport) {
     ASSERT_TRUE(io.open());
     g_probe.suspend_at = 1;
     ASSERT_TRUE(io.send(lines(0, 3))); // one read: line 0 delivered, lines 1 and 2 retained
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 1u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 1u; }));
     settle();
     ASSERT_NE(io.session(), nullptr);
     ASSERT_NE(io.session()->in().size(), 0u) << "the case proves nothing: nothing was retained";
@@ -1312,7 +1312,7 @@ TEST(ReadSuspension, WhatASuspendedSessionRetainedDoesNotFollowItsTransport) {
         reader.transport() = std::move(taken.first);
         reader.start();
         ASSERT_TRUE(io.send(lines(3, 5)));
-        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 2u; }, 5s));
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 2u; }));
         settle();
         const std::vector<std::string> next{"line 3", "line 4"};
         EXPECT_EQ(reader.seen.lines, next) << "the new owner was handed what the session had retained, or missed what came after";
@@ -1346,7 +1346,7 @@ TEST(ReadSuspension, AnInputComponentWhoseHandlerSuspendsAndResumesLeavesItsPass
         reader.start();
         const std::string five = lines(0, 5);
         ASSERT_EQ(client.write(five.data(), five.size()), static_cast<int>(five.size()));
-        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 5u; }, 5s)) << "a pass whose handler suspended and resumed stopped";
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines.size() >= 5u; })) << "a pass whose handler suspended and resumed stopped";
         settle();
         EXPECT_EQ(reader.seen.lines, delivered(5));
         EXPECT_EQ(reader.seen.eofs, 1) << "the resume made inside the read pass asked the loop for a dispatch of its own";
@@ -1372,7 +1372,7 @@ TEST(ReadSuspension, AnInputComponentWhoseHandlerSuspendsAndEndsItsProtocolEnds)
         reader.start();
         const std::string five = lines(0, 5);
         ASSERT_EQ(client.write(five.data(), five.size()), static_cast<int>(five.size()));
-        EXPECT_TRUE(pump_until([&] { return reader.seen.disconnections > 0; }, 3s))
+        EXPECT_TRUE(pump_until([&] { return reader.seen.disconnections > 0; }))
             << "a reader whose handler suspended and ended its protocol was left alive, suspended, with no protocol";
         EXPECT_EQ(reader.seen.lines, delivered(2));
         EXPECT_EQ(reader.seen.disconnections, 1);
@@ -1391,7 +1391,7 @@ expect_a_message_that_suspends_and_ends_its_protocol_ends_the_session() {
     g_probe.suspend_and_end_at = 2;
 
     ASSERT_TRUE(io.send(lines(0, 5)));
-    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; }, 3s))
+    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; }))
         << "a session whose handler suspended and ended its protocol was left alive, suspended, with no protocol";
     EXPECT_EQ(g_probe.reason, -1);
     EXPECT_EQ(g_probe.lines, delivered(2));
@@ -1418,7 +1418,7 @@ expect_a_protocol_switched_in_by_the_handler_that_suspends_slices_the_rest_at_th
     g_probe.switch_and_suspend_at = 2;
 
     ASSERT_TRUE(io.send(lines(0, 5)));
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 2u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 2u; }));
     settle();
     EXPECT_EQ(g_probe.lines, delivered(2)) << "the message that switched and suspended was not the last of its pass";
     EXPECT_EQ(g_probe.disconnections, 0) << "disconnected with reason " << g_probe.reason;
@@ -1426,7 +1426,7 @@ expect_a_protocol_switched_in_by_the_handler_that_suspends_slices_the_rest_at_th
     EXPECT_TRUE(io.session()->reading_paused());
 
     io.session()->resume_reading();
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 5u; }, 5s)) << "the protocol switched in never sliced what was retained";
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 5u; })) << "the protocol switched in never sliced what was retained";
     EXPECT_EQ(g_probe.lines, delivered(5));
     EXPECT_EQ(g_probe.disconnections, 0);
 }
@@ -1451,14 +1451,14 @@ expect_a_suspension_inside_the_resumed_slice_ends_it() {
     g_probe.suspend_at = 3;
 
     ASSERT_TRUE(io.send(lines(0, 10)));
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 3u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 3u; }));
     settle();
     ASSERT_EQ(g_probe.lines, delivered(3));
     ASSERT_NE(io.session(), nullptr);
 
     g_probe.suspend_at = 6; // the slice the resume asks for suspends again, at line 6
     io.session()->resume_reading();
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 6u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 6u; }));
     settle();
     EXPECT_EQ(g_probe.lines, delivered(6)) << "the message that suspended inside the resumed slice was not the last of it";
     ASSERT_NE(io.session(), nullptr);
@@ -1466,7 +1466,7 @@ expect_a_suspension_inside_the_resumed_slice_ends_it() {
     EXPECT_FALSE(io.session()->is_reading());
 
     io.session()->resume_reading();
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 10u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 10u; }));
     EXPECT_EQ(g_probe.lines, delivered(10));
     EXPECT_EQ(g_probe.disconnections, 0);
 }
@@ -1494,7 +1494,7 @@ expect_one_request_at_a_time_each_answer_is_flushed_before_the_next_request() {
 
     ASSERT_TRUE(io.send(lines(0, 5)));
     EXPECT_EQ(io.received(20), "ack\nack\nack\nack\nack\n") << "five requests were not each answered";
-    EXPECT_TRUE(pump_until([] { return g_probe.eos >= 5; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.eos >= 5; }));
     EXPECT_EQ(g_probe.lines, delivered(5));
     ASSERT_EQ(g_probe.eos_at_message.size(), 5u);
     for (std::size_t i = 0; i < g_probe.eos_at_message.size(); ++i)
@@ -1536,7 +1536,7 @@ expect_a_close_with_nothing_queued_under_a_suspension_ends_at_the_peers_end(bool
     ASSERT_NE(io.session(), nullptr);
 
     io.end_of_stream(); // the peer gives up and closes
-    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; }, 3s))
+    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; }))
         << "a close with nothing queued never ended a session whose reading is suspended: nothing watched for its peer's end";
     EXPECT_EQ(g_probe.disconnections, 1);
     EXPECT_TRUE(g_probe.lines.empty());
@@ -1619,7 +1619,7 @@ expect_a_close_under_a_suspension_keeps_its_watch_across_a_restart(closed when) 
     ASSERT_NE(io.session(), nullptr);
 
     io.end_of_stream();
-    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; }, 3s))
+    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; }))
         << "a close with nothing queued, restarted under a suspension, never saw its peer's end";
     EXPECT_EQ(g_probe.disconnections, 1);
 }
@@ -1651,20 +1651,18 @@ expect_a_lingering_close_under_a_suspension_keeps_its_read_across_a_restart() {
     g_probe.suspend_at = 1;
 
     ASSERT_TRUE(io.send(lines(0, 3)));
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 1u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 1u; }));
     ASSERT_NE(io.session(), nullptr);
     *io.session() << "bye" << Protocol::end;
     io.session()->close_after_deliver();
     EXPECT_EQ(io.received(4), "bye\n");
-    ASSERT_TRUE(pump_until([&] { return io.session() != nullptr && io.session()->lingering(); }, 5s))
+    ASSERT_TRUE(pump_until([&] { return io.session() != nullptr && io.session()->lingering(); }))
         << "the case proves nothing: the session does not linger";
     io.session()->stop();
     io.session()->start();
 
-    const auto asked = std::chrono::steady_clock::now();
     io.end_of_stream();
-    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; }, 5s));
-    EXPECT_LT(std::chrono::steady_clock::now() - asked, 1s)
+    EXPECT_TRUE(pump_until([] { return g_probe.disconnections > 0; }))
         << "a lingering close restarted under a suspension stopped reading its peer: it waited for its bound";
     EXPECT_EQ(g_probe.disconnections, 1);
 }
@@ -1689,7 +1687,7 @@ expect_a_suspension_asked_from_pending_read_holds_what_follows() {
     g_probe.suspend_at_pending = true;
 
     ASSERT_TRUE(io.send("line")); // incomplete: the read pass ends on `pending_read`, whose handler suspends
-    EXPECT_TRUE(pump_until([] { return g_probe.pending_reads >= 1; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.pending_reads >= 1; }));
     ASSERT_TRUE(io.send(" 0\n" + lines(1, 3)));
     settle();
     EXPECT_TRUE(g_probe.lines.empty()) << "a session suspended from its `pending_read` handler was handed messages";
@@ -1698,7 +1696,7 @@ expect_a_suspension_asked_from_pending_read_holds_what_follows() {
     EXPECT_TRUE(io.session()->reading_paused());
 
     io.session()->resume_reading();
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 3u; }, 5s)) << "what came after the suspension was never read";
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 3u; })) << "what came after the suspension was never read";
     EXPECT_EQ(g_probe.lines, delivered(3));
 }
 
@@ -2105,7 +2103,7 @@ TEST(ReadSuspension, APeerThatKeepsSendingToASuspendedSessionIsStoppedByItsOwnTr
     g_probe.suspend_at = 1;
 
     ASSERT_TRUE(io.send(lines(0, 2)));
-    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 1u; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_probe.lines.size() >= 1u; }));
     settle();
     ASSERT_NE(io.session(), nullptr);
     const std::size_t retained = io.session()->in().size();
@@ -2185,14 +2183,14 @@ expect_a_suspension_does_not_outlive_its_connection(ended how) {
         switch (how) {
             case ended::by_its_disconnect:
                 dialer.disconnect();
-                ASSERT_TRUE(pump_until([&] { return dialer.disconnections > 0; }, 5s));
+                ASSERT_TRUE(pump_until([&] { return dialer.disconnections > 0; }));
                 EXPECT_TRUE(dialer.suspended_when_it_ended) << "the hook that is told of the end no longer read what the reading was";
                 break;
             case ended::by_its_disconnect_whose_hook_suspends:
                 dialer.resume_reading(); // the connection ends with its reading NOT suspended...
                 dialer.suspend_when_told = true;
                 dialer.disconnect();
-                ASSERT_TRUE(pump_until([&] { return dialer.disconnections > 0; }, 5s));
+                ASSERT_TRUE(pump_until([&] { return dialer.disconnections > 0; }));
                 EXPECT_FALSE(dialer.suspended_when_it_ended);
                 dialer.suspend_when_told = false; // ...and its hook asked for one
                 break;
@@ -2218,7 +2216,7 @@ expect_a_suspension_does_not_outlive_its_connection(ended how) {
         dialer.start();
         const std::string two = lines(0, 2);
         ASSERT_EQ(second.write(two.data(), two.size()), static_cast<int>(two.size()));
-        EXPECT_TRUE(pump_until([&] { return dialer.received.size() >= 2u; }, 5s))
+        EXPECT_TRUE(pump_until([&] { return dialer.received.size() >= 2u; }))
             << "the next connection of a client that had suspended its reading is deaf";
         EXPECT_EQ(dialer.received, delivered(2));
         second.close();
@@ -2276,11 +2274,11 @@ TEST(ReadSuspension, AServerWhoseReadingIsSuspendedAcceptsNoConnectionUntilItRes
         EXPECT_EQ(server.session_count(), 0u) << "a server whose reading is suspended accepted a connection";
 
         server.resume_reading();
-        EXPECT_TRUE(pump_until([&] { return server.session_count() == 2u; }, 5s))
+        EXPECT_TRUE(pump_until([&] { return server.session_count() == 2u; }))
             << "the connections that waited in the backlog were never accepted: " << server.session_count() << " of 2";
         first.close();
         second.close();
-        EXPECT_TRUE(pump_until([&] { return server.session_count() == 0u; }, 5s));
+        EXPECT_TRUE(pump_until([&] { return server.session_count() == 0u; }));
     }
     async::listener::current.clear();
 }
@@ -2298,18 +2296,18 @@ TEST(ReadSuspension, AServerThatSuspendsFromTheHookOfAnAcceptedConnectionTakesOn
         qb::io::tcp::socket first, second;
         ASSERT_EQ(first.connect_v4("127.0.0.1", port), qb::io::SocketStatus::Done);
         ASSERT_EQ(second.connect_v4("127.0.0.1", port), qb::io::SocketStatus::Done);
-        EXPECT_TRUE(pump_until([&] { return server.session_count() >= 1u; }, 5s));
+        EXPECT_TRUE(pump_until([&] { return server.session_count() >= 1u; }));
         settle(100ms);
         EXPECT_EQ(server.session_count(), 1u) << "a server that suspended its accepting at its first connection took the second";
         EXPECT_TRUE(server.reading_paused());
 
         // The first connection ends; the server takes the next one.
         first.close();
-        EXPECT_TRUE(pump_until([&] { return server.session_count() == 0u; }, 5s));
+        EXPECT_TRUE(pump_until([&] { return server.session_count() == 0u; }));
         server.resume_reading();
-        EXPECT_TRUE(pump_until([&] { return server.session_count() == 1u; }, 5s)) << "the connection that waited was never accepted";
+        EXPECT_TRUE(pump_until([&] { return server.session_count() == 1u; })) << "the connection that waited was never accepted";
         second.close();
-        EXPECT_TRUE(pump_until([&] { return server.session_count() == 0u; }, 5s));
+        EXPECT_TRUE(pump_until([&] { return server.session_count() == 0u; }));
     }
     async::listener::current.clear();
 }

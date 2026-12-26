@@ -50,7 +50,7 @@ run_one_slow_callback(qb::duration const stall) {
             fired = true;
         },
         1ms);
-    const auto deadline = qb::mono_now() + 5s;
+    const auto deadline = qb::mono_now() + 30s;
     while (!fired && qb::mono_now() < deadline)
         qb::io::async::run(EVRUN_ONCE);
     ASSERT_TRUE(fired);
@@ -70,12 +70,21 @@ TEST(ListenerDispatchTiming, AListenerThatNeverTimedReportsZero) {
 TEST(ListenerDispatchTiming, ATimedListenerShowsASlowCallback) {
     on_fresh_thread([] {
         listener::current.set_dispatch_timing(true);
-        run_one_slow_callback(30ms);
-        const auto s = listener::current.dispatch_timing();
-        EXPECT_GE(s.count, 1u);
-        EXPECT_GE(s.max, 30ms);
-        EXPECT_GE(s.recent_max, 30ms); // read within a second of the callback
-        EXPECT_GE(s.total, 30ms);
+        // The recent worst case holds for a second after the callback: a read the host made later is taken again.
+        bool within_a_second = false;
+        for (int attempt = 0; attempt < 20 && !within_a_second; ++attempt) {
+            const auto before = qb::mono_now();
+            run_one_slow_callback(30ms);
+            const auto s    = listener::current.dispatch_timing();
+            within_a_second = qb::mono_now() - before < 1s;
+            EXPECT_GE(s.count, 1u);
+            EXPECT_GE(s.max, 30ms);
+            EXPECT_GE(s.total, 30ms);
+            if (within_a_second) {
+                EXPECT_GE(s.recent_max, 30ms);
+            }
+        }
+        EXPECT_TRUE(within_a_second) << "no attempt read the stats within a second of its callback";
         listener::current.set_dispatch_timing(false);
     });
 }

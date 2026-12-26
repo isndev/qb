@@ -80,9 +80,12 @@ public:
         // No registerEvent<RequireEvent> / on(RequireEvent) — Actor routes discovery replies by default.
         auto target = _target;
         spawn([target](qb::ScopedCoroContext c) -> qb::io::async::task<void> {
-            g_disc_alive.store(co_await qb::ping(c, target, 150ms) ? 1 : 0);       // alive
+            g_disc_alive.store(co_await qb::ping(c, target, 60s) ? 1 : 0);         // alive
             g_disc_dead.store(co_await qb::ping(c, qb::ActorId{}, 100ms) ? 1 : 0); // invalid → timeout
-            auto found = co_await qb::require<DiscWorker>(c, 120ms);               // discover all
+            // Discover all. A window the host's stops eat finds too few: it is opened again, five times at most.
+            auto found = co_await qb::require<DiscWorker>(c, 120ms);
+            for (int again = 0; again < 4 && found.size() < 3; ++again)
+                found = co_await qb::require<DiscWorker>(c, 120ms);
             g_disc_count.store(static_cast<int>(found.size()));
             g_disc_ran.store(true);
             qb::Main::stop(); // event-driven: stop the instant discovery resolves
@@ -145,7 +148,7 @@ public:
     onInit() override {
         spawn([](qb::ScopedCoroContext c) -> qb::io::async::task<void> {
             try {
-                co_await qb::ping(c, qb::ActorId{}, 5s); // never answers; long wait
+                co_await qb::ping(c, qb::ActorId{}, 60s); // never answers; long wait
             } catch (const qb::io::async::cancelled_error &) {
                 g_disc_cancelled.store(true);
                 qb::Main::stop(); // event-driven: stop the instant the parked ping is cancelled

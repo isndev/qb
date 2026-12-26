@@ -48,7 +48,8 @@
 namespace {
 
 std::atomic<bool>                 g_running{false};
-[[maybe_unused]] std::atomic<int> g_hup_seen{0}; // read only by the SIGHUP case, which Windows has no signal for
+[[maybe_unused]] std::atomic<int> g_hup_seen{0};      // read only by the SIGHUP case, which Windows has no signal for
+[[maybe_unused]] std::atomic<int> g_reload_passes{0}; // the passes of ReloadActor's core
 
 /// Stays alive forever on its own: only a signal can end this engine.
 class ForeverActor final
@@ -83,6 +84,7 @@ public:
     }
     void
     on(qb::LoopEvent const &) final {
+        g_reload_passes.fetch_add(1, std::memory_order_relaxed);
         g_running.store(true, std::memory_order_relaxed);
     }
     void
@@ -113,7 +115,7 @@ engine_stops_on(int signum, std::chrono::seconds budget) {
     }).detach();
 
     // Wait for the loop to actually be turning before signalling.
-    const auto up_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto up_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
     while (!g_running.load(std::memory_order_relaxed) && std::chrono::steady_clock::now() < up_deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
 
@@ -180,14 +182,14 @@ TEST(SignalShutdown, EngineInstallsTheSigtermHandlerItself) {
         done->set_value();
     }).detach();
 
-    const auto up_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto up_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
     while (!g_running.load(std::memory_order_relaxed) && std::chrono::steady_clock::now() < up_deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
 
     // `install_default_signals()` runs inside start() before the cores are launched since 3.3 (Huly
     // QB-1070), so the disposition is set by the first loop turn; the poll stays as a bound.
     bool       installed = false;
-    const auto deadline  = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto deadline  = std::chrono::steady_clock::now() + std::chrono::seconds(60);
     while (!(installed = handler_installed(SIGTERM)) && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
 
@@ -216,12 +218,39 @@ TEST(SignalShutdown, EngineInstallsTheSigtermHandlerItself) {
 #ifndef _WIN32
 TEST(SignalShutdown, SighupIsNotTerminal) {
     g_hup_seen.store(0, std::memory_order_relaxed);
-    // The engine must still be running after SIGHUP; it is stopped afterwards via SIGINT.
-    EXPECT_FALSE(engine_stops_on<ReloadActor>(SIGHUP, std::chrono::seconds(3)))
-        << "SIGHUP must not terminate the engine (it is the documented reload signal)";
+    g_running.store(false, std::memory_order_relaxed);
+    auto done   = std::make_shared<std::promise<void>>();
+    auto future = done->get_future();
+    std::thread([done] {
+        qb::Main main;
+        main.addActor<ReloadActor>(0);
+        main.start();
+        main.join();
+        done->set_value();
+    }).detach();
+
+    const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    const auto ended   = [&future] {
+        return future.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    };
+    const auto wait = [&](auto const &ready) { // until `ready`, or the engine has ended
+        while (!ready() && !ended() && std::chrono::steady_clock::now() < give_up)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    wait([] { return g_running.load(std::memory_order_relaxed); });
+    qb::Main::registerSignal(SIGHUP);
+    std::raise(SIGHUP);
+
+    // The signal reaches the actor, whose core then goes on for a hundred passes; SIGINT ends it.
+    wait([] { return g_hup_seen.load() > 0; });
     EXPECT_GT(g_hup_seen.load(), 0) << "the SIGHUP SignalEvent must still reach actors";
-    std::raise(SIGINT); // let the detached engine finish
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    const int passes = g_reload_passes.load(std::memory_order_relaxed) + 100;
+    wait([passes] { return g_reload_passes.load(std::memory_order_relaxed) >= passes; });
+    EXPECT_GE(g_reload_passes.load(std::memory_order_relaxed), passes)
+        << "SIGHUP must not terminate the engine (it is the documented reload signal)";
+    EXPECT_FALSE(ended());
+    std::raise(SIGINT);
+    EXPECT_TRUE(future.wait_for(std::chrono::seconds(60)) == std::future_status::ready) << "the engine did not end on SIGINT";
 }
 #endif // !_WIN32
 
@@ -253,7 +282,7 @@ TEST(SignalShutdown, ConsoleBreakLandsAsSigtermViaTheBridge) {
         done->set_value();
     }).detach();
 
-    const auto up_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto up_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
     while (!g_running.load(std::memory_order_relaxed) && std::chrono::steady_clock::now() < up_deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     ASSERT_TRUE(g_running.load()) << "the engine never came up";
@@ -338,7 +367,7 @@ engine_stops_after_double_raise(bool stop_first, std::chrono::seconds budget) {
         done->set_value();
     }).detach();
 
-    const auto up_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto up_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
     while (!(g_started.load(std::memory_order_acquire) && g_running.load(std::memory_order_relaxed))
            && std::chrono::steady_clock::now() < up_deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -426,7 +455,7 @@ TEST(SignalShutdown, TwoDifferentSignalsInOnePassAreBothDelivered) {
         done->set_value();
     }).detach();
 
-    const auto up_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto up_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
     while (!(g_started.load(std::memory_order_acquire) && g_running.load(std::memory_order_relaxed))
            && std::chrono::steady_clock::now() < up_deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -435,7 +464,7 @@ TEST(SignalShutdown, TwoDifferentSignalsInOnePassAreBothDelivered) {
     qb::Main::registerSignal(SIGUSR1);
     qb::Main::registerSignal(SIGUSR2);
     g_fire.store(true, std::memory_order_release);
-    const auto seen_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto seen_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
     while ((g_usr1_seen.load() == 0 || g_usr2_seen.load() == 0) && std::chrono::steady_clock::now() < seen_deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     EXPECT_EQ(g_usr1_seen.load(), 1) << "SIGUSR1 must be delivered once";
@@ -625,12 +654,12 @@ second_signal_survives_another_start(int first, int second, std::chrono::seconds
 
     if (first != 0) {
         g_fire_first.store(true, std::memory_order_release);
-        if (!wait_until([] { return g_first_seen.load() >= 1; }, std::chrono::seconds(5)))
+        if (!wait_until([] { return g_first_seen.load() >= 1; }, std::chrono::seconds(60)))
             ADD_FAILURE() << "the first signal never reached the running engine";
     }
     g_fire_second.store(true, std::memory_order_release);
     bool delivered = false;
-    if (!wait_until([] { return g_second_raised.load(std::memory_order_acquire); }, std::chrono::seconds(5))) {
+    if (!wait_until([] { return g_second_raised.load(std::memory_order_acquire); }, std::chrono::seconds(60))) {
         ADD_FAILURE() << "the running engine never raised the second signal";
     } else {
         qb::Main other;
@@ -667,7 +696,7 @@ TEST(SignalShutdown, AnotherEngineStartingNeitherLosesNorReplaysSignals) {
     using namespace sigterm_shutdown_test;
     qb::Main::registerSignal(SIGUSR1);
     qb::Main::registerSignal(SIGUSR2);
-    EXPECT_TRUE(second_signal_survives_another_start(SIGUSR1, SIGUSR2, std::chrono::seconds(5)))
+    EXPECT_TRUE(second_signal_survives_another_start(SIGUSR1, SIGUSR2, std::chrono::seconds(60)))
         << "SIGUSR2, raised before another engine started, never reached the running engine (Huly QB-364)";
     EXPECT_EQ(g_first_seen.load(), 1) << "SIGUSR1, delivered before the other engine started, was delivered again after it";
     EXPECT_EQ(g_second_seen.load(), 1);

@@ -73,6 +73,9 @@ using qb::test::Tick;
 
 namespace {
 
+// An init waits here for a condition, however slow the host: the bound on an init is init-deadline.cpp's subject.
+[[maybe_unused]] const qb::test::ScopedDeadline kInitsMayTakeLong{600'000'000'000ull};
+
 // ===========================================================================
 // 1. Single-sender burst → stashed while Activating, replayed FIFO after activation.
 // ===========================================================================
@@ -98,7 +101,7 @@ public:
     onInit() override {
         registerEvent<Tick>(*this);
         registerEvent<InitGateBarrier>(*this);
-        const auto deadline = qb::mono_now() + 2s;
+        const auto deadline = qb::mono_now() + 60s;
         while (!_barrier && qb::mono_now() < deadline)
             co_await context().sleep(1ms);
         if (!_barrier)
@@ -186,7 +189,7 @@ public:
     onInit() override {
         registerEvent<Tick>(*this);
         registerEvent<InitGateBarrier>(*this);
-        const auto deadline = qb::mono_now() + 2s;
+        const auto deadline = qb::mono_now() + 60s;
         while (_barriers < 3 && qb::mono_now() < deadline)
             co_await context().sleep(1ms);
         if (_barriers != 3)
@@ -256,8 +259,7 @@ std::atomic<bool> g_cb_while_activating{false};
 // rather than guessing the moment with a fixed sleep -- see the note on Bcaster below.
 std::atomic<bool> g_victim_activating{false};
 // Fail-fast ceiling on that wait, in 1ms polls — so >= 300ms, two orders of magnitude under the
-// 120s tier timeout the unbounded form ran into. It is NOT sized to preserve the victim's margin:
-// by the time 300 polls have gone by the 300ms window is spent anyway. Its only job is to end the
+// 120s tier timeout the unbounded form ran into. Its only job is to end the
 // wait and let the TEST body's EXPECT_TRUEs name what went wrong. Measured, it is never reached —
 // `__init__actors__` drives both onInit()s in one pass, so the flag is already set on the first
 // look and the loop costs <= 1 iteration.
@@ -269,14 +271,12 @@ public:
     onInit() override {
         registerEvent<Ping2>(*this);
         g_victim_activating.store(true);
-        // 300ms, not 40ms. What this case asserts is that the broadcast is HANDLED while the
-        // actor is still Activating, so the window has to outlast the scheduling latency of
-        // one broadcast -- and that latency is not bounded by anything the test controls. At
-        // 40ms against a sender that woke at 10ms the margin was 30ms, which the preset's own
-        // `jobs: 4` closed: this case failed under parallel ctest on Windows while passing 8/8
-        // in isolation. A margin is the only thing that makes a wall-clock assertion honest,
-        // and 300ms costs one third of a second once.
-        co_await context().sleep(300ms); // still Activating when the broadcast arrives
+        // What this case asserts is that the broadcast is HANDLED while the actor is still
+        // Activating: the init lasts until it is, whatever the host does to the sender. A
+        // broadcast that is stashed instead reaches the handler only once the init gives up.
+        const auto give_up = qb::mono_now() + 30s;
+        while (!g_cb_received.load() && qb::mono_now() < give_up)
+            co_await context().sleep(1ms);
         co_return true;
     }
     void

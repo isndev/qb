@@ -108,7 +108,7 @@ TEST_F(ChannelLifetime, DestroyChannelWhileSendForParkedResolvesFalseNoUAF) {
 
     coro_scheduler().spawn([&]() -> task<void> {
         parked.store(true);
-        sent.store(co_await ch->send_for(2, 1000ms)); // parks: buffer full, channel open
+        sent.store(co_await ch->send_for(2, 1h)); // parks: buffer full, channel open
         done.store(true);
     });
 

@@ -146,7 +146,7 @@ TEST(ActorCoroutine, BasicCoroutineExecution) {
     reset_flags();
     qb::Main main;
     main.addActor<BasicCoroActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -187,7 +187,7 @@ TEST(ActorCoroutine, MultipleCoroutinesPerActor) {
     reset_flags();
     qb::Main main;
     main.addActor<MultiCoroActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -227,7 +227,7 @@ TEST(ActorCoroutine, ExceptionHandledInsideCoroutine) {
     reset_flags();
     qb::Main main;
     main.addActor<ExceptionCoroActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -265,7 +265,7 @@ TEST(ActorCoroutine, CoroContextSafety) {
     reset_flags();
     qb::Main main;
     main.addActor<SafetyTestActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -346,7 +346,7 @@ TEST(ActorCoroutine, UncaughtExceptionEscapingCoroutineIsAbsorbed) {
     reset_flags();
     qb::Main main;
     main.addActor<EscapingExceptionActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError()) << "an uncaught coroutine exception must not surface as an engine error";
@@ -400,7 +400,7 @@ TEST(ActorCoroutine, ASpawnAfterTheSchedulerWasResetRuns) {
     reset_flags();
     qb::Main main;
     main.addActor<SpawnAfterResetActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -457,7 +457,7 @@ TEST(ActorCoroutine, ASpawnWithTheCoresSchedulerUnboundRuns) {
     reset_flags();
     qb::Main main;
     main.addActor<SpawnWithTheSchedulerUnboundActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());

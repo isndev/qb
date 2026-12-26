@@ -788,7 +788,8 @@ TEST(GuaranteedLoggerReplacement, ALineLoggedWhileTheReplacedLoggerDrainsGoesToT
  * @brief The producer logs slower than the writer writes, so each replaced logger drains at once and the producer is
  *        still logging when the replaced logger used to be destroyed: its next line went into freed memory
  *        (AddressSanitizer, ThreadSanitizer). Two replacing threads also race initialize() against itself, which
- *        reset one std::unique_ptr from both. The count is exact: a line a producer left in a replaced logger is
+ *        reset one std::unique_ptr from both. Each replacement waits for the producer to log a whole line after the
+ *        one before it, so every logger replaced had one. The count is exact: a line a producer left in a replaced logger is
  *        written when that logger is taken back, as the last two replacements do once nobody logs.
  */
 TEST(GuaranteedLoggerReplacement, ReplacementsUnderLoggingLoseNoLine) {
@@ -798,7 +799,7 @@ TEST(GuaranteedLoggerReplacement, ReplacementsUnderLoggingLoseNoLine) {
     std::atomic<bool>          stop{false};
     std::atomic<std::uint64_t> logged{0};
     std::thread                producer([&] {
-        for (std::uint64_t n = 0; n < 100000 && !stop.load(std::memory_order_relaxed); ++n) {
+        for (std::uint64_t n = 0; !stop.load(std::memory_order_relaxed); ++n) {
             NANO_LOG(nanolog::LogLevel::INFO) << "line " << n;
             logged.fetch_add(1, std::memory_order_release);
             std::this_thread::sleep_for(std::chrono::microseconds(20)); // slower than the writer: it never lags
@@ -811,7 +812,9 @@ TEST(GuaranteedLoggerReplacement, ReplacementsUnderLoggingLoseNoLine) {
     auto const       replace = [&] {
         for (int i = 0; i < 8; ++i) {
             nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / std::to_string(next_file.fetch_add(1)), 1);
-            std::this_thread::sleep_for(std::chrono::milliseconds(1)); // let the producer log into each one
+            // The line in flight, then one begun after the replacement. Relaxed: the wait orders nothing for a race to hide behind.
+            for (auto const at = logged.load(std::memory_order_relaxed); logged.load(std::memory_order_relaxed) < at + 2;)
+                std::this_thread::yield();
         }
     };
     std::thread first(replace);
@@ -889,6 +892,7 @@ TEST(GuaranteedLoggerReplacement, LogFileOpenedAnswersForThePublishedLoggerOnAno
  * @test log_file_opened() on a thread that never called initialize() races no initialize() (ThreadSanitizer).
  * @brief Such a thread reads the published logger's opened flag, which restart() writes when it takes a logger back --
  *        perhaps the one that thread read just before: the read is under initialize()'s lock, so ordered after it.
+ *        The thread is known to read between two calls of initialize(), and goes on reading during them.
  */
 TEST(GuaranteedLoggerReplacement, LogFileOpenedOnAnotherThreadRacesNoInitialize) {
     LogDir const dir;
@@ -896,15 +900,21 @@ TEST(GuaranteedLoggerReplacement, LogFileOpenedOnAnotherThreadRacesNoInitialize)
     ASSERT_TRUE(nanolog::log_file_opened()) << "the setup's own file did not open";
     std::atomic<bool> done{false};
     std::atomic<int>  wrong{0};
+    std::atomic<int>  reads{0}; // relaxed throughout: it orders nothing for a race to hide behind
     std::thread       reader([&] {
-        do { // at least once, whatever the main thread has done by then
+        do {
             if (!nanolog::log_file_opened())
                 wrong.fetch_add(1, std::memory_order_relaxed);
+            reads.fetch_add(1, std::memory_order_relaxed);
             std::this_thread::yield();
         } while (!done.load(std::memory_order_acquire));
     });
-    for (int i = 0; i < 100; ++i)
+    for (int i = 0; i < 100; ++i) {
         nanolog::initialize(nanolog::GuaranteedLogger(), dir.path() / std::to_string(i), 1);
+        // The read in flight, then one begun after this call.
+        for (int const at = reads.load(std::memory_order_relaxed); reads.load(std::memory_order_relaxed) < at + 2;)
+            std::this_thread::yield();
+    }
     done.store(true, std::memory_order_release);
     reader.join();
     EXPECT_EQ(wrong.load(), 0) << "the published logger's file opened every time";

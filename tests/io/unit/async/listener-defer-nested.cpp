@@ -49,10 +49,13 @@ namespace listener_defer_nested_test {
 using namespace std::chrono_literals;
 namespace async = qb::io::async;
 
+/// The bound of every wait below: a hang alone reaches it, a stalled host does not.
+constexpr std::chrono::seconds kWatchdog{30};
+
 /// NOWAIT turns of the thread's loop until `done()` or the budget is spent. Whether `done()` was reached.
 template <typename Done>
 bool
-pump(Done done, std::chrono::milliseconds const budget = 500ms) {
+pump(Done done, std::chrono::milliseconds const budget = kWatchdog) {
     const auto deadline = std::chrono::steady_clock::now() + budget;
     while (!done() && std::chrono::steady_clock::now() < deadline)
         async::listener::current.run(EVRUN_NOWAIT);
@@ -121,7 +124,7 @@ TEST_F(ListenerDeferNested, ACallbackThatPumpsTheLoopRunsWhatAHandlerDefersMeanw
     bool reached   = false;
     async::defer([&] {
         async::callback([&] { async::defer([&] { delivered = true; }); }, 1ms);
-        reached = pump([&] { return delivered; }, 2s);
+        reached = pump([&] { return delivered; });
     });
     async::listener::current.run(EVRUN_NOWAIT);
     EXPECT_TRUE(reached) << "the pump dispatched the handler, and what that handler deferred never ran inside it";
@@ -129,8 +132,8 @@ TEST_F(ListenerDeferNested, ACallbackThatPumpsTheLoopRunsWhatAHandlerDefersMeanw
 
 TEST_F(ListenerDeferNested, RunSyncFromADeferredCallbackReturnsWhenADeferredCallbackCompletesIt) {
     // `defer([]{ run_sync(connect(refused)); })`, without the network: run_sync() pumps, the awaitable is completed
-    // by a deferred callback. It span for ever: here a watchdog timer completes the awaitable after 2 s, so the case
-    // fails instead of hanging.
+    // by a deferred callback. It span for ever: here a watchdog timer completes the awaitable, so the case fails
+    // instead of hanging.
     Completion completion;
     int        answer  = 0;
     bool       expired = false;
@@ -140,7 +143,7 @@ TEST_F(ListenerDeferNested, RunSyncFromADeferredCallbackReturnsWhenADeferredCall
                 expired = !completion.done;
                 completion.complete();
             },
-            2s);
+            kWatchdog);
         answer = async::run_sync([](Completion &c) -> async::task<int> {
             co_await completed_by_a_deferred_callback{c};
             co_return 42;
@@ -233,12 +236,15 @@ TEST_F(ListenerDeferNested, AClearFromANestedTurnEndsEveryDrainOnTheStack) {
 TEST_F(ListenerDeferNested, ABlockingTurnOpenedFromADeferredCallbackDoesNotWaitOnThePollWithACallbackQueued) {
     // A timer keeps the loop able to block, and ends the wait of run(EVRUN_ONCE) after 300 ms. The callback queued
     // behind the one that opens that blocking turn must run when the turn BEGINS -- handed to the in-loop drain on
-    // entry -- not after the poll has waited for the timer.
+    // entry, before that turn looks at its timers -- not after the poll has waited for the timer, which is armed
+    // right before the turn: no pass before it can serve it.
     bool timer_fired     = false;
     bool ran             = false;
     bool ran_before_poll = false;
-    async::callback([&] { timer_fired = true; }, 300ms);
-    async::defer([&] { async::listener::current.run(EVRUN_ONCE); });
+    async::defer([&] {
+        async::callback([&] { timer_fired = true; }, 300ms);
+        async::listener::current.run(EVRUN_ONCE);
+    });
     async::defer([&] {
         ran             = true;
         ran_before_poll = !timer_fired;
@@ -255,7 +261,7 @@ TEST_F(ListenerDeferNested, UnderABlockingRunACallbackThatPumpsRunsWhatAHandlerD
     async::callback([] { async::break_parent(); }, 3s); // the watchdog: the case fails, it does not hang
     async::defer([&] {
         async::callback([&] { async::defer([&] { delivered = true; }); }, 1ms);
-        reached = pump([&] { return delivered; }, 1s);
+        reached = pump([&] { return delivered; });
         async::break_parent();
     });
     async::run();
@@ -270,7 +276,7 @@ TEST_F(ListenerDeferNested, ABlockingTurnOpenedFromAHookDrainedCallbackRunsWhatI
     async::callback([] { async::break_parent(); }, 3s); // the watchdog
     async::defer([&] {
         async::callback([&] { async::defer([&] { y_ran = true; }); }, 1ms);
-        const auto deadline = std::chrono::steady_clock::now() + 1s;
+        const auto deadline = std::chrono::steady_clock::now() + kWatchdog;
         while (!y_ran && std::chrono::steady_clock::now() < deadline)
             async::listener::current.run_once_for(50ms);
         y_ran_inside = y_ran;
@@ -301,38 +307,42 @@ TEST_F(ListenerDeferNested, ABlockingTurnOpenedFromAHookDrainedCallbackTakesWhat
     EXPECT_TRUE(ran_before_poll) << "run(EVRUN_ONCE) opened from a hook-drained callback waited in the poll with a callback queued";
 }
 
-// In the two cases below the timer that stands for "the poll waited" is armed BY the handler whose deferred callback
-// must not wait: it cannot come due in that handler's own iteration, however late the host runs it.
-
 TEST_F(ListenerDeferNested, UnderABlockingRunWhatATailDrainedCallbackDefersIsNotLeftToWaitOnThePoll) {
     // A HANDLER of the blocking loop (not a deferred callback) pumps one turn: it runs Y at its tail, and Y defers X.
-    // X is the next turn's; the handler pumping no further, X must still run before the loop blocks -- here before
-    // the later timer, never after the watchdog.
-    std::vector<int> order;
-    async::callback([] { async::break_parent(); }, 3s); // the watchdog
+    // X is the next turn's; the handler pumping no further, X must still run before the loop blocks. X arms the timer
+    // that ends the run; left to wait on the poll, it would leave that to the watchdog, the one timer there is then.
+    bool ran      = false;
+    bool watchdog = false;
     async::callback(
         [&] {
-            async::callback(
-                [&] {
-                    order.push_back(1);
-                    async::break_parent();
-                },
-                200ms);
-            async::defer([&] { async::defer([&] { order.push_back(0); }); });
+            watchdog = true;
+            async::break_parent();
+        },
+        kWatchdog);
+    async::callback(
+        [&] {
+            async::defer([&] {
+                async::defer([&] {
+                    ran = true;
+                    async::callback([] { async::break_parent(); }, 1ms); // a handler of the main loop's: no pass of a pump hears it
+                });
+            });
             async::listener::current.run(EVRUN_NOWAIT); // one nested turn: runs the outer callback, queues the inner
         },
         1ms);
     async::run();
-    EXPECT_EQ(order, (std::vector<int>{0, 1})) << "a callback deferred from a nested turn waited on the blocking loop's poll";
+    EXPECT_TRUE(ran);
+    EXPECT_FALSE(watchdog) << "a callback deferred from a nested turn waited on the blocking loop's poll";
 }
 
 TEST_F(ListenerDeferNested, UnderABlockingRunAHandlersDeferIsServedAfterTheInLoopDrainHasRun) {
     // The in-loop drain has run once and returned. A HANDLER of the same loop that defers afterwards is served in its
     // own iteration: nothing the drain kept while it ran may read that handler as one of its callbacks, and leave
-    // what it defers to wait on the poll.
+    // what it defers to wait on the poll. The timer that stands for "the poll waited" is armed BY that handler: it
+    // cannot come due in the handler's own iteration, however late the host runs it.
     std::vector<int> order;
-    async::callback([] { async::break_parent(); }, 3s); // the watchdog
-    async::defer([&] { order.push_back(1); });          // drained by the hook, in the loop's first iteration
+    async::callback([] { async::break_parent(); }, kWatchdog); // the watchdog
+    async::defer([&] { order.push_back(1); });                 // drained by the hook, in the loop's first iteration
     async::callback(
         [&] {
             async::callback(
@@ -409,7 +419,7 @@ a_run_ended_by_what_its_handler_defers() {
                 async::break_parent();
             }
         },
-        500ms);
+        kWatchdog);
     async::callback(
         [state] {
             async::defer([state] {
@@ -432,7 +442,7 @@ TEST_F(ListenerDeferNested, ARunOnlyABreakEndsOpenedFromADrainedCallbackServesWh
     EXPECT_TRUE(from_a_tail_drain) << "opened from a callback of a non-blocking turn, the run waited for its watchdog";
 
     bool from_the_hook = false;
-    async::callback([] { async::break_parent(); }, 3s); // the outer run's watchdog
+    async::callback([] { async::break_parent(); }, 2 * kWatchdog); // the outer run's watchdog
     async::defer([&] {
         from_the_hook = a_run_ended_by_what_its_handler_defers();
         async::break_parent();
@@ -497,7 +507,7 @@ struct BlockingLevel {
                 watchdog = true;
                 async::break_parent();
             },
-            500ms);
+            kWatchdog);
         async::callback(
             [this, &watchdog] {
                 async::defer([this, &watchdog] {
@@ -519,7 +529,7 @@ TEST_F(ListenerDeferNested, BlockingTurnsNestToTheirTwoHundredAndFiftySixth) {
     bool served      = false;
     bool served_late = true;
     async::callback(BlockingLevel{turns, served, served_late}, 1ms);
-    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    const auto deadline = std::chrono::steady_clock::now() + 2 * kWatchdog;
     while (!served && std::chrono::steady_clock::now() < deadline)
         async::listener::current.run(EVRUN_ONCE);
     ASSERT_EQ(turns, BlockingLevel::kBlockingTurns);
@@ -535,7 +545,7 @@ TEST_F(ListenerDeferNested, BlockingTurnsNestToTheirTwoHundredAndFiftySixth) {
 // loop's own drain, and its break ended the main loop; inside the pump it would be lost at the pump's next pass, and
 // the main loop would never end. The other orders below were lost before 3.4 too.
 
-/// `async::run()` under a 2 s watchdog, `arrange()` having queued what the case is about. Whether something other
+/// `async::run()` under a watchdog, `arrange()` having queued what the case is about. Whether something other
 /// than the watchdog ended the run. The watchdog ends EVERY run on the stack (the loop's own `ev::ALL`): a case whose
 /// inner run it had to end fails, it does not go on to hang on the outer one.
 template <typename Arrange>
@@ -547,7 +557,7 @@ the_main_loop_ends_before_its_watchdog(Arrange arrange) {
             *watchdog = true;
             async::listener::current.loop().break_loop(ev::ALL);
         },
-        2s);
+        kWatchdog);
     arrange();
     async::run();
     return !*watchdog;
@@ -940,7 +950,7 @@ TEST_F(ListenerDeferNested, AKeptBreakDoesNotKeepAPumpUnderItsRunFromPolling) {
     // their own. Under a pass of another pump none of them says the kept break. The case counts passes, never time: a
     // pass that ends past the timer's due time with the pump still waiting is a pass that did not poll -- one at most
     // ends between the due time and the poll that fires the timer, two when the two clocks are read apart -- and a
-    // pump that never polls again makes one at every pass until the feeding gives up, after 1.5 s: the case fails
+    // pump that never polls again makes one at every pass until the feeding gives up, after 10 s: the case fails
     // then, before its watchdog; it does not hang.
     using clock = std::chrono::steady_clock;
     enum class Drained {
@@ -992,7 +1002,7 @@ TEST_F(ListenerDeferNested, AKeptBreakDoesNotKeepAPumpUnderItsRunFromPolling) {
                     bool waiting  = true;
                     fed->callback = std::move(callback);
                     fed->waiting  = &waiting;
-                    async::coro_scheduler().spawn(feeds_every_pass(fed, clock::now() + 1500ms));
+                    async::coro_scheduler().spawn(feeds_every_pass(fed, clock::now() + 10s));
                     FedAtEveryPass::feed(fed); // the first pass
                     async::callback([&waiting] { waiting = false; }, 20ms);
                     const auto armed_at = clock::now();    // read once the timer is armed: a thread suspended before is not late
@@ -1016,7 +1026,7 @@ TEST_F(ListenerDeferNested, AKeptBreakDoesNotKeepAPumpUnderItsRunFromPolling) {
                                         << static_cast<int>(drained);
         EXPECT_GE(fed->fed_while_waiting, 1u) << "no pass was fed while the pump waited; drained=" << static_cast<int>(drained);
         EXPECT_EQ(fed->away, 0u) << "the feeding was resumed away from the main loop's depth; drained=" << static_cast<int>(drained);
-        EXPECT_TRUE(pump([&] { return fed->ended; }, 2s)) << "the coroutine of this case did not end; drained=" << static_cast<int>(drained);
+        EXPECT_TRUE(pump([&] { return fed->ended; })) << "the coroutine of this case did not end; drained=" << static_cast<int>(drained);
         async::listener::current.clear();
     }
 }
@@ -1049,7 +1059,7 @@ TEST_F(ListenerDeferNested, AKeptBreakOutlivesAClearThatRunsTheLoop) {
     bool              raw_fired = false;
     FedAtTheNextEntry fed([] {});
     FedAtTheNextEntry keeper([&raw_fired] { raw_fired = true; });
-    keeper.watcher.start(0.4, 0.);
+    keeper.watcher.start(std::chrono::duration<double>(kWatchdog).count(), 0.); // no pass of clear() finds it due
     async::callback(
         [&fed] {
             async::callback([] {}, 10s); // something registered: clear() runs its passes

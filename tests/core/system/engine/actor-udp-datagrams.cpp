@@ -56,12 +56,20 @@ struct Publish : qb::Event {
 };
 /// The second phase: a message too long, published ALONE in its pass, once the first phase's datagrams have left.
 struct PublishAlone : qb::Event {};
+/// Pushed to itself a thousand times, once a pass, behind the second phase: what that phase would have written, or been
+/// handed, has come by the last.
+struct Settle : qb::Event {
+    int left;
+    explicit Settle(int l)
+        : left(l) {}
+};
 
 std::atomic<std::size_t> g_writes{0};
 std::atomic<std::size_t> g_eos{0};
 std::atomic<int>         g_handled{0};
 std::atomic<bool>        g_one_iteration{false};
 std::atomic<bool>        g_alone_published{false};
+std::atomic<bool>        g_settled{false};
 std::atomic<std::size_t> g_eos_at_alone{0};
 std::atomic<std::size_t> g_writes_at_alone{0};
 std::atomic<std::size_t> g_disconnected{0};
@@ -73,6 +81,7 @@ reset_counters() {
     g_handled         = 0;
     g_one_iteration   = false;
     g_alone_published = false;
+    g_settled         = false;
     g_eos_at_alone    = 0;
     g_writes_at_alone = 0;
     g_disconnected    = 0;
@@ -120,6 +129,7 @@ public:
         registerEvent<Start>(*this);
         registerEvent<Publish>(*this);
         registerEvent<PublishAlone>(*this);
+        registerEvent<Settle>(*this);
         if (!this->transport().init(AF_INET))
             co_return false;
         this->setDestination(qb::io::endpoint().as_in("127.0.0.1", _port));
@@ -151,6 +161,15 @@ public:
         g_writes_at_alone = g_writes.load();
         *this << std::string(qb::io::udp::socket::MaxDatagramSize + 1u, 'x');
         g_alone_published = true;
+        push<Settle>(id(), 1000);
+    }
+
+    void
+    on(Settle const &event) {
+        if (event.left > 0)
+            push<Settle>(id(), event.left - 1);
+        else
+            g_settled = true;
     }
 
     void
@@ -212,10 +231,10 @@ TEST(ActorUdpDatagrams, TheEventsOfOneCorePassPublishOneDatagramEach) {
     qb::Main engine;
     ASSERT_TRUE(engine.addActor<Sender>(0, port).is_valid());
     engine.start();
-    const auto got   = read_datagrams(peer, kEvents - 1, 2000ms);
-    const bool alone = wait_for([] { return g_alone_published.load(); }, 5000ms); // the eos of the first phase, then the second phase
-    std::this_thread::sleep_for(300ms);                                           // what the second phase would have written
-    const auto        after        = read_datagrams(peer, 1, 200ms);
+    const auto        got     = read_datagrams(peer, kEvents - 1, 30000ms);
+    const bool        alone   = wait_for([] { return g_alone_published.load(); }, 60000ms); // the eos of the first phase, then the second phase
+    const bool        settled = wait_for([] { return g_settled.load(); }, 60000ms);         // what the second phase would have written
+    const auto        after   = read_datagrams(peer, 1, 200ms);
     const std::size_t disconnected = g_disconnected.load(); // before the stop, which ends the actor and its object
     qb::Main::stop();
     engine.join();
@@ -229,6 +248,7 @@ TEST(ActorUdpDatagrams, TheEventsOfOneCorePassPublishOneDatagramEach) {
             expected.push_back(message_of(i));
     EXPECT_EQ(got, expected) << "the events of one pass did not publish one datagram each";
     EXPECT_TRUE(after.empty()) << "a datagram followed them";
+    EXPECT_TRUE(settled) << "the actor's core stopped turning";
     EXPECT_TRUE(alone) << "no eos came for the first phase's datagrams";
     EXPECT_EQ(g_eos_at_alone.load(), 1u) << "not one eos for the queue the first phase emptied";
     EXPECT_EQ(g_writes_at_alone.load(), static_cast<std::size_t>(kEvents - 1)) << "not one write a datagram";

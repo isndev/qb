@@ -37,10 +37,13 @@
  * from coroutine/test-coroutine-regression.cpp (void overload, non-std-exception throw).
  */
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -65,6 +68,32 @@ protected:
         qb::io::async::listener::current.clear();
     }
 };
+
+/// The loop, one pass at a time, until `done`. After each pass the time left to the loop's earliest timer -- the back-off
+/// the retry sleeps -- is read on the loop's own clock, and the longest reading kept for each count of attempts, in
+/// seconds. A host that stops this thread shortens a reading and never lengthens it: none exceeds the delay armed.
+std::array<double, 8>
+longest_waits_armed(const std::atomic<int> &attempts, const std::atomic<bool> &done) {
+    std::array<double, 8> longest{};
+    const auto            deadline = std::chrono::steady_clock::now() + 30s;
+    while (!done.load() && std::chrono::steady_clock::now() < deadline) {
+        qb::io::async::run(EVRUN_NOWAIT);
+        const double left = listener::current.loop().timer_next() - ev_clock_now();
+        auto        &most = longest[static_cast<std::size_t>(std::clamp(attempts.load(), 0, 7))];
+        if (!done.load() && left < 3600.) // an hour and more: no timer is armed, the retry is about to resume
+            most = std::max(most, left);
+        std::this_thread::sleep_for(100us);
+    }
+    return longest;
+}
+
+/// Whether a wait of `delay` was armed: a reading over seven eighths of it. One over the whole of it, a millisecond
+/// aside for the conversions, is a longer wait than the policy asks for.
+bool
+armed(double longest, std::chrono::duration<double> delay) {
+    EXPECT_LE(longest, delay.count() + 0.001) << "the back-off armed a longer wait than its policy asks for";
+    return longest > delay.count() * 7 / 8;
+}
 
 } // namespace
 
@@ -209,55 +238,71 @@ TEST_F(RetryRunner, IsRetryableConsultedMidSequence) {
 // floor's headroom is 2ms at idle and rises to 58ms under 40ms SIGSTOP stalls, and the realized
 // elapsed never once came in below nominal across 125 release runs. These are NOT margins against
 // jitter — a failure means the backoff stopped waiting, not that the box was busy.
+//
+// A slow host meets a floor on its own, so each back-off is read from the loop as well, in the timer it armed: too short
+// or too long, no host makes it right. A reading that came late says nothing, and the attempt is replayed.
 // ---------------------------------------------------------------------------
 
 TEST_F(RetryRunner, FixedBackoffSucceedsAndWaitsBaseDelayPerRetry) {
-    std::atomic<int>          attempts{0};
-    std::atomic<int>          value{0};
-    std::atomic<bool>         done{false};
-    std::chrono::milliseconds elapsed{0};
+    bool read = false;
+    for (int round = 0; round < 10 && !read && !HasFailure(); ++round) {
+        std::atomic<int>          attempts{0};
+        std::atomic<int>          value{0};
+        std::atomic<bool>         done{false};
+        std::chrono::milliseconds elapsed{0};
 
-    coro_scheduler().spawn([&]() -> task<void> {
-        auto op = [&attempts]() -> task<int> {
-            if (++attempts < 3)
-                throw std::runtime_error("fail");
-            co_return 42;
-        };
-        const auto start = std::chrono::steady_clock::now();
-        value            = co_await with_retry(op, retry_policy{.max_attempts = 3, .base_delay = 20ms, .strategy = backoff_strategy::fixed});
-        elapsed          = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
-        done             = true;
-    });
+        coro_scheduler().spawn([&]() -> task<void> {
+            auto op = [&attempts]() -> task<int> {
+                if (++attempts < 3)
+                    throw std::runtime_error("fail");
+                co_return 42;
+            };
+            const auto start = std::chrono::steady_clock::now();
+            value   = co_await with_retry(op, retry_policy{.max_attempts = 3, .base_delay = 20ms, .strategy = backoff_strategy::fixed});
+            elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+            done    = true;
+        });
 
-    EXPECT_TRUE(qb::io::test::pump_until([&] { return done.load(); })) << "fixed-backoff retry never completed";
-    EXPECT_EQ(attempts.load(), 3) << "must attempt exactly 3 times";
-    EXPECT_EQ(value.load(), 42) << "the operation must ultimately succeed";
-    // Two retries × 20ms fixed delay = at least ~40ms; allow scheduling slack on the upper bound.
-    EXPECT_GE(elapsed, 38ms) << "fixed backoff must sleep base_delay before each retry";
-    EXPECT_LT(elapsed, 1000ms);
+        const auto longest = longest_waits_armed(attempts, done);
+        ASSERT_TRUE(done.load()) << "fixed-backoff retry never completed";
+        EXPECT_EQ(attempts.load(), 3) << "must attempt exactly 3 times";
+        EXPECT_EQ(value.load(), 42) << "the operation must ultimately succeed";
+        // Two retries × 20ms fixed delay = at least ~40ms.
+        EXPECT_GE(elapsed, 38ms) << "fixed backoff must sleep base_delay before each retry";
+        const bool first = armed(longest[1], 20ms), second = armed(longest[2], 20ms);
+        read = first && second;
+    }
+    EXPECT_TRUE(read) << "no round saw base_delay armed before each of its two retries";
 }
 
 TEST_F(RetryRunner, ExponentialBackoffDelayGrows) {
-    std::atomic<int>          attempts{0};
-    std::atomic<bool>         done{false};
-    std::chrono::milliseconds elapsed{0};
+    bool read = false;
+    for (int round = 0; round < 10 && !read && !HasFailure(); ++round) {
+        std::atomic<int>          attempts{0};
+        std::atomic<bool>         done{false};
+        std::chrono::milliseconds elapsed{0};
 
-    coro_scheduler().spawn([&]() -> task<void> {
-        auto op = [&attempts]() -> task<int> {
-            if (++attempts < 4)
-                throw std::runtime_error("fail");
-            co_return 42;
-        };
-        const auto start = std::chrono::steady_clock::now();
-        co_await with_retry(op, retry_policy{.max_attempts = 4, .base_delay = 10ms, .strategy = backoff_strategy::exponential});
-        elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
-        done    = true;
-    });
+        coro_scheduler().spawn([&]() -> task<void> {
+            auto op = [&attempts]() -> task<int> {
+                if (++attempts < 4)
+                    throw std::runtime_error("fail");
+                co_return 42;
+            };
+            const auto start = std::chrono::steady_clock::now();
+            co_await with_retry(op, retry_policy{.max_attempts = 4, .base_delay = 10ms, .strategy = backoff_strategy::exponential});
+            elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+            done    = true;
+        });
 
-    EXPECT_TRUE(qb::io::test::pump_until([&] { return done.load(); }, 4000ms)) << "exponential-backoff retry never completed";
-    EXPECT_EQ(attempts.load(), 4);
-    // Delays before retries 1..3 = 10 + 20 + 40 = 70ms minimum (exponential grows, not constant).
-    EXPECT_GE(elapsed, 65ms) << "exponential backoff delay must grow across retries";
+        const auto longest = longest_waits_armed(attempts, done);
+        ASSERT_TRUE(done.load()) << "exponential-backoff retry never completed";
+        EXPECT_EQ(attempts.load(), 4);
+        // Delays before retries 1..3 = 10 + 20 + 40 = 70ms minimum (exponential grows, not constant).
+        EXPECT_GE(elapsed, 65ms) << "exponential backoff delay must grow across retries";
+        const bool first = armed(longest[1], 10ms), second = armed(longest[2], 20ms), third = armed(longest[3], 40ms);
+        read = first && second && third;
+    }
+    EXPECT_TRUE(read) << "no round saw waits of 10, 20 and 40 ms armed before its three retries";
 }
 
 // ---------------------------------------------------------------------------
@@ -379,7 +424,7 @@ TEST_F(RetryRunner, RetryDefaultPolicySucceeds) {
     });
 
     // The default policy's first backoff is exponential from 100ms; give the pump headroom.
-    EXPECT_TRUE(qb::io::test::pump_until([&] { return done.load(); }, 4000ms)) << "retry(default) never completed";
+    EXPECT_TRUE(qb::io::test::pump_until([&] { return done.load(); })) << "retry(default) never completed";
     EXPECT_EQ(value.load(), 99);
     EXPECT_EQ(calls.load(), 2);
 }

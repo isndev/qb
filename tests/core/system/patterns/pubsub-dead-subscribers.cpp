@@ -43,9 +43,13 @@
 #include <qb/io/async/coroutine.h>
 #include <qb/core/patterns/pubsub.h>
 
+#include "../../shared/InitFixtures.h"
 #include "../../../io/shared/own_log.h"
 
 namespace {
+
+// An init waits here for a condition, however slow the host: the bound on an init is init-deadline.cpp's subject.
+[[maybe_unused]] const qb::test::ScopedDeadline kInitsMayTakeLong{600'000'000'000ull};
 
 constexpr std::size_t kSubscribers = 8; ///< half are killed before the publish
 

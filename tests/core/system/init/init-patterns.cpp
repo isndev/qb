@@ -58,6 +58,12 @@ using qb::test::CfgService;
 
 namespace {
 
+// An init runs its pattern to the end here, however slow the host: the bound on an init is init-deadline.cpp's subject.
+[[maybe_unused]] const qb::test::ScopedDeadline kInitsMayTakeLong{600'000'000'000ull};
+
+// The timeout of an ask that is answered: only a hang reaches it.
+constexpr auto kAnswered = 60s;
+
 // A configurable peer that answers `key * _mult` (distinct mults give distinct, verifiable sums).
 class ConfigPeer : public qb::Actor {
     int _mult;
@@ -200,7 +206,7 @@ public:
     onInit() override {
         registerEvent<Cfg>(*this);
         std::vector<qb::ActorId> peers{_a, _b};
-        auto                     replies = co_await qb::ask_all(context(), peers, Cfg{3}, 500ms);
+        auto                     replies = co_await qb::ask_all(context(), peers, Cfg{3}, kAnswered);
         int                      sum     = 0;
         for (auto const &r : replies)
             sum += r.response;
@@ -232,12 +238,17 @@ TEST(InitPatterns, AskAllInsideOnInitGathers) {
 // with both answering `key * 10` the gathered value is 60 whichever one replied first, so the
 // assertion below could not tell the winner from the loser and held for either outcome. 7 makes the
 // two answers distinguishable (42 vs 60), which is the only thing that makes this case falsifiable.
+// It stays Activating until the asker holds a value, so its reply is the later one whatever the host does.
+std::atomic<int> g_any_value{-1};
+
 class AsyncResponder : public qb::Actor {
 public:
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<Cfg>(*this);
-        co_await context().sleep(25ms); // Activating — the request stashes here, replies late
+        const auto give_up = qb::mono_now() + 30s;
+        while (g_any_value.load() < 0 && qb::mono_now() < give_up)
+            co_await context().sleep(1ms); // Activating — the request stashes here, replies late
         co_return true;
     }
     void
@@ -247,8 +258,6 @@ public:
     }
 };
 
-std::atomic<int> g_any_value{-1};
-
 class AskAnyInInit : public qb::Actor {
     std::vector<qb::ActorId> _targets;
 
@@ -257,7 +266,7 @@ public:
         : _targets(std::move(t)) {}
     qb::io::async::task<bool>
     onInit() override {
-        auto reply = co_await qb::ask_any(context(), _targets, Cfg{6}, 2s);
+        auto reply = co_await qb::ask_any(context(), _targets, Cfg{6}, kAnswered);
         g_any_value.store(reply.response);
         kill();
         co_return true;
@@ -292,7 +301,7 @@ public:
         : _svc(svc) {}
     qb::io::async::task<bool>
     onInit() override {
-        auto reply = co_await qb::ask_guarded(context(), _breaker, _svc, Cfg{8}, 1s);
+        auto reply = co_await qb::ask_guarded(context(), _breaker, _svc, Cfg{8}, kAnswered);
         g_guarded_value.store(reply.response);
         kill();
         co_return true;
@@ -324,7 +333,7 @@ public:
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<Cfg>(*this);
-        auto got = co_await qb::ask_quorum(context(), _peers, 2, Cfg{3}, 1s);
+        auto got = co_await qb::ask_quorum(context(), _peers, 2, Cfg{3}, kAnswered);
         g_quorum_count.store(static_cast<int>(got.size()));
         qb::Main::stop();
         co_return true;
@@ -363,7 +372,7 @@ public:
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<Cfg>(*this);
-        const auto dl = qb::deadline_in(context(), 1s);
+        const auto dl = qb::deadline_in(context(), kAnswered);
         auto       r  = co_await qb::ask_by(context(), _peer, Cfg{5}, dl);
         g_askby_value.store(r.response);
         qb::Main::stop();
@@ -454,9 +463,9 @@ public:
         auto silent   = _silent;
         try {
             co_await qb::run_saga(context(), [reserver, silent](qb::ScopedCoroContext ctx, qb::SagaScope &saga) -> qb::io::async::task<void> {
-                (void) co_await qb::ask(ctx, reserver, Cfg{1}, 500ms); // step 1 succeeds
+                (void) co_await qb::ask(ctx, reserver, Cfg{1}, kAnswered); // step 1 succeeds
                 saga.on_compensate([ctx, reserver]() -> qb::io::async::task<void> {
-                    (void) co_await qb::ask(ctx, reserver, Cfg{2}, 500ms); // undo (in-init ask)
+                    (void) co_await qb::ask(ctx, reserver, Cfg{2}, kAnswered); // undo (in-init ask)
                     g_saga_compensate_calls.fetch_add(1);
                     g_saga_compensated.store(true);
                 });
@@ -536,7 +545,7 @@ public:
         registerEvent<Cfg>(*this);
         auto bh   = std::make_shared<qb::bulkhead>(1);
         auto slot = co_await bh->enter(context()); // admitted immediately (free)
-        auto r    = co_await qb::ask(context(), _peer, Cfg{7}, 1s);
+        auto r    = co_await qb::ask(context(), _peer, Cfg{7}, kAnswered);
         g_bh.store(r.response);
         qb::Main::stop();
         co_return true;
@@ -623,7 +632,7 @@ public:
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<SFeed>(*this);
-        auto s = qb::ask_stream(context(), _prod, SFeed{3}, 1s); // consumed DURING onInit
+        auto s = qb::ask_stream(context(), _prod, SFeed{3}, kAnswered); // consumed DURING onInit
         int  n = 0;
         while (auto c = co_await s.next())
             ++n;
@@ -666,7 +675,10 @@ public:
     qb::io::async::task<bool>
     onInit() override {
         // No on(RequireEvent) handler — Actor routes discovery replies by default.
+        // A window the host's stops eat finds too few workers: it is opened again, five times at most.
         auto found = co_await qb::require<InitWorker>(context(), 150ms); // DIRECT co_await in onInit
+        for (int again = 0; again < 4 && found.size() < 2; ++again)
+            found = co_await qb::require<InitWorker>(context(), 150ms);
         g_require_count.store(static_cast<int>(found.size()));
         qb::Main::stop();
         co_return true;

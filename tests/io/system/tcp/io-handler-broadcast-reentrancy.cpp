@@ -190,7 +190,7 @@ TEST(IoHandlerBroadcastReentrancy, StreamNestedInsideStreamIfPredicateDelivers) 
     ClientWorker  worker(port, kClients);
 
     // All clients land in the server registry.
-    EXPECT_TRUE(pump_until([&] { return server.session_count() == static_cast<std::size_t>(kClients); }, 3s))
+    EXPECT_TRUE(pump_until([&] { return server.session_count() == static_cast<std::size_t>(kClients); }))
         << "not all clients registered; session_count=" << server.session_count();
 
     // The predicate fires once per session WHILE _broadcast_in_progress is true.
@@ -209,7 +209,7 @@ TEST(IoHandlerBroadcastReentrancy, StreamNestedInsideStreamIfPredicateDelivers) 
 
     // Each client must receive BOTH the outer filtered line and the one nested
     // broadcast line => 2 lines per client.
-    EXPECT_TRUE(pump_until([&] { return worker.total_received() >= static_cast<std::size_t>(2 * kClients); }, 3s))
+    EXPECT_TRUE(pump_until([&] { return worker.total_received() >= static_cast<std::size_t>(2 * kClients); }))
         << "nested stream()-in-stream_if() did not deliver both lines; total=" << worker.total_received();
     EXPECT_TRUE(nested_fired.load()) << "the nested broadcast never fired";
 
@@ -236,7 +236,7 @@ TEST(IoHandlerBroadcastReentrancy, StreamIfNestedInsideStreamIfPredicateDelivers
     constexpr int kClients = 2;
     ClientWorker  worker(port, kClients);
 
-    EXPECT_TRUE(pump_until([&] { return server.session_count() == static_cast<std::size_t>(kClients); }, 3s))
+    EXPECT_TRUE(pump_until([&] { return server.session_count() == static_cast<std::size_t>(kClients); }))
         << "not all clients registered; session_count=" << server.session_count();
 
     // The outer predicate, on its first invocation, re-enters stream_if() while
@@ -254,7 +254,7 @@ TEST(IoHandlerBroadcastReentrancy, StreamIfNestedInsideStreamIfPredicateDelivers
         std::string("outer"), '\n');
 
     // Each client receives: the outer filtered line + the one nested-if line => 2.
-    EXPECT_TRUE(pump_until([&] { return worker.total_received() >= static_cast<std::size_t>(2 * kClients); }, 3s))
+    EXPECT_TRUE(pump_until([&] { return worker.total_received() >= static_cast<std::size_t>(2 * kClients); }))
         << "nested stream_if()-in-stream_if() did not deliver both lines; total=" << worker.total_received();
     EXPECT_TRUE(nested_fired.load()) << "the nested stream_if never fired";
 
@@ -308,7 +308,7 @@ TEST(IoHandlerBroadcastReentrancy, ClientDropShrinksRegistryViaDisconnected) {
     });
     const qb::io::test::stopping_thread_joiner worker_cleanup{worker, stop};
 
-    EXPECT_TRUE(pump_until([&] { return server.session_count() == static_cast<std::size_t>(kClients); }, 3s))
+    EXPECT_TRUE(pump_until([&] { return server.session_count() == static_cast<std::size_t>(kClients); }))
         << "not all clients registered; session_count=" << server.session_count();
 
     // Capture the id of one registered session, then drop a client and prove the
@@ -317,7 +317,7 @@ TEST(IoHandlerBroadcastReentrancy, ClientDropShrinksRegistryViaDisconnected) {
     ASSERT_FALSE(server.sessions().empty());
     drop_one.store(true);
 
-    EXPECT_TRUE(pump_until([&] { return server.session_count() == static_cast<std::size_t>(kClients - 1); }, 3s))
+    EXPECT_TRUE(pump_until([&] { return server.session_count() == static_cast<std::size_t>(kClients - 1); }))
         << "server never erased the dropped session; session_count=" << server.session_count();
     EXPECT_EQ(server.session_count(), static_cast<std::size_t>(kClients - 1)) << "exactly one session must have been erased by disconnected()";
 

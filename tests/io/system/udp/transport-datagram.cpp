@@ -85,7 +85,7 @@ namespace {
 // tests. Gating on readiness leaves every return value meaning exactly what the
 // transport says it means.
 int
-read_datagram(qb::io::transport::udp &receiver, std::chrono::milliseconds timeout = 1s) {
+read_datagram(qb::io::transport::udp &receiver, std::chrono::milliseconds timeout = 30s) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     do {
         if (qb::io::socket::handle_read_ready(receiver.transport().native_handle(), 2ms) > 0) {
@@ -102,7 +102,7 @@ read_datagram(qb::io::transport::udp &receiver, std::chrono::milliseconds timeou
 // as `read()==0` but with a real source endpoint. Distinguishes "arrived empty"
 // (source port set) from "nothing arrived yet" (source port still 0).
 int
-read_zero_length_datagram(qb::io::transport::udp &receiver, std::chrono::milliseconds timeout = 1s) {
+read_zero_length_datagram(qb::io::transport::udp &receiver, std::chrono::milliseconds timeout = 30s) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     do {
         // Same readiness gate as read_datagram, and here the reason it must be a gate

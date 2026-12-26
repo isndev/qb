@@ -156,7 +156,7 @@ TEST(HandlerThrow, AHealthyPeerCoreContinuesAfterTheOtherCoreFails) {
     auto               finished_future = finished.get_future();
     std::atomic<bool>  watchdog_stopped_peer{false};
     std::thread        watchdog([&] {
-        if (finished_future.wait_for(5s) != std::future_status::ready) {
+        if (finished_future.wait_for(60s) != std::future_status::ready) {
             watchdog_stopped_peer   = true;
             g_peer_entered_workflow = true;
             g_peer_entered_workflow.notify_all(); // release a thrower if the peer never ticked
@@ -205,7 +205,10 @@ TEST(HandlerThrow, DefaultEventOverrideReportsError) {
     EXPECT_EQ(g_actors.load(), 1);
 }
 
+// Activating until both events are in its stash.
 class ActivatingThrower : public qb::Actor {
+    bool _both_stashed = false;
+
 public:
     ~ActivatingThrower() override {
         ++g_actors;
@@ -213,8 +216,15 @@ public:
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<OwnedEvent>(*this);
-        co_await context().sleep(20ms);
+        registerEvent<qb::test::StashBarrier>(*this);
+        const auto give_up = qb::mono_now() + 30s;
+        while (!_both_stashed && qb::mono_now() < give_up)
+            co_await context().sleep(1ms);
         co_return true;
+    }
+    void
+    on(qb::test::StashBarrier const &) {
+        _both_stashed = true;
     }
     void
     on(OwnedEvent const &) {
@@ -233,12 +243,14 @@ public:
     onInit() override {
         push<OwnedEvent>(_target, 1);
         push<OwnedEvent>(_target, 2);
+        push<qb::test::StashBarrier>(qb::BroadcastId(_target.index()));
         kill();
         co_return true;
     }
 };
 
 TEST(HandlerThrow, ActivationReplayDisposesRemainingStash) {
+    const qb::test::ScopedDeadline an_init_may_take_long(600'000'000'000ull); // it waits for a condition, however slow the host
     reset();
     qb::Main main;
     auto     id = main.addActor<ActivatingThrower>(0);

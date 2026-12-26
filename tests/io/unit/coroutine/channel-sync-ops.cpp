@@ -548,7 +548,7 @@ TEST_F(ChannelLoopOps, SendForParkedThenClosedReportsFailure) {
     const qb::io::test::coroutine_scope_cleanup cleanup2;
     coro_scheduler().spawn([&]() -> task<void> {
         parked.store(true);
-        bool ok = co_await ch.send_for(2, 5s); // long timeout: only close() can wake us
+        bool ok = co_await ch.send_for(2, 1h); // a timeout no run reaches: only close() can wake us
         result.store(ok);
         done.store(true);
     });
@@ -581,7 +581,7 @@ TEST_F(ChannelLoopOps, SendForParkedDeliversDirectlyToLaterReceiver) {
     const qb::io::test::coroutine_scope_cleanup cleanup3;
     coro_scheduler().spawn([&]() -> task<void> {
         sender_parked.store(true);
-        bool ok = co_await ch.send_for(77, 5s);
+        bool ok = co_await ch.send_for(77, 1h);
         sender_result.store(ok);
         sent.store(true);
     });
@@ -795,7 +795,7 @@ TEST_F(ChannelLoopOps, TimedSenderWokenByAFreedSlotOwnsItToo) {
     const qb::io::test::coroutine_scope_cleanup cleanup10;
     coro_scheduler().spawn([&]() -> task<void> {
         parked.store(true);
-        ok.store(co_await ch.send_for(2, 5s)); // parks: buffer full, long timeout
+        ok.store(co_await ch.send_for(2, 1h)); // parks: buffer full, a timeout no run reaches
         done.store(true);
     });
     ASSERT_TRUE(pump_until([&] { return parked.load(); }, 200ms)) << "sender never reached send_for()";
@@ -1200,15 +1200,25 @@ TEST_F(ChannelLoopOps, ASendForToldByAWakeThrowsOnceAndItsWatchdogStaysSilent) {
     int                                         ended = 0;
     const qb::io::test::coroutine_scope_cleanup cleanup;
     ASSERT_TRUE(ch.try_send(t::move_may_throw{1}));
-    coro_scheduler().spawn(t::send_for_recording(&ch, 3, std::chrono::milliseconds(100), &sent, &ended));
-    ASSERT_TRUE(pump_until([&] { return ch.waiter_census().senders == 1u; })) << "the send_for never parked";
+    auto *const    loop     = static_cast<struct ev_loop *>(qb::io::async::listener::current.loop());
+    const unsigned watchers = ev_active_count(loop);
+    coro_scheduler().spawn(t::send_for_recording(&ch, 3, 20ms, &sent, &ended));
+    coro_scheduler().run_ready(); // parks it: no turn of the loop, so its watchdog cannot come due before the wake below
+    ASSERT_EQ(ch.waiter_census().senders, 1u) << "the send_for never parked";
     t::move_may_throw::throw_on = 3;
     auto first                  = ch.try_recv();
     t::move_may_throw::disarm();
     ASSERT_TRUE(first.has_value());
     ASSERT_TRUE(pump_until([&] { return ended == 1; })) << "the send_for was not told";
     EXPECT_EQ(sent, (std::vector<int>{-3})) << "the send_for returned instead of throwing its own failure";
-    qb::io::async::run_for(std::chrono::milliseconds(250)); // past the watchdog's deadline
+    EXPECT_EQ(ev_active_count(loop), watchers) << "the told send_for left its watchdog armed";
+    // Past the watchdog's deadline, on the loop's own heap: a watchdog left armed is served before this later sleep.
+    bool past = false;
+    coro_scheduler().spawn([&past]() -> task<void> {
+        co_await sleep(40ms);
+        past = true;
+    });
+    ASSERT_TRUE(pump_until([&] { return past; }));
     EXPECT_EQ(ended, 1) << "the watchdog resumed the told send_for a second time";
     EXPECT_EQ(coro_scheduler().active_count(), 0u);
 }

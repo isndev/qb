@@ -150,11 +150,11 @@ protected:
 using timeout_clock_test::TimeoutClock;
 
 TEST_F(TimeoutClock, ATimeOfDayStepBackDoesNotLengthenTheIdleTimeout) {
-    // An activity, then the time of day steps 30 s back. Measured on it, the timeout would be 30 s further away than
+    // An activity, then the time of day steps an hour back. Measured on it, the timeout would be an hour further away than
     // the activity says: the timer is not to wait for the time of day to catch up.
     using namespace timeout_clock_test;
     constexpr auto   kTimeout    = 300ms;
-    constexpr double kStep       = 30.; // far beyond the pump's budget
+    constexpr double kStep       = 3600.; // far beyond the pump's budget
     double           loop_lagged = 0., system_lagged = 0.;
     int              fires = 0;
     qb::duration     idle{};
@@ -166,7 +166,7 @@ TEST_F(TimeoutClock, ATimeOfDayStepBackDoesNotLengthenTheIdleTimeout) {
         step_the_times_of_day_back(loop, kStep);
         loop_lagged   = loop_lag(loop);
         system_lagged = system_lag();
-        (void) pump_until([&] { return timer.fires.load() > 0; }, 3s);
+        (void) pump_until([&] { return timer.fires.load() > 0; });
         fires = timer.fires.load();
         idle  = timer.fired_at - active;
     });
@@ -180,7 +180,8 @@ TEST_F(TimeoutClock, ATimeOfDayStepForwardDoesNotShortenTheIdleTimeout) {
     // The times of day read 0.6 s behind, an activity comes, then they step 0.6 s forward -- the system's at once, the
     // loop's at its refresh -- before the timer fires. Measured on them, the activity would look 0.6 s older than it
     // is: the timer is not to fire before a whole timeout of idleness. A host that stalls this thread past the loop's
-    // refresh before the activity leaves nothing to prove: such an attempt is replayed.
+    // refresh before the activity leaves nothing to prove, and one that stalls it past the whole timeout hides a fire at
+    // the first deadline: an attempt counts once a pass begun past that deadline has left the timer unfired.
     using namespace timeout_clock_test;
     constexpr auto   kTimeout   = 1200ms;
     constexpr double kStep      = 0.6; // over the least step the injection makes (see step_the_times_of_day_back)
@@ -189,16 +190,24 @@ TEST_F(TimeoutClock, ATimeOfDayStepForwardDoesNotShortenTheIdleTimeout) {
         double       lag_at_activity = 0.;
         double       lag_at_fire     = kStep;
         int          fires           = 0;
+        bool         left_unfired    = false;
         qb::duration idle{};
         on_a_loop_of_its_own([&](struct ev_loop *loop) {
             step_the_times_of_day_back(loop, kStep); // the loop's refreshes, so steps forward, 1.1 s from now
-            IdleTimer timer(kTimeout);
+            IdleTimer  timer(kTimeout);
+            const auto first_deadline = qb::mono_now() + kTimeout; // at or after the one the timer was armed for
             std::this_thread::sleep_for(400ms);
             const auto active = qb::mono_now(); // before the activity: `idle` is never under-read
             timer.updateTimeout();
             lag_at_activity = loop_lag(loop);
             time_of_day_step += kStep; // the system's steps forward now
-            (void) pump_until([&] { return timer.fires.load() > 0; }, 3s);
+            auto looked = active;      // the passes between two looks of the pump begin after the first of them
+            (void) pump_until([&] {
+                const bool fired = timer.fires.load() > 0;
+                left_unfired     = left_unfired || (!fired && looked > first_deadline + 1ms);
+                looked           = qb::mono_now();
+                return fired;
+            });
             fires       = timer.fires.load();
             idle        = timer.fired_at - active;
             lag_at_fire = loop_lag(loop);
@@ -206,13 +215,16 @@ TEST_F(TimeoutClock, ATimeOfDayStepForwardDoesNotShortenTheIdleTimeout) {
         time_of_day_step = 0.;
         if (lag_at_activity < kStep / 2)
             continue; // the loop had refreshed its time of day before the activity: nothing moved under it
-        conclusive = true;
         EXPECT_LT(lag_at_fire, kStep / 2) << "the loop's time of day never stepped forward";
         ASSERT_EQ(fires, 1) << "the idle timeout never fired";
         EXPECT_GE(idle, kTimeout - kClockRounding)
             << "the idle timeout fired early, by " << (kTimeout - idle).count() << " ns: the step forward was counted as idleness";
+        if (HasFailure())
+            return;
+        conclusive = left_unfired;
     }
-    EXPECT_TRUE(conclusive) << "no attempt recorded its activity before the loop refreshed its time of day";
+    EXPECT_TRUE(conclusive) << "no attempt recorded its activity before the loop refreshed its time of day and looked at the timer "
+                               "between its first deadline and the end of its idleness";
 }
 
 TEST_F(TimeoutClock, ATimerReArmedByHandWithoutActivityFiresAtItsOwnDelay) {

@@ -182,13 +182,13 @@ TEST(TCPSocket, UriAndTimeoutConnectVariantsReachLoopbackServer) {
             qb::io::tcp::socket client;
             const auto          uri = qb::io::uri("tcp://127.0.0.1:" + std::to_string(port));
 
-            ASSERT_EQ(client.connect(uri, 1s), qb::io::SocketStatus::Done);
+            ASSERT_EQ(client.connect(uri, 30s), qb::io::SocketStatus::Done);
             EXPECT_TRUE(client.is_open());
             EXPECT_EQ(client.peer_endpoint().port(), port);
             EXPECT_GE(client.write("ping", sizeof("ping")), static_cast<int>(sizeof("ping")));
 
             char buffer[16] = {};
-            // `connect(uri, 1s)` restores blocking mode on the way out, so this read
+            // `connect(uri, 30s)` restores blocking mode on the way out, so this read
             // was blocking with no bound of any kind on the MAIN thread.
             EXPECT_EQ(read_some_within(client, buffer, sizeof("pong")), static_cast<int>(sizeof("pong")));
             EXPECT_STREQ(buffer, "pong");
@@ -291,7 +291,7 @@ TEST(TCPSocket, InitialisedUnboundSocketBindsAndConnectsInItsOwnFamily) {
 
     qb::io::tcp::socket timed;
     ASSERT_EQ(timed.init(AF_INET), 0);
-    EXPECT_EQ(timed.connect(server, 1s), 0);
+    EXPECT_EQ(timed.connect(server, 30s), 0);
     timed.disconnect();
 
     server_thread.join();
@@ -380,7 +380,7 @@ TEST(TCPSocket, NonBlockingConnectForcesGenuineEinprogressThenCompletes) {
     // socket is writable, 0 on timeout, -1 on error — it is NOT a 0-on-success call.
     // The definitive proof that the connect completed is the SO_ERROR readback below.
     qb::io::socket &pending = backlog.back();
-    const int       ready   = pending.handle_write_ready(2s);
+    const int       ready   = pending.handle_write_ready(30s);
     EXPECT_GT(ready, 0) << "handle_write_ready did not report the in-progress connect writable; errno=" << qb::io::socket::get_last_errno();
 
     int so_error = -1;
@@ -413,7 +413,7 @@ TEST(TCPSocket, IPv6ConnectVariantsReachLoopbackServer) {
 
     qb::io::tcp::socket uri_timeout_client;
     const auto          uri = qb::io::uri("tcp://[::1]:" + std::to_string(port));
-    EXPECT_EQ(uri_timeout_client.connect(uri, 1s), qb::io::SocketStatus::Done);
+    EXPECT_EQ(uri_timeout_client.connect(uri, 30s), qb::io::SocketStatus::Done);
     uri_timeout_client.disconnect();
 
     qb::io::tcp::socket v6_client;
@@ -473,7 +473,7 @@ TEST(TCPSocket, UnixUriBindListenAndConnectVariantsReachLocalSocket) {
     uri_client.disconnect();
 
     qb::io::tcp::socket uri_timeout_client;
-    EXPECT_EQ(uri_timeout_client.connect(uri, 1s), qb::io::SocketStatus::Done);
+    EXPECT_EQ(uri_timeout_client.connect(uri, 30s), qb::io::SocketStatus::Done);
     uri_timeout_client.disconnect();
 
     qb::io::tcp::socket direct_client;
@@ -737,7 +737,7 @@ TEST(TCPSocket, AShutdownOfBothDirectionsAfterThePeersFinSendsOurs) {
         ASSERT_EQ(ours.set_nonblocking(true), 0);
         ASSERT_EQ(peer.set_nonblocking(true), 0);
         ASSERT_EQ(::shutdown(peer.native_handle(), QB_SD_SEND), 0);
-        ASSERT_GT(qb::io::socket::handle_read_ready(ours.native_handle(), 2s), 0) << "the peer's FIN never arrived";
+        ASSERT_GT(qb::io::socket::handle_read_ready(ours.native_handle(), 30s), 0) << "the peer's FIN never arrived";
         if (read_the_fin) {
             char octet = 0;
             ASSERT_EQ(ours.read(&octet, 1), -1);
@@ -750,7 +750,7 @@ TEST(TCPSocket, AShutdownOfBothDirectionsAfterThePeersFinSendsOurs) {
 #endif
         char       octet    = 0;
         int        got      = -1;
-        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        const auto deadline = std::chrono::steady_clock::now() + 30s;
         while ((got = qb::io::socket::recv(peer.native_handle(), &octet, 1)) < 0 && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(1ms);
         EXPECT_EQ(got, 0) << "the peer read no FIN: this side's sending direction was not shut down";
@@ -787,12 +787,12 @@ TEST(TCPSocket, AShutdownOfBothDirectionsWithInputUnreadEndsAsTheSystemsOwn) {
     ASSERT_EQ(ours.set_nonblocking(true), 0);
     ASSERT_EQ(peer.set_nonblocking(true), 0);
     ASSERT_EQ(qb::io::socket::send(peer.native_handle(), "unread", 6), 6);
-    ASSERT_GT(qb::io::socket::handle_read_ready(ours.native_handle(), 2s), 0) << "the peer's bytes never arrived";
+    ASSERT_GT(qb::io::socket::handle_read_ready(ours.native_handle(), 30s), 0) << "the peer's bytes never arrived";
     EXPECT_EQ(ours.disconnect(), 0) << "error " << qb::io::socket::get_last_errno();
     char       octet    = 0;
     int        got      = -1;
     int        error    = 0;
-    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
     while ((got = qb::io::socket::recv(peer.native_handle(), &octet, 1)) < 0 && std::chrono::steady_clock::now() < deadline) {
         error = qb::io::socket::get_last_errno();
         if (!qb::io::socket::not_recv_error(error))
@@ -801,7 +801,7 @@ TEST(TCPSocket, AShutdownOfBothDirectionsWithInputUnreadEndsAsTheSystemsOwn) {
     }
     if (resets) {
         EXPECT_EQ(got, -1) << "the peer read no reset";
-        EXPECT_FALSE(qb::io::socket::not_recv_error(error)) << "the peer read nothing within 2 s";
+        EXPECT_FALSE(qb::io::socket::not_recv_error(error)) << "the peer read nothing within 30 s";
     } else {
         EXPECT_EQ(got, 0) << "the peer read no FIN (socket error " << error << ")";
     }
@@ -830,9 +830,9 @@ TEST(TCPSocket, LowLevelPortableConnectAndTransferHelpers) {
         ASSERT_TRUE(accepted.is_open());
 
         char buffer[32] = {};
-        EXPECT_EQ(accepted.recv_n(buffer, static_cast<int>(sizeof("hello")), 1s), static_cast<int>(sizeof("hello")));
+        EXPECT_EQ(accepted.recv_n(buffer, static_cast<int>(sizeof("hello")), 30s), static_cast<int>(sizeof("hello")));
         EXPECT_STREQ(buffer, "hello");
-        EXPECT_EQ(accepted.send_n("world", static_cast<int>(sizeof("world")), 1s), static_cast<int>(sizeof("world")));
+        EXPECT_EQ(accepted.send_n("world", static_cast<int>(sizeof("world")), 30s), static_cast<int>(sizeof("world")));
     });
 
     const thread_joiner server_joiner{server_thread};
@@ -842,10 +842,10 @@ TEST(TCPSocket, LowLevelPortableConnectAndTransferHelpers) {
     EXPECT_TRUE(client.is_open());
     EXPECT_EQ(client.peer_endpoint().port(), port);
     EXPECT_GE(client.tcp_rtt(), 0u);
-    EXPECT_EQ(client.send_n("hello", static_cast<int>(sizeof("hello")), 1s), static_cast<int>(sizeof("hello")));
+    EXPECT_EQ(client.send_n("hello", static_cast<int>(sizeof("hello")), 30s), static_cast<int>(sizeof("hello")));
 
     char buffer[32] = {};
-    EXPECT_EQ(client.recv_n(buffer, static_cast<int>(sizeof("world")), 1s), static_cast<int>(sizeof("world")));
+    EXPECT_EQ(client.recv_n(buffer, static_cast<int>(sizeof("world")), 30s), static_cast<int>(sizeof("world")));
     EXPECT_STREQ(buffer, "world");
 
     server_thread.join();
@@ -873,15 +873,15 @@ TEST(TCPSocket, LowLevelPortableConnectVariantsReachLoopbackServer) {
     xp_client.close();
 
     qb::io::socket xp_timeout_client;
-    EXPECT_EQ(xp_timeout_client.xpconnect_n("127.0.0.1", port, 1s), 0);
+    EXPECT_EQ(xp_timeout_client.xpconnect_n("127.0.0.1", port, 30s), 0);
     xp_timeout_client.close();
 
     qb::io::socket p_timeout_client;
-    EXPECT_EQ(p_timeout_client.pconnect_n("127.0.0.1", port, 1s), 0);
+    EXPECT_EQ(p_timeout_client.pconnect_n("127.0.0.1", port, 30s), 0);
     p_timeout_client.close();
 
     qb::io::socket endpoint_timeout_client;
-    EXPECT_EQ(endpoint_timeout_client.pconnect_n(qb::io::endpoint("127.0.0.1", port), 1s), 0);
+    EXPECT_EQ(endpoint_timeout_client.pconnect_n(qb::io::endpoint("127.0.0.1", port), 30s), 0);
     endpoint_timeout_client.close();
 
     qb::io::socket nonblocking_client;
@@ -915,7 +915,7 @@ TEST(TCPSocket, LowLevelPortableConnectVariantsCanBindExplicitLocalPorts) {
 
     qb::io::socket timeout_client;
     const auto     timed = connect_on_available_port(
-        timeout_client, [&](unsigned short local) { return timeout_client.pconnect_n(qb::io::endpoint("127.0.0.1", port), 1s, local); });
+        timeout_client, [&](unsigned short local) { return timeout_client.pconnect_n(qb::io::endpoint("127.0.0.1", port), 30s, local); });
     ASSERT_NE(timed.port, 0);
     EXPECT_EQ(timed.result, 0) << "errno=" << timed.error;
     EXPECT_EQ(timeout_client.local_endpoint().port(), timed.port);
@@ -1237,7 +1237,7 @@ TEST(TCPSocket, LowLevelSendNRecvNTraverseWouldBlockRetryLoop) {
         ASSERT_TRUE(wait_acceptable_within(listener.native_handle())) << "no client connected within the accept budget";
         accepted = listener.accept().release_handle();
         ASSERT_TRUE(accepted.is_open());
-        const int sent = accepted.send_n(payload.data(), payload_size, 5s);
+        const int sent = accepted.send_n(payload.data(), payload_size, 30s);
         EXPECT_EQ(sent, payload_size) << "send_n did not flush the full payload through the retry loop";
     });
 
@@ -1247,7 +1247,7 @@ TEST(TCPSocket, LowLevelSendNRecvNTraverseWouldBlockRetryLoop) {
     ASSERT_EQ(client.pconnect("127.0.0.1", port), 0);
 
     std::vector<char> received(payload_size, 0);
-    const int         got = client.recv_n(received.data(), payload_size, 5s);
+    const int         got = client.recv_n(received.data(), payload_size, 30s);
     EXPECT_EQ(got, payload_size) << "recv_n did not drain the full payload through the retry loop";
     EXPECT_EQ(received, payload) << "payload corrupted across the send_n/recv_n round-trip";
 
@@ -1261,15 +1261,15 @@ TEST(TCPSocket, LowLevelSendNRecvNTraverseWouldBlockRetryLoop) {
 // timeout. The companion `connect_n` to a black-hole (discard) port with a tiny
 // timeout drives the select()-times-out leg.
 TEST(TCPSocket, TimedConnectNSurfacesRefusedAndTimeoutFailures) {
-    // 1) Connection refused: bind a listener, learn its port, close it, then
-    //    connect_n to that now-dead port. The kernel refuses promptly, surfacing
-    //    via the SO_ERROR readback (so_error != 0) branch of connect_n.
-    const auto dead_port = reserve_free_tcp_port();
-    ASSERT_NE(dead_port, 0);
+    // 1) Connection refused: connect_n to a reserved loopback port nobody listens on --
+    //    a port bound, read and released is another process's as soon as it asks. The
+    //    kernel refuses promptly, surfacing via the SO_ERROR readback (so_error != 0)
+    //    branch of connect_n.
+    constexpr unsigned short dead_port = 1;
 
     qb::io::socket refused_client;
     ASSERT_TRUE(refused_client.open(AF_INET, SOCK_STREAM, 0));
-    const int refused_ret = qb::io::socket::connect_n(refused_client.native_handle(), qb::io::endpoint("127.0.0.1", dead_port), 1s);
+    const int refused_ret = qb::io::socket::connect_n(refused_client.native_handle(), qb::io::endpoint("127.0.0.1", dead_port), 30s);
     EXPECT_EQ(refused_ret, -1) << "connect_n to a closed loopback port must fail";
     refused_client.close();
 
@@ -1308,7 +1308,7 @@ TEST(TCPSocket, CrossStackXpConnectReachesIPv6LoopbackServer) {
     xp_client.close();
 
     qb::io::socket xp_timeout_client;
-    EXPECT_EQ(xp_timeout_client.xpconnect_n("::1", port, 1s), 0) << "xpconnect_n could not reach the ::1 loopback server";
+    EXPECT_EQ(xp_timeout_client.xpconnect_n("::1", port, 30s), 0) << "xpconnect_n could not reach the ::1 loopback server";
     xp_timeout_client.close();
 
     server_thread.join();

@@ -259,13 +259,25 @@ TEST(DeadLetters, ARemovedActorIsNotFoundAndABroadcastReportsNothing) {
 
 // --- 3. a failed asynchronous onInit; a full stash ------------------------------------------------
 
+struct AllLoaded : qb::Event {}; // broadcast behind the loads: a broadcast passes the activation gate
+
+// Its init fails once every load is in: whatever the host does, it was Activating when each arrived, and stashed it.
 class FailsItsInit : public qb::Actor {
+    bool _all_loaded = false;
+
 public:
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<Loaded>(*this);
-        co_await context().sleep(30ms); // Activating: what arrives meanwhile is stashed
+        registerEvent<AllLoaded>(*this);
+        const auto give_up = qb::mono_now() + 30s;
+        while (!_all_loaded && qb::mono_now() < give_up)
+            co_await context().sleep(1ms);
         co_return false;
+    }
+    void
+    on(AllLoaded const &) {
+        _all_loaded = true;
     }
     void
     on(Loaded const &) {
@@ -285,6 +297,7 @@ public:
     onInit() override {
         for (int i = 0; i < _n; ++i)
             push<Loaded>(_target);
+        push<AllLoaded>(qb::BroadcastId(_target.index()));
         kill();
         co_return true;
     }
@@ -344,25 +357,38 @@ public:
     on(Ping const &) {}
 };
 
-struct Burst : qb::Event {};
+struct Again : qb::Event {};
 
+// Watches `gone` until the answer is that its core has stopped, then sends its burst: a core answers for its actors
+// until its last drain, so none of the burst is received there.
 class Survivor : public qb::Actor {
-    qb::ActorId _gone;
+    qb::ActorId         _gone;
+    const qb::mono_time _give_up = qb::mono_now() + 30s;
 
 public:
     explicit Survivor(qb::ActorId gone) noexcept
         : _gone(gone) {}
     qb::io::async::task<bool>
     onInit() override {
-        registerEvent<Burst>(*this);
-        spawn([](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            co_await ctx.sleep(100ms); // core 1 has long stopped by then
-            ctx.push<Burst>();
-        });
+        registerEvent<qb::DownEvent>(*this);
+        registerEvent<Again>(*this);
+        watch(_gone);
         co_return true;
     }
     void
-    on(Burst const &) {
+    on(Again const &) {
+        watch(_gone);
+    }
+    void
+    on(qb::DownEvent const &down) {
+        if (down.reason != qb::DownReason::core_stopped && qb::mono_now() < _give_up) {
+            spawn([](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+                co_await ctx.sleep(1ms);
+                ctx.push<Again>();
+            });
+            return;
+        }
+        EXPECT_EQ(down.reason, qb::DownReason::core_stopped) << "core 1 has no actor and still runs";
         for (std::uint64_t i = 0; i < 4 * kRing; ++i) // four rings deep: the stopped core's ring takes one
             push<Ping>(_gone);
         kill(); // this core's shutdown drain finds the rest queued for a stopped core

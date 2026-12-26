@@ -93,15 +93,13 @@ using namespace std::chrono_literals;
 // ---------------------------------------------------------------------------
 // Default budget for the bounded helpers below.
 //
-// Sized from both ends: a healthy loopback accept or echo completes in single-digit
-// milliseconds here (the whole tcp suite runs in ~60 ms), so 3 s is three orders of
-// magnitude of headroom and cannot fire on a merely loaded runner; and it is far
-// below ctest's timeout, so a wedged peer surfaces as the caller's own assertion
-// message rather than as a killed test binary. Callers that already carried an
-// explicit deadline pass it through instead of taking this default, so no existing
-// number changes.
+// A bound only a hang reaches: a healthy loopback accept or echo completes in single-digit
+// milliseconds and costs none of it, while a loaded host stops the peer's thread for seconds.
+// It stays below the 120 s a system test has, so a wedged peer surfaces as the caller's own
+// assertion message rather than as a killed test binary. Callers that already carried an
+// explicit deadline pass it through instead of taking this default.
 // ---------------------------------------------------------------------------
-inline constexpr std::chrono::milliseconds kLoopbackWaitBudget{3000};
+inline constexpr std::chrono::milliseconds kLoopbackWaitBudget{30000};
 
 // ---------------------------------------------------------------------------
 // thread_joiner — join a worker thread on EVERY exit path from a test body.
@@ -187,9 +185,11 @@ accept_within(Listener &listener, Socket &out, std::chrono::milliseconds budget 
     listener.set_nonblocking(true);
     const auto deadline = std::chrono::steady_clock::now() + budget;
     for (;;) {
+        // The clock is read before the try, so the try that ends the wait was made past the deadline.
+        const bool last = std::chrono::steady_clock::now() >= deadline;
         if (listener.accept(out) == qb::io::SocketStatus::Done)
             return true;
-        if (std::chrono::steady_clock::now() >= deadline)
+        if (last)
             return false;
         std::this_thread::sleep_for(1ms);
     }
@@ -210,10 +210,11 @@ read_some_within(qb::io::tcp::socket &sock, void *dest, std::size_t cap, std::ch
     sock.set_nonblocking(true);
     const auto deadline = std::chrono::steady_clock::now() + budget;
     for (;;) {
-        const int n = sock.read(dest, cap);
+        const bool last = std::chrono::steady_clock::now() >= deadline; // read before the try, as in accept_within
+        const int  n    = sock.read(dest, cap);
         if (n > 0)
             return n;
-        if (std::chrono::steady_clock::now() >= deadline)
+        if (last)
             return n; // -1: nothing arrived (empty socket, peer close, or error)
         std::this_thread::sleep_for(1ms);
     }
@@ -237,14 +238,15 @@ read_exact_within(qb::io::tcp::socket &sock, void *dest, std::size_t want, std::
     std::size_t got      = 0;
     const auto  deadline = std::chrono::steady_clock::now() + budget;
     while (got < want) {
-        const int n = sock.read(out + got, want - got);
+        const bool last = std::chrono::steady_clock::now() >= deadline; // read before the try, as in accept_within
+        const int  n    = sock.read(out + got, want - got);
         if (n > 0) {
             got += static_cast<std::size_t>(n);
             continue;
         }
         if (qb::io::socket::get_last_errno() == 0)
             break; // the peer's clean close (read() clears the error on it): nothing more can come
-        if (std::chrono::steady_clock::now() >= deadline)
+        if (last)
             break;
         std::this_thread::sleep_for(1ms);
     }
@@ -292,7 +294,7 @@ with_tcp_pair(Server &&server, Client &&client) {
 // Deadline-bounded non-blocking accept loop over a raw `qb::io::socket` listener.
 //
 // Flips the listener to non-blocking and spins (polling every 5ms) until either
-// `expected_count` connections have been accepted or a 3s wall-clock deadline
+// `expected_count` connections have been accepted or the `kLoopbackWaitBudget` deadline
 // elapses, then asserts the exact count. Each accepted handle is wrapped in a
 // `qb::io::socket` whose destructor closes it immediately — the test only cares
 // that the accept *happened*, not about the payload.
@@ -301,7 +303,7 @@ inline void
 accept_low_level_connections(qb::io::socket &listener, int expected_count) {
     listener.set_nonblocking(true);
     int        accepted_count = 0;
-    const auto deadline       = std::chrono::steady_clock::now() + 3s;
+    const auto deadline       = std::chrono::steady_clock::now() + kLoopbackWaitBudget;
 
     while (accepted_count < expected_count && std::chrono::steady_clock::now() < deadline) {
         ::socket_type accepted_handle = qb::io::inet::invalid_socket;

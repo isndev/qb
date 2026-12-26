@@ -222,7 +222,7 @@ spawn([mkt](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
     ctx.push<PatternsDone>();
 });
 ```
-<!-- src: qb/tests/core/shared/AskResponders.h:58-77 (Ping, Echoer); qb/tests/core/system/coroutine/ask-patterns.cpp:173-177 (asker) -->
+<!-- src: qb/tests/core/shared/AskResponders.h:58-77 (Ping, Echoer); qb/tests/core/system/coroutine/ask-patterns.cpp:176-180 (asker) -->
 
 ### Example — absolute deadline across a chain
 
@@ -395,7 +395,7 @@ spawn([target](qb::ScopedCoroContext c) -> qb::io::async::task<void> {
     use(found.size());
 });
 ```
-<!-- src: qb/tests/core/system/patterns/discovery-ping-require.cpp:82-87 -->
+<!-- src: qb/tests/core/system/patterns/discovery-ping-require.cpp:82-90 -->
 
 A plain actor answers discovery out of the box — the kernel auto-registers `PingEvent`, so a worker
 needs no special handler to be discoverable
@@ -518,7 +518,7 @@ spawn([b = breaker, t, n](qb::ScopedCoroContext ctx) -> qb::io::async::task<void
     }
 });
 ```
-<!-- src: qb/tests/core/system/coroutine/coroutine-resilience.cpp:157-168 (ask_retry); qb/tests/core/system/coroutine/coroutine-resilience.cpp:429-448,477 (ask_guarded) -->
+<!-- src: qb/tests/core/system/coroutine/coroutine-resilience.cpp:158-169 (ask_retry); qb/tests/core/system/coroutine/coroutine-resilience.cpp:432-452,481 (ask_guarded) -->
 
 ### Example — rate limiter and bulkhead
 
@@ -539,7 +539,7 @@ spawn([bh](qb::ScopedCoroContext c) -> qb::io::async::task<void> {
     co_await c.sleep(15ms);
 });                                              // slot released here
 ```
-<!-- src: qb/tests/core/system/patterns/resilience-rate-limiter.cpp:56-64; qb/tests/core/system/patterns/resilience-bulkhead.cpp:64-74 -->
+<!-- src: qb/tests/core/system/patterns/resilience-rate-limiter.cpp:57-67; qb/tests/core/system/patterns/resilience-bulkhead.cpp:64-74 -->
 
 ---
 
@@ -779,7 +779,7 @@ for (int i = 0; i < kJobs; ++i)
 // Sticky-by-key:
 push<Session>(pool.for_key(userId), s);          // same user → same worker
 ```
-<!-- src: qb/tests/core/system/patterns/routing-dispatch.cpp:125-128; qb/src/qb/core/patterns/routing.h:42-46 -->
+<!-- src: qb/tests/core/system/patterns/routing-dispatch.cpp:139-142; qb/src/qb/core/patterns/routing.h:42-46 -->
 
 ---
 
@@ -950,7 +950,7 @@ Whatever `timeout` says, the target core bounds an `onInit()` that suspends by i
 deadline (`qb::VirtualCore::activation_deadline_ns`, 5 s by default, as for every actor; 0 disables
 it): an init that outlasts it is failed by the core and answered `not_ready`.
 
-<!-- src: qb/src/qb/core/patterns/spawn.h:61-591; qb/tests/core/system/patterns/spawn-on.cpp:791-1877 -->
+<!-- src: qb/src/qb/core/patterns/spawn.h:61-591; qb/tests/core/system/patterns/spawn-on.cpp:826-1920 -->
 
 ### Example
 
@@ -970,7 +970,7 @@ public:
 };
 // main: engine.addActor<qb::Spawner>(2); before start()
 ```
-<!-- src: qb/tests/core/system/patterns/spawn-on.cpp:791-814 -->
+<!-- src: qb/tests/core/system/patterns/spawn-on.cpp:826-849 -->
 
 ---
 
@@ -981,7 +981,7 @@ The awaitable patterns work during actor activation: obtain the context with `Ac
 continuation registry (`qb/src/qb/core/Actor.h:1567-1583`,
 `qb/src/qb/core/Event.h:870-874`). The init suite exercises `ask`, `ask_retry`, `ask_all`,
 `ask_any`, `ask_guarded`, `ask_quorum`, `ask_by`, `run_saga` and `rate_limiter` all inside `onInit()`
-(`qb/tests/core/system/init/init-patterns.cpp:105-107,166,203,260,295,327,367,398,503`).
+(`qb/tests/core/system/init/init-patterns.cpp:111-113,172,209,269,304,336,376,407,512`).
 
 ```cpp
 qb::io::async::task<bool> onInit() override {
@@ -989,7 +989,7 @@ qb::io::async::task<bool> onInit() override {
     co_return true;
 }
 ```
-<!-- src: qb/tests/core/system/init/init-patterns.cpp:105-107 -->
+<!-- src: qb/tests/core/system/init/init-patterns.cpp:111-113 -->
 
 ---
 

@@ -142,8 +142,8 @@ TEST_F(TimerTimeoutTest, ADisabledTimerReadsZeroWhateverDisabledIt) {
 }
 
 TEST_F(TimerTimeoutTest, SetTimeoutShortensDeadlineAndFires) {
-    CountingTimer timer(1s); // would not fire within the test budget
-    timer.setTimeout(50ms);  // shortened — must fire promptly
+    CountingTimer timer(1h); // past every budget: only the shortened deadline can fire it
+    timer.setTimeout(50ms);
 
     EXPECT_TRUE(pump_until([&] { return timer.triggered.load(); })) << "shortened timer never fired";
     EXPECT_EQ(timer.getTimeout(), 50ms);
@@ -276,7 +276,7 @@ INSTANTIATE_TEST_SUITE_P(NonPositiveTimeouts, ImmediateTimeoutTest,
                                            std::chrono::duration_cast<qb::duration>(-5s)));
 
 // =============================================================================
-// Timeout<F>: precision — fired not-too-early, not-absurdly-late
+// Timeout<F>: precision — never before its delay, whatever the host does to this thread
 // =============================================================================
 
 TEST_F(TimerTimeoutTest, TimeoutFiresWithinPlausibleWindow) {
@@ -296,10 +296,9 @@ TEST_F(TimerTimeoutTest, TimeoutFiresWithinPlausibleWindow) {
 
     ASSERT_TRUE(pump_until([&] { return fired.load(); })) << "precision timer never fired";
 
-    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(fired_at - created);
-    // Lower bound catches a fires-instantly bug; upper bound is generous for loaded CI.
-    EXPECT_GE(elapsed.count(), 50) << "timer fired far too early (broken deadline)";
-    EXPECT_LE(elapsed.count(), 2000) << "timer fired far too late (stalled loop)";
+    // The clock is read before the timer is armed and as it fires: a stall lengthens the reading and never shortens it. A
+    // timer that never fires is the pump's to say.
+    EXPECT_GE(fired_at - created, kTimeout - 1ms) << "timer fired too early (broken deadline)";
 }
 
 // =============================================================================

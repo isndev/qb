@@ -114,7 +114,7 @@ public:
         auto mkt = _market;
         spawn([mkt](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             try {
-                auto r             = co_await qb::ask(ctx, mkt, Ping{21}, 5s);
+                auto r             = co_await qb::ask(ctx, mkt, Ping{21}, 60s);
                 g_ask_price        = r.response; // 21 * 2, round-tripped through qb::answer
                 g_trader_body_done = true;
             } catch (const std::exception &) {
@@ -224,7 +224,7 @@ public:
         auto mkt = _market;
         spawn([mkt](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             try {
-                co_await qb::ask(ctx, mkt, Ping{99}, 5s); // long wait
+                co_await qb::ask(ctx, mkt, Ping{99}, 60s); // long wait
             } catch (const qb::io::async::cancelled_error &) {
                 g_ask_cancelled = true;
             }
@@ -325,7 +325,7 @@ public:
             try {
                 int sum = 0;
                 for (int i = 1; i <= 5; ++i) {
-                    auto r = co_await qb::ask(ctx, mkt, Ping{i}, 5s);
+                    auto r = co_await qb::ask(ctx, mkt, Ping{i}, 60s);
                     sum += r.response; // i * 2
                 }
                 g_seq_sum = sum; // 2+4+6+8+10 = 30
@@ -385,7 +385,7 @@ public:
         for (int i = 0; i < 3; ++i) {
             spawn([mkt, i](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
                 try {
-                    auto r     = co_await qb::ask(ctx, mkt, Ping{(i + 1) * 10}, 5s);
+                    auto r     = co_await qb::ask(ctx, mkt, Ping{(i + 1) * 10}, 60s);
                     g_multi[i] = r.response;
                 } catch (const std::exception &) {
                     g_ask_threw = true;
@@ -672,7 +672,7 @@ public:
             try {
                 Echo req;
                 req.in    = std::make_shared<std::string>("hello");
-                auto r    = co_await qb::ask(ctx, to, std::move(req), 5s);
+                auto r    = co_await qb::ask(ctx, to, std::move(req), 60s);
                 g_echo_ok = (r.out && *r.out == "reply:hello");
             } catch (const std::exception &) {
                 g_ask_threw = true;
@@ -743,8 +743,8 @@ public:
         auto mkt = _market;
         spawn([mkt](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             try {
-                auto r          = co_await qb::ask<Ping>(ctx, mkt, 5s, 21); // Ping(21), in place
-                g_emplace_price = r.response;                               // 21 * 2
+                auto r          = co_await qb::ask<Ping>(ctx, mkt, 60s, 21); // Ping(21), in place
+                g_emplace_price = r.response;                                // 21 * 2
                 g_emplace_done  = true;
             } catch (const std::exception &) {
                 g_ask_threw = true;
@@ -848,7 +848,7 @@ public:
         auto mkt = _market;
         spawn([mkt](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             try {
-                co_await qb::ask<Ping>(ctx, mkt, 5s, 99);
+                co_await qb::ask<Ping>(ctx, mkt, 60s, 99);
             } catch (const qb::io::async::cancelled_error &) {
                 g_emplace_cancelled = true;
             }
@@ -922,7 +922,7 @@ public:
             auto                       t = [&] {
                 auto payload = std::make_shared<std::string>("hello");
                 probe        = payload;
-                return qb::ask<EchoOwned>(ctx, to, 500ms, std::move(payload)); // task NOT awaited yet
+                return qb::ask<EchoOwned>(ctx, to, 60s, std::move(payload)); // task NOT awaited yet
             }();
             // `payload` is out of scope; the task's by-value argument is the only owner left.
             const bool alive_before = !probe.expired();
@@ -970,7 +970,7 @@ public:
                 g_emplace_by_fast = true;
             }
             try {
-                auto r           = co_await qb::ask_by<Ping>(ctx, mkt, qb::deadline_in(ctx, 500ms), 5);
+                auto r           = co_await qb::ask_by<Ping>(ctx, mkt, qb::deadline_in(ctx, 60s), 5);
                 g_emplace_by_val = r.response;
             } catch (...) {
             }
@@ -1027,7 +1027,7 @@ public:
         spawn([mkt](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             try {
                 for (int i = 1; i <= 3; ++i) {
-                    auto r = co_await qb::ask(ctx, mkt, Ping{i}, 5s);
+                    auto r = co_await qb::ask(ctx, mkt, Ping{i}, 60s);
                     if (r.response == i * 2)
                         ++g_inline_steps; // the step the routing handler must already see
                 }
@@ -1105,7 +1105,7 @@ public:
             int sum = 0;
             try {
                 for (int i = 1; i <= 4; ++i) {
-                    auto r = co_await qb::ask(ctx, mkt, Ping{i}, 5s);
+                    auto r = co_await qb::ask(ctx, mkt, Ping{i}, 60s);
                     sum += r.response;
                 }
             } catch (const std::exception &) {

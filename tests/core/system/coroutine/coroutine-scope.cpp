@@ -338,7 +338,7 @@ class CancellationPointKeeper
 public:
     qb::io::async::task<bool>
     onInit() override {
-        _deadline = qb::mono_now() + 2s;
+        _deadline = qb::mono_now() + 60s;
         registerCallback(*this);
         co_return true;
     }

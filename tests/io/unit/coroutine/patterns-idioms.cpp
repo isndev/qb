@@ -352,10 +352,11 @@ TEST_F(CoroutineTimingPatterns, SequentialTimers) {
 
 /**
  * @test Poll-with-timeout: a slow operation that overruns the deadline is reported as timed-out
- * @brief The watcher polls the operation's readiness for 50ms; the operation needs 100ms, so the timeout
- *        path is taken and the (still-running) operation is observed as not-yet-complete.
+ * @brief The watcher polls the operation's readiness for 50ms; the operation waits on a gate nothing opens, so
+ *        the timeout path is taken and the (still-running) operation is observed as not-yet-complete.
  */
 TEST_F(CoroutineTimingPatterns, TimeoutPattern) {
+    channel<int>      gate; // never opened: the operation overruns whatever the watcher waits
     std::atomic<bool> timeout_occurred{false};
     std::atomic<bool> operation_completed{false};
     std::atomic<bool> done{false};
@@ -363,15 +364,16 @@ TEST_F(CoroutineTimingPatterns, TimeoutPattern) {
     auto                                        op_ptr      = &operation_completed;
     auto                                        timeout_ptr = &timeout_occurred;
     auto                                        done_ptr    = &done;
+    auto                                        gate_ptr    = &gate;
     const qb::io::test::coroutine_scope_cleanup cleanup;
-    coro_scheduler().spawn([op_ptr, timeout_ptr, done_ptr]() -> task<void> {
-        auto slow_operation = [op_ptr]() -> task<void> {
-            co_await sleep(100ms);
+    coro_scheduler().spawn([op_ptr, timeout_ptr, done_ptr, gate_ptr]() -> task<void> {
+        auto slow_operation = [op_ptr, gate_ptr]() -> task<void> {
+            (void) co_await gate_ptr->recv();
             op_ptr->store(true);
             co_return;
         };
         auto operation = slow_operation();
-        operation.handle().resume(); // arm the timer before observing the running task
+        operation.handle().resume(); // runs to its gate before the running task is observed
         EXPECT_FALSE(operation.handle().done());
         const auto start = std::chrono::steady_clock::now();
         while (std::chrono::steady_clock::now() - start < 50ms) {

@@ -169,7 +169,7 @@ TEST(ActorNameLifetime, NameStorageIsNotFreedWhileAnotherThreadStillReadsIt) {
 
     // Make sure the reader is actually on the pointer before this test returns, so it is
     // demonstrably live for the rest of the binary's run — including exit.
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
     while (!g_reader_started.load(std::memory_order_relaxed) && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     EXPECT_TRUE(g_reader_started.load(std::memory_order_relaxed)) << "reader thread never started; the case would prove nothing";

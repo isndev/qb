@@ -49,6 +49,9 @@ using qb::test::CfgService;
 
 namespace {
 
+// An init waits here for a condition, however slow the host: the bound on an init is init-deadline.cpp's subject.
+[[maybe_unused]] const qb::test::ScopedDeadline kInitsMayTakeLong{600'000'000'000ull};
+
 // ---------------------------------------------------------------------------
 // 1. Same-core: onInit asks a peer; the reply must be delivered to the coroutine,
 //    NOT routed through the asker's on(Cfg&) handler (stash counter stays 0).
@@ -68,7 +71,7 @@ public:
         // Register Cfg so the stash/replay path HAS a handler to hit — if the reply were stashed
         // and replayed, on(Cfg&) below would fire. It must not.
         registerEvent<Cfg>(*this);
-        auto reply = co_await qb::ask(context(), _svc, Cfg{7}, 2s); // reply lands while Activating
+        auto reply = co_await qb::ask(context(), _svc, Cfg{7}, 60s); // reply lands while Activating
         g_sc_value.store(reply.response);
         g_sc_ok.store(true);
         kill();
@@ -154,7 +157,7 @@ public:
         registerEvent<Cfg>(*this);
         g_both_responder_activating.store(true); // window OPEN — the asker waits on this
         registerEvent<InitGateBarrier>(*this);
-        const auto deadline = qb::mono_now() + 2s;
+        const auto deadline = qb::mono_now() + 60s;
         while (!_barrier && qb::mono_now() < deadline)
             co_await context().sleep(1ms);
         if (!_barrier)
@@ -195,7 +198,7 @@ public:
         qb::io::async::defer([ctx = context(), target = _r] {
             ctx.push_to<InitGateBarrier>(qb::BroadcastId(target.index()));
         }); // the ask below is enqueued before this deferred broadcast can be dispatched
-        auto reply = co_await qb::ask(context(), _r, Cfg{4}, 2s);
+        auto reply = co_await qb::ask(context(), _r, Cfg{4}, 60s);
         g_both_value.store(reply.response);
         kill();
         co_return true;
@@ -256,7 +259,7 @@ public:
         : _peer(p) {}
     qb::io::async::task<bool>
     onInit() override {
-        auto r = co_await qb::ask(context(), _peer, Cfg{41}, 500ms);
+        auto r = co_await qb::ask(context(), _peer, Cfg{41}, 60s);
         g_frames_value.store(r.response);
         qb::Main::stop();
         co_return true;

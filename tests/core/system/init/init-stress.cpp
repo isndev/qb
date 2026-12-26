@@ -165,11 +165,9 @@ public:
         //
         // It has to be generous, because the margin is what makes losing this race unlikely: if the
         // 6000 pushes do not all land before the victim finishes activating, the victim activates
-        // SUCCESSFULLY and the case has tested nothing. ASan simply makes 6000 push allocations take
-        // longer than the old 80 ms (measured: ***Timeout with 788 s of CPU burned, while the other
-        // three cases in this file each finished in ~42 ms). 3 s gives ~37x headroom over the
-        // observed cost on an instrumented build.
-        co_await context().sleep(3000ms);
+        // SUCCESSFULLY and the case has tested nothing. A minute, under the longer activation deadline
+        // the case sets, is reached by nothing but a hang.
+        co_await context().sleep(60s);
         // REACHED ONLY ON THE LOST RACE. The sleep is cancelled when the stash overflow fails the
         // activation, so arriving here means the flood did not overflow in time. Record it and
         // kill() so the engine still comes down: without the kill nothing ever kills this actor and
@@ -204,6 +202,7 @@ public:
 };
 
 TEST(InitStress, StashOverflowFailsActivation) {
+    const qb::test::ScopedDeadline dl(600'000'000'000ull); // nothing but the overflow may fail the init
     g_overflow_destroyed.store(false);
     g_overflow_handler_calls.store(0);
     g_overflow_victim_activated.store(false);
@@ -251,7 +250,9 @@ class Long final : public qb::Actor {
 public:
     qb::io::async::task<bool>
     onInit() override {
-        co_await context().sleep(150ms);
+        const auto give_up = qb::mono_now() + 30s;
+        while (g_slots == ~std::size_t{0} && qb::mono_now() < give_up) // in flight until the slots are read
+            co_await context().sleep(1ms);
         g_long_ready = true;
         co_return true;
     }
@@ -294,6 +295,7 @@ public:
 } // namespace activation_walk_test
 
 TEST(InitStress, APassWalksTheActivationsInFlightNotWhatTheTableOnceHeld) {
+    const qb::test::ScopedDeadline an_init_may_take_long(600'000'000'000ull); // it waits for a condition, however slow the host
     using namespace activation_walk_test;
     for (const std::size_t n : {std::size_t{16}, std::size_t{4096}}) {
         SCOPED_TRACE(n);

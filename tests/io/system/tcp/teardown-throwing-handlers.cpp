@@ -117,7 +117,7 @@ TEST_F(TeardownThrowingHandlers, ASessionWhoseHandlerThrowsIsStillHandedBackToIt
         peer.disconnect(); // the session reads EOF: dispose(), whose handler throws
     }
 
-    EXPECT_TRUE(qb::io::test::pump_until([&] { return server.session_count() == 0u; }, 1s))
+    EXPECT_TRUE(qb::io::test::pump_until([&] { return server.session_count() == 0u; }))
         << "the session must be handed back to its server although its handler threw";
     EXPECT_EQ(dispatched_over(20), 0u) << "nothing is left to wake: no session dispatched on its EOF";
 }
@@ -136,6 +136,8 @@ TEST_F(TeardownThrowingHandlers, AnAcceptorWithNoDisconnectHandlerStopsListening
     // and count what the loop dispatches while it waits there.
     qb::io::tcp::socket client;
     ASSERT_EQ(client.connect_v4("127.0.0.1", port), qb::io::SocketStatus::Done);
+    ASSERT_GT(qb::io::socket::handle_read_ready(acceptor.transport().native_handle(), std::chrono::seconds(30)), 0)
+        << "no client waits: the passes below would judge nothing";
     EXPECT_EQ(dispatched_over(20), 0u) << "the listening watcher must be stopped: a waiting client wakes nothing";
     EXPECT_EQ(acceptor.accepted, 0u);
     client.disconnect();

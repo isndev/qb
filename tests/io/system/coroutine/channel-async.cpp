@@ -327,7 +327,7 @@ TEST_F(ChannelAsync, SendForPushesValueWhenWokenBeforeTimeout) {
         co_await ch.send(1); // fill the single slot
 
         coro_scheduler().spawn([](channel<int> *ch) -> task<void> {
-            bool ok = co_await ch->send_for(2, 1000ms); // parks until the consumer drains
+            bool ok = co_await ch->send_for(2, 1h); // parks until the consumer drains
             EXPECT_TRUE(ok);
             ch->close();
         }(&ch));
@@ -999,7 +999,7 @@ TEST_F(ChannelAsync, RecvForReturnsValueArrivingBeforeTimeout) {
         co_await ch.send(42);
     });
     coro_scheduler().spawn([&]() -> task<void> {
-        result = co_await ch.recv_for(1000ms);
+        result = co_await ch.recv_for(1h);
         done.store(true);
     });
 
@@ -1110,7 +1110,7 @@ TEST_F(ChannelAsync, SendForResumesWhenBackpressureReleased) {
     std::atomic<bool> sent{false};
 
     coro_scheduler().spawn([&]() -> task<void> {
-        sent.store(co_await ch.send_for(2, 1000ms));
+        sent.store(co_await ch.send_for(2, 1h));
         sender_done.store(true);
     });
 
@@ -1151,7 +1151,7 @@ TEST_F(ChannelAsync, SendForTimeoutRetractsItsEntryAndALaterSendTakesTheSlot) {
 
     // A fresh send must be served by the freed slot. Since Huly QB-273 the timed-out sender took its
     // entry with it (before, the entry stayed, its guard set, for a later wake to discard).
-    coro_scheduler().spawn([&]() -> task<void> { second_sender_done.store(co_await ch.send_for(3, 1000ms)); });
+    coro_scheduler().spawn([&]() -> task<void> { second_sender_done.store(co_await ch.send_for(3, 1h)); });
     EXPECT_TRUE(pump_until([&] { return second_sender_done.load(); })) << "second send never resolved";
 
     auto second = ch.try_recv();
@@ -1218,12 +1218,12 @@ TEST_F(ChannelAsync, RendezvousRecvForWakesParkedTimedSender) {
     std::atomic<bool> recv_done{false};
 
     coro_scheduler().spawn([&]() -> task<void> {
-        sent.store(co_await ch.send_for(42, 1000ms)); // parks: no receiver yet
+        sent.store(co_await ch.send_for(42, 1h)); // parks: no receiver yet
         sender_done.store(true);
     });
     coro_scheduler().spawn([&]() -> task<void> {
         co_await sleep(10ms); // let the timed sender park first
-        auto v = co_await ch.recv_for(1000ms);
+        auto v = co_await ch.recv_for(1h);
         got    = v ? *v : -1;
         recv_done.store(true);
     });
@@ -1242,7 +1242,7 @@ TEST_F(ChannelAsync, RendezvousSelectWakesParkedTimedSender) {
     std::atomic<bool> recv_done{false};
 
     coro_scheduler().spawn([&]() -> task<void> {
-        sent.store(co_await ch.send_for(7, 1000ms)); // parks: no receiver yet
+        sent.store(co_await ch.send_for(7, 1h)); // parks: no receiver yet
         sender_done.store(true);
     });
     coro_scheduler().spawn([&]() -> task<void> {
@@ -1347,7 +1347,7 @@ TEST_F(ChannelAsync, RecvForWokenThenReclaimedDoesNotLoseValue) {
         auto inner = [](std::shared_ptr<channel<int>> c) -> task<int> {
             volatile char big[8192];
             big[0] = 7;
-            auto v = co_await c->recv_for(1000ms); // resolved by the parked sender, then reclaimed
+            auto v = co_await c->recv_for(1h); // resolved by the parked sender, then reclaimed
             big[1] = big[0];
             qb::io::test::g_resumed_after_reclaim.store(true, std::memory_order_relaxed);
             co_return v ? *v : -1;
@@ -1413,16 +1413,16 @@ TEST_F(ChannelAsync, ReclaimedRecvForHandsItsValueToTheTimedReceiverParkedBehind
         auto inner = [](std::shared_ptr<channel<int>> c) -> task<int> {
             volatile char big[8192];
             big[0] = 7;
-            auto v = co_await c->recv_for(1000ms); // R1: first select registration, resolved with 42, then reclaimed
+            auto v = co_await c->recv_for(1h); // R1: first select registration, resolved with 42, then reclaimed
             big[1] = big[0];
             qb::io::test::g_resumed_after_reclaim.store(true, std::memory_order_relaxed);
             co_return v ? *v : -1;
         };
         auto winner = [&r2_got](std::shared_ptr<channel<int>> c) -> task<int> {
-            co_await sleep(5ms);                                                                             // R1 parks first
-            coro_scheduler().spawn([c, &r2_got]() -> task<void> { r2_got = co_await c->recv_for(1000ms); }); // R2
-            co_await sleep(0ms);                                                                             // R2 registers behind R1
-            (void) c->try_send(42); // resolves R1 (FIFO), R2 stays parked
+            co_await sleep(5ms);                                                                         // R1 parks first
+            coro_scheduler().spawn([c, &r2_got]() -> task<void> { r2_got = co_await c->recv_for(1h); }); // R2
+            co_await sleep(0ms);                                                                         // R2 registers behind R1
+            (void) c->try_send(42);                                                                      // resolves R1 (FIFO), R2 stays parked
             co_return 99;
         };
         auto r = co_await when_any(inner(ch), winner(ch));
@@ -1446,7 +1446,7 @@ TEST_F(ChannelAsync, RecvForReclaimedWhileParkedUnresolved) {
         auto park = [](std::shared_ptr<channel<int>> c) -> task<int> {
             volatile char big[8192];
             big[0] = 7;
-            auto v = co_await c->recv_for(1000ms); // parks; never resolved (reclaimed first)
+            auto v = co_await c->recv_for(1h); // parks; never resolved (reclaimed first)
             big[1] = big[0];
             qb::io::test::g_resumed_after_reclaim.store(true, std::memory_order_relaxed);
             co_return v ? *v : -1;
@@ -1458,7 +1458,7 @@ TEST_F(ChannelAsync, RecvForReclaimedWhileParkedUnresolved) {
     });
     // The recv_for frame is a small pooled one: ASan cannot see a watchdog left in it, the loop can.
     qb::io::async::run_for(5ms);
-    EXPECT_FALSE(qb::io::async::listener::current.has_work()) << "the reclaimed recv_for's 1000 ms watchdog outlived its frame";
+    EXPECT_FALSE(qb::io::async::listener::current.has_work()) << "the reclaimed recv_for's watchdog outlived its frame";
 }
 
 // A sender parked on a FULL buffer, woken when a recv frees space with no other receiver/select
@@ -1777,7 +1777,11 @@ TEST_F(ChannelAsync, DeliveryDueBeforeTheWatchdogInOneTurnIsHandedToTheWait) {
 }
 
 TEST_F(ChannelAsync, WatchdogDueBeforeTheDeliveryInOneTurnLeavesTheValueForTheNextWait) {
-    auto const r = channel_async_test::race_a_delivery_against_the_watchdog(50ms, 1ms);
+    auto r = channel_async_test::race_a_delivery_against_the_watchdog(50ms, 1ms);
+    // The delivery is armed first: a host that stops this thread for 49 ms before the watchdog is armed makes it the one
+    // due first, and the race the other case's. Such an attempt is replayed.
+    for (int attempt = 1; attempt < 10 && r.registered_at_delivery != 0; ++attempt)
+        r = channel_async_test::race_a_delivery_against_the_watchdog(50ms, 1ms);
     EXPECT_EQ(r.registered_at_delivery, 0) << "the order was not forced: the watchdog must run first and take the registration";
     EXPECT_FALSE(r.first.has_value()) << "the watchdog that runs first times the wait out";
     EXPECT_EQ(r.second.value_or(-1), 5) << "the delivery after it is buffered for the next wait, not lost";
@@ -1793,7 +1797,7 @@ TEST_F(ChannelAsync, SendForReclaimedWhileParkedRetractsItsEntry) {
         auto park = [](std::shared_ptr<channel<int>> c) -> task<int> {
             volatile char big[8192];
             big[0]  = 7;
-            bool ok = co_await c->send_for(2, 1000ms); // parks; reclaimed first
+            bool ok = co_await c->send_for(2, 1h); // parks; reclaimed first
             big[1]  = big[0];
             qb::io::test::g_resumed_after_reclaim.store(true, std::memory_order_relaxed);
             co_return ok ? 1 : 0;
@@ -1810,7 +1814,7 @@ TEST_F(ChannelAsync, SendForReclaimedWhileParkedRetractsItsEntry) {
     EXPECT_TRUE(later_ok);
     EXPECT_EQ(later_value, 3);
     qb::io::async::run_for(5ms); // as RecvForReclaimedWhileParkedUnresolved: the loop sees what ASan cannot
-    EXPECT_FALSE(qb::io::async::listener::current.has_work()) << "the reclaimed send_for's 1000 ms watchdog outlived its frame";
+    EXPECT_FALSE(qb::io::async::listener::current.has_work()) << "the reclaimed send_for's watchdog outlived its frame";
 }
 
 TEST_F(ChannelAsync, SelectReclaimedWhileParkedRetractsEveryEntry) {

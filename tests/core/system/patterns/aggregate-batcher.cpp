@@ -86,7 +86,7 @@ qb::test::global_allocation::admit(std::size_t) noexcept {
 // Count trigger: flushes synchronously every `max` items.
 // ===========================================================================
 class BatchCountActor : public qb::Actor {
-    qb::batcher<int> _batch{3, 5s, [](std::vector<int> &&b) {
+    qb::batcher<int> _batch{3, 60s, [](std::vector<int> &&b) {
                                 g_batch_flushes.fetch_add(1);
                                 g_batch_items.fetch_add(static_cast<int>(b.size()));
                             }};
@@ -111,7 +111,7 @@ TEST(Batcher, FlushesOnCount) {
     EXPECT_FALSE(main.hasError());
     EXPECT_EQ(g_batch_flushes.load(), 2) << "7 items, max 3 → flush at 3 and at 6";
     EXPECT_EQ(g_batch_items.load(), 6);
-    EXPECT_EQ(g_batch_pending.load(), 1) << "item #7 still buffered (the 5s window did not fire)";
+    EXPECT_EQ(g_batch_pending.load(), 1) << "item #7 still buffered (the 60s window did not fire)";
 }
 
 // ===========================================================================
@@ -148,7 +148,7 @@ TEST(Batcher, FlushesOnWindow) {
 // Kill before the window: the scope-bound timer is cancelled → buffered items dropped.
 // ===========================================================================
 class BatchKillActor : public qb::Actor {
-    qb::batcher<int> _batch{100, 5s, [](std::vector<int> &&b) {
+    qb::batcher<int> _batch{100, 60s, [](std::vector<int> &&b) {
                                 g_batch_flushes.fetch_add(1);
                                 g_batch_items.fetch_add(static_cast<int>(b.size()));
                             }};
@@ -156,7 +156,7 @@ class BatchKillActor : public qb::Actor {
 public:
     qb::io::async::task<bool>
     onInit() override {
-        _batch.add(context(), 1); // arms a 5s scope-bound timer
+        _batch.add(context(), 1); // arms a 60s scope-bound timer
         _batch.add(context(), 2);
         g_batch_pending.store(static_cast<int>(_batch.pending())); // proof: 2 items really buffered
         // Self-kill before the window: the actor dies → the scope-bound timer is cancelled → engine
@@ -192,7 +192,7 @@ TEST(Batcher, KillCancelsPendingFlush) {
 // Manual flush(): documented shutdown-drain path; a second flush() is an empty no-op.
 // ===========================================================================
 class BatchManualFlushActor : public qb::Actor {
-    qb::batcher<int> _batch{100, 5s, [](std::vector<int> &&b) {
+    qb::batcher<int> _batch{100, 60s, [](std::vector<int> &&b) {
                                 g_batch_flushes.fetch_add(1);
                                 g_batch_items.fetch_add(static_cast<int>(b.size()));
                             }};

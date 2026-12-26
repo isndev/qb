@@ -141,11 +141,11 @@ TEST(SessionJson, JsonOverTcp) {
         for (std::size_t i = 0; i < NB_ITERATION; ++i)
             client.publish(qb::json{{"message", STRING_MESSAGE}}, '\0');
 
-        EXPECT_TRUE(pump_until([&] { return msg_count_client.load() == NB_ITERATION; }, std::chrono::seconds(10)));
+        EXPECT_TRUE(pump_until([&] { return msg_count_client.load() == NB_ITERATION; }, std::chrono::seconds(30)));
     });
 
     EXPECT_TRUE(pump_until([&] { return msg_count_server.load() == NB_ITERATION && msg_count_client.load() == NB_ITERATION; },
-                           std::chrono::seconds(10)));
+                           std::chrono::seconds(30)));
     worker.join();
 
     EXPECT_EQ(msg_count_server.load(), NB_ITERATION);
@@ -225,11 +225,11 @@ TEST(SessionJson, JsonPublishedThroughTheOperatorOverTcp) {
         for (std::size_t i = 0; i < NB_ITERATION; ++i)
             client.send(qb::json{{"message", STRING_MESSAGE}});
 
-        EXPECT_TRUE(pump_until([&] { return operator_count_client.load() == NB_ITERATION; }, std::chrono::seconds(10)));
+        EXPECT_TRUE(pump_until([&] { return operator_count_client.load() == NB_ITERATION; }, std::chrono::seconds(30)));
     });
 
     EXPECT_TRUE(pump_until([&] { return operator_count_server.load() == NB_ITERATION && operator_count_client.load() == NB_ITERATION; },
-                           std::chrono::seconds(10)));
+                           std::chrono::seconds(30)));
     worker.join();
 
     EXPECT_EQ(operator_count_server.load(), NB_ITERATION);
@@ -308,11 +308,11 @@ TEST(SessionJson, JsonOverSecureTcp) {
         for (std::size_t i = 0; i < NB_ITERATION; ++i)
             client << qb::json::to_msgpack(qb::json{{"message", STRING_MESSAGE}}) << '\0';
 
-        EXPECT_TRUE(pump_until([&] { return msg_count_client.load() == NB_ITERATION; }, std::chrono::seconds(10)));
+        EXPECT_TRUE(pump_until([&] { return msg_count_client.load() == NB_ITERATION; }, std::chrono::seconds(30)));
     });
 
     EXPECT_TRUE(pump_until([&] { return msg_count_server.load() == NB_ITERATION && msg_count_client.load() == NB_ITERATION; },
-                           std::chrono::seconds(10)));
+                           std::chrono::seconds(30)));
     worker.join();
 
     EXPECT_EQ(msg_count_server.load(), NB_ITERATION);
@@ -412,7 +412,7 @@ TEST(SessionJson, JsonMalformedResilience) {
         ASSERT_GT(sock.write(good_json, sizeof(good_json) - 1), 0);
 
         // Wait until the server has parsed the good frame before sending the bad one (no sleep race).
-        EXPECT_TRUE(pump_until([&] { return good_messages.load() == 1; }, std::chrono::seconds(5)))
+        EXPECT_TRUE(pump_until([&] { return good_messages.load() == 1; }, std::chrono::seconds(30)))
             << "server never parsed the well-formed frame";
 
         const char bad_json[] = "{this is not json}\0";
@@ -420,14 +420,14 @@ TEST(SessionJson, JsonMalformedResilience) {
         bad_sent.store(true);
 
         // The malformed frame's not_ok() disconnects the session; wait for the server to observe it.
-        EXPECT_TRUE(pump_until([&] { return server.session_disconnected.load(); }, std::chrono::seconds(5)))
+        EXPECT_TRUE(pump_until([&] { return server.session_disconnected.load(); }, std::chrono::seconds(30)))
             << "the malformed frame should tear down the session via not_ok()";
 
         sock.disconnect();
         worker_ok.store(true);
     });
 
-    EXPECT_TRUE(pump_until([&] { return server.session_disconnected.load() && worker_ok.load(); }, std::chrono::seconds(10)))
+    EXPECT_TRUE(pump_until([&] { return server.session_disconnected.load() && worker_ok.load(); }, std::chrono::seconds(60)))
         << "server never saw the session teardown after the malformed frame";
     worker.join();
 
@@ -504,7 +504,7 @@ connect_local_quic_pair(Server &server, Client &client) {
             return server.current_state() == async::quic::endpoint::state::connected
                    && client.current_state() == async::quic::endpoint::state::connected;
         },
-        std::chrono::seconds(5)))
+        std::chrono::seconds(30)))
         << "QUIC handshake did not complete";
 }
 
@@ -535,7 +535,7 @@ TEST(SessionJson, JsonOverQuic) {
             auto *response = client.stream_session(stream.id());
             return response && response->last_json.is_object() && response->last_json.value("message", "") == "hello-json";
         },
-        std::chrono::seconds(5)));
+        std::chrono::seconds(30)));
 
     auto *server_session = server.stream_session(stream.id());
     auto *client_session = client.stream_session(stream.id());

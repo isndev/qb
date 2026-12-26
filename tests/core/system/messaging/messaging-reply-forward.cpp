@@ -698,7 +698,7 @@ public:
         // The answer was published directly if, and only if, the prober sees it while this
         // handler still runs: the markers above leave at the next pass's flush, after it returns,
         // and so would an answer that took the pipe. The bound only ends a failing run.
-        const auto deadline = qb::mono_now() + std::chrono::seconds{5};
+        const auto deadline = qb::mono_now() + std::chrono::seconds{60};
         while (!g_eager_answered.load(std::memory_order_acquire) && qb::mono_now() < deadline)
             std::this_thread::yield();
         g_eager_direct.store(g_eager_answered.load(std::memory_order_acquire), std::memory_order_release);

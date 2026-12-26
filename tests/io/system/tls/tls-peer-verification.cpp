@@ -59,6 +59,7 @@
 #include <thread>
 #include <vector>
 
+#include <openssl/err.h>
 #include <openssl/ssl.h>
 
 #include <gtest/gtest.h>
@@ -98,7 +99,7 @@ public:
                     std::this_thread::sleep_for(2ms);
                     continue;
                 }
-                const auto deadline = std::chrono::steady_clock::now() + 2s;
+                const auto deadline = std::chrono::steady_clock::now() + 30s;
                 while (!server_socket.handshake_complete() && std::chrono::steady_clock::now() < deadline) {
                     if (server_socket.handshake_status() < 0) {
                         break; // peer aborted (e.g. the verifying client rejecting our cert)
@@ -213,6 +214,9 @@ TEST(TlsPeerVerification, SecureByDefaultRejectsSelfSignedAndInsecureOptsOut) {
         const int ret = verifying_client.connect_v4("localhost", port);
         EXPECT_NE(ret, 0) << "secure-by-default client accepted a self-signed certificate (MITM hole)";
         EXPECT_FALSE(verifying_client.handshake_complete());
+        const auto refusal = static_cast<unsigned long>(static_cast<unsigned int>(verifying_client.tls_failure().value()));
+        EXPECT_EQ(ERR_GET_REASON(refusal), SSL_R_CERTIFICATE_VERIFY_FAILED)
+            << "refused for something else than its certificate: " << verifying_client.tls_failure_message();
     }
 
     // 2) set_insecure() client MUST connect to the very same server.

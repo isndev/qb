@@ -65,10 +65,13 @@ using namespace std::chrono_literals;
 using qb::io::test::accept_within;
 using qb::io::test::pump_until;
 using qb::io::test::read_some_within;
-using qb::io::test::reserve_free_tcp_port;
 using qb::io::test::reset_async_context;
 
 namespace {
+
+// A loopback port nobody listens on: a reserved one, which the system hands to no socket that asks for any — a port
+// bound, read and released is another process's as soon as it asks.
+constexpr unsigned short kRefusedPort = 1;
 
 class ConnectorAsyncTest : public ::testing::Test {
 protected:
@@ -185,28 +188,32 @@ TEST_F(ConnectorAsyncTest, ClearWhileConnectInFlightReclaimsConnector) {
 // connect-retry — is what bounds the wait.
 // =============================================================================
 TEST_F(ConnectorAsyncTest, ConnectDeadlineBoundsSlowRefusedConnect) {
-    const auto port = reserve_free_tcp_port();
-    ASSERT_NE(port, 0);
+    const auto port = kRefusedPort;
 
-    std::atomic<bool> done{false};
-    bool              socket_open = true;
-    int               callbacks   = 0;
+    // A stop of this thread makes one connect late whatever its deadline does; a deadline that does not bound the wait
+    // makes every one of them late.
+    auto elapsed = std::chrono::steady_clock::duration::max();
+    for (int round = 0; round < 5 && elapsed >= 1500ms; ++round) {
+        std::atomic<bool> done{false};
+        bool              socket_open = true;
+        int               callbacks   = 0;
 
-    const auto start = std::chrono::steady_clock::now();
-    async::tcp::connect<qb::io::tcp::socket>(
-        uri{"tcp://127.0.0.1:" + std::to_string(port)},
-        [&](qb::io::tcp::socket &&sock) {
-            ++callbacks;
-            socket_open = sock.is_open();
-            done        = true;
-        },
-        300ms); // short deadline — must win against the OS's ~2s refused-latency
+        const auto start = std::chrono::steady_clock::now();
+        async::tcp::connect<qb::io::tcp::socket>(
+            uri{"tcp://127.0.0.1:" + std::to_string(port)},
+            [&](qb::io::tcp::socket &&sock) {
+                ++callbacks;
+                socket_open = sock.is_open();
+                done        = true;
+            },
+            300ms); // short deadline — must win against the OS's ~2s refused-latency
 
-    EXPECT_TRUE(pump_until([&] { return done.load(); }, 5s)) << "connect never completed";
-    const auto elapsed = std::chrono::steady_clock::now() - start;
+        ASSERT_TRUE(pump_until([&] { return done.load(); })) << "connect never completed";
+        elapsed = std::chrono::steady_clock::now() - start;
 
-    EXPECT_EQ(callbacks, 1) << "exactly one completion callback";
-    EXPECT_FALSE(socket_open) << "a refused/deadlined connect must hand back a closed socket";
+        EXPECT_EQ(callbacks, 1) << "exactly one completion callback";
+        EXPECT_FALSE(socket_open) << "a refused/deadlined connect must hand back a closed socket";
+    }
     EXPECT_LT(elapsed, 1500ms) << "the connect deadline must bound the wait below the OS connect-failure latency "
                                   "(took "
                                << std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() << "ms)";
@@ -246,7 +253,7 @@ TEST_F(ConnectorAsyncTest, FreshSocketConnectsAndEchoesByte) {
             }
             done = true;
         },
-        1s);
+        60s);
 
     EXPECT_TRUE(pump_until([&] { return done.load(); })) << "fresh-socket connect callback never delivered";
     EXPECT_TRUE(connected) << "fresh socket connect did not yield an open socket";
@@ -286,7 +293,7 @@ TEST_F(ConnectorAsyncTest, MovedInSocketConnectsAndEchoesByte) {
             }
             done = true;
         },
-        1s);
+        60s);
 
     EXPECT_TRUE(pump_until([&] { return done.load(); })) << "moved-in-socket connect callback never delivered";
     EXPECT_TRUE(connected) << "moved-in socket connect did not yield an open socket";
@@ -308,17 +315,14 @@ TEST_F(ConnectorAsyncTest, MovedInSocketConnectsAndEchoesByte) {
 // be delivered exactly once, from the loop, with a NON-open socket. No server
 // thread is needed — the whole point is that nothing is listening.
 //
-// The target port is reserved via the shared loopback helper (bind :0, read
-// the kernel assignment, close) so it is almost certainly unbound for the
-// brief connect window — and on loopback a connect to an unbound port refuses
-// immediately rather than hanging, keeping this deterministic under a bounded
-// pump. A generous 2s timeout is supplied purely as a backstop; the refusal,
+// The target port is a reserved one nobody listens on, and on loopback a connect
+// to an unbound port refuses immediately rather than hanging, keeping this
+// deterministic under a bounded pump. A generous 2s timeout is supplied purely as a backstop; the refusal,
 // not the deadline, is what completes the connect.
 // =============================================================================
 
 TEST_F(ConnectorAsyncTest, ConnectToUnlistenedPortDeliversClosedSocket) {
-    const auto port = reserve_free_tcp_port();
-    ASSERT_NE(port, 0);
+    const auto port = kRefusedPort;
 
     std::atomic<bool> done{false};
     bool              callback_socket_open = true; // must be flipped to false
@@ -336,12 +340,9 @@ TEST_F(ConnectorAsyncTest, ConnectToUnlistenedPortDeliversClosedSocket) {
     // The pump budget MUST exceed the connect deadline (2s). A refused connect is
     // normally detected promptly via RST, but on Windows the wepoll readiness for a
     // failed connect can occasionally be delayed, so the connector falls back to its
-    // own 2s deadline to deliver the closed socket. With an equal 2s pump budget this
-    // was a photo finish — pump_until could time out at ~2002ms in the same tick the
-    // deadline callback fires (intermittent failure). Giving the pump headroom makes
-    // the test observe the (guaranteed) delivery deterministically; the asserted
-    // contract (one callback, closed socket) is unchanged.
-    EXPECT_TRUE(pump_until([&] { return done.load(); }, 5s)) << "failed-connect callback never delivered";
+    // own 2s deadline to deliver the closed socket; the asserted contract (one
+    // callback, closed socket) is the same either way.
+    EXPECT_TRUE(pump_until([&] { return done.load(); })) << "failed-connect callback never delivered";
     EXPECT_EQ(callbacks, 1) << "connector must deliver its completion callback exactly once";
     EXPECT_FALSE(callback_socket_open) << "a refused connect must hand back a closed socket";
 }
@@ -461,11 +462,10 @@ static_assert(!std::is_copy_constructible_v<qb::io::async::tcp::connect_awaiter<
 // connector's teardown or a deferred delivery left. No deadline: on Windows a refusal can take
 // two seconds to come, and a deadline would answer first.
 TEST_F(ConnectorAsyncTest, ARefusedConnectTellsItsCallbackTheRefusal) {
-    const auto port = reserve_free_tcp_port();
-    ASSERT_NE(port, 0);
-    Told told;
+    const auto port = kRefusedPort;
+    Told       told;
     async::tcp::connect<qb::io::tcp::socket>(uri{"tcp://127.0.0.1:" + std::to_string(port)}, complete_into(told));
-    ASSERT_TRUE(pump_until([&] { return told.called; }, 10s)) << "the refused connect never completed";
+    ASSERT_TRUE(pump_until([&] { return told.called; })) << "the refused connect never completed";
     std::cout << "[ CONNECT  ] refused: the thread's error " << spelled(told.error) << '\n';
     EXPECT_FALSE(told.open);
     EXPECT_EQ(told.error, ECONNREFUSED) << spelled(told.error);
@@ -490,7 +490,7 @@ TEST_F(ConnectorAsyncTest, AConnectToAnEmptyHostReachesNoAddress) {
     const auto port = listener.local_endpoint().port();
     Told       told;
     async::tcp::connect<qb::io::tcp::socket>(uri{"tcp://:" + std::to_string(port)}, complete_into(told));
-    ASSERT_TRUE(pump_until([&] { return told.called; }, 10s)) << "the connect never completed";
+    ASSERT_TRUE(pump_until([&] { return told.called; })) << "the connect never completed";
     EXPECT_FALSE(told.open) << "an empty host reached the loopback listener";
     EXPECT_EQ(told.error, thread_error) << spelled(told.error);
 
@@ -502,7 +502,7 @@ TEST_F(ConnectorAsyncTest, AConnectToAnEmptyHostReachesNoAddress) {
                                                  typed_open   = socket.is_open();
                                                  typed        = code;
                                              });
-    ASSERT_TRUE(pump_until([&] { return typed_called; }, 10s)) << "the typed connect never completed";
+    ASSERT_TRUE(pump_until([&] { return typed_called; })) << "the typed connect never completed";
     EXPECT_FALSE(typed_open) << "an empty host reached the loopback listener";
     EXPECT_EQ(typed, typed_error) << typed.category().name() << " " << typed.value() << " " << typed.message();
 }
@@ -512,8 +512,7 @@ TEST_F(ConnectorAsyncTest, AConnectToAnEmptyHostReachesNoAddress) {
 // empty on failure as before.
 TEST_F(ConnectorAsyncTest, ARefusedConnectIsToldByItsAwaiter) {
     const qb::io::test::coroutine_scope_cleanup cleanup;
-    const auto                                  port = reserve_free_tcp_port();
-    ASSERT_NE(port, 0);
+    const auto                                  port = kRefusedPort;
     for (const bool named : {true, false}) {
         SCOPED_TRACE(named ? "a named awaiter" : "unnamed");
         bool            done = false, engaged = true;
@@ -533,7 +532,7 @@ TEST_F(ConnectorAsyncTest, ARefusedConnectIsToldByItsAwaiter) {
             }
             done = true;
         });
-        ASSERT_TRUE(pump_until([&] { return done; }, 10s)) << "the awaited connect never resumed";
+        ASSERT_TRUE(pump_until([&] { return done; })) << "the awaited connect never resumed";
         EXPECT_FALSE(engaged) << "a refused connect resumed with a socket";
         if (named) {
             EXPECT_EQ(error, std::error_code(ECONNREFUSED, std::system_category())) << error.message();
@@ -546,8 +545,7 @@ TEST_F(ConnectorAsyncTest, ARefusedConnectIsToldByItsAwaiter) {
 // Over several addresses, the error told is that of the attempt that ended the run: the last address's, when every
 // address failed -- an AF_UNIX path nobody listens on (ENOENT) and a refused TCP port (ECONNREFUSED), in both orders.
 TEST_F(ConnectorAsyncTest, AConnectOverSeveralAddressesIsToldTheErrorOfTheAttemptThatEndedIt) {
-    const auto port = reserve_free_tcp_port();
-    ASSERT_NE(port, 0);
+    const auto        port   = kRefusedPort;
     const std::string nobody = "/tmp/qb-cas-" + std::to_string(::getpid()) + ".sock";
     std::error_code   ignored;
     std::filesystem::remove(nobody, ignored);
@@ -558,7 +556,7 @@ TEST_F(ConnectorAsyncTest, AConnectOverSeveralAddressesIsToldTheErrorOfTheAttemp
         Told told;
         async::tcp::connect<qb::io::tcp::socket>(refused_last ? std::vector{unix_path, refused} : std::vector{refused, unix_path},
                                                  std::string{}, complete_into(told));
-        ASSERT_TRUE(pump_until([&] { return told.called; }, 10s)) << "the connect never completed";
+        ASSERT_TRUE(pump_until([&] { return told.called; })) << "the connect never completed";
         std::cout << "[ CONNECT  ] " << (refused_last ? "path, refused: " : "refused, path: ") << spelled(told.error) << '\n';
         EXPECT_FALSE(told.open);
         EXPECT_EQ(told.error, refused_last ? ECONNREFUSED : ENOENT) << spelled(told.error);

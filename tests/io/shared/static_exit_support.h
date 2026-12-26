@@ -115,13 +115,15 @@ struct destroyed_flag {
     }
 };
 
-/// How the stream a raw socket reads ends within `budget`: 0 a clean EOF, 1 a reset, 2 still open.
+/// How the stream a raw socket reads ends within `budget`: 0 a clean EOF, 1 a reset, 2 still open. The budget is a bound
+/// only a hang reaches, and the read is tried once more past it.
 [[nodiscard]] inline int
-stream_end(::socket_type const peer, std::chrono::milliseconds const budget = std::chrono::milliseconds(2000)) {
+stream_end(::socket_type const peer, std::chrono::milliseconds const budget = std::chrono::milliseconds(30000)) {
     static_cast<void>(qb::io::socket::set_nonblocking(peer, true));
     char       chunk[4096];
     const auto deadline = steady::now() + budget;
-    while (steady::now() < deadline) {
+    for (bool last = false; !last;) {
+        last        = steady::now() >= deadline;
         const int n = qb::io::socket::recv(peer, chunk, static_cast<int>(sizeof(chunk)));
         if (n > 0)
             continue;
@@ -293,7 +295,7 @@ public:
     /// holds no connection to read (it accepted none, or closed its end itself). What the relay read itself is
     /// remembered: a reset is reported once by the system, and reads as an EOF from then on.
     [[nodiscard]] int
-    client_end(std::chrono::milliseconds const budget = std::chrono::milliseconds(2000)) {
+    client_end(std::chrono::milliseconds const budget = std::chrono::milliseconds(30000)) {
         if (_client_end >= 0)
             return _client_end;
         if (!_client.is_open())
@@ -335,7 +337,7 @@ private:
 /// Runs the loop without blocking, stepping `peer` between two passes, until `pred()` or the budget.
 template <typename Pred>
 [[nodiscard]] inline bool
-pump_until(relay *const peer, Pred &&pred, std::chrono::milliseconds const budget = std::chrono::milliseconds(10000)) {
+pump_until(relay *const peer, Pred &&pred, std::chrono::milliseconds const budget = std::chrono::milliseconds(30000)) {
     const auto deadline = steady::now() + budget;
     for (;;) {
         if (peer)

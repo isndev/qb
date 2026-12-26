@@ -62,26 +62,32 @@ using namespace std::chrono_literals;
 
 namespace destroyed_in_handler_test {
 
-/// How long a case waits for what must happen: a few loop passes, the bound a loaded host.
-constexpr auto kBound = 5000ms;
+/// How long a case waits for what must happen: a few loop passes, the bound one only a hang reaches.
+constexpr auto kBound = 30s;
 
-/// Runs the loop until `done()`, or `budget`: whether `done()` held.
+/// The passes a wait still runs once its bound has elapsed, and the least a quiet window runs, whatever the clock says:
+/// a thread its host stopped for all of that time has run none in it.
+constexpr int kLeastPasses = 100;
+
+/// Runs the loop until `done()`, or for `kBound` and `kLeastPasses` more, each looked at: whether `done()` held.
 template <typename Pred>
 bool
-run_until(Pred &&done, std::chrono::milliseconds budget = kBound) {
-    const auto deadline = std::chrono::steady_clock::now() + budget;
-    while (!done()) {
-        if (std::chrono::steady_clock::now() >= deadline)
+run_until(Pred &&done) {
+    const auto deadline = std::chrono::steady_clock::now() + kBound;
+    for (int late = 0; !done();) {
+        if (std::chrono::steady_clock::now() >= deadline && ++late > kLeastPasses)
             return false;
         qb::io::async::run(EVRUN_NOWAIT);
     }
     return true;
 }
 
-/// A quiet window of loop passes: what must NOT happen is given this long.
+/// A quiet window of loop passes: what must NOT happen is given this long, and `kLeastPasses` passes at least.
 void
 settle(std::chrono::milliseconds window = 50ms) {
-    static_cast<void>(run_until([] { return false; }, window));
+    const auto deadline = std::chrono::steady_clock::now() + window;
+    for (int pass = 0; pass < kLeastPasses || std::chrono::steady_clock::now() < deadline; ++pass)
+        qb::io::async::run(EVRUN_NOWAIT);
 }
 
 /// What the handlers saw: kept by the case, which outlives every object.
@@ -1591,20 +1597,25 @@ TEST_F(DestroyedInHandler, TheBaseWrittenVirtualInOnMessageWithASecondMessageInT
 TEST_F(DestroyedInHandler, InItsTimerInALoopRunFromTheDestructorOfAProtocolItsDispatchRetired) {
     auto client           = connected<Retiring>();
     client->hooks.message = [&] {
+        client->setTimeout(30ms);  // armed here: a timer armed before the message is sent may fire before it is read
         client->clear_protocols(); // under the dispatch: retired, ended once the read pass returns
     };
+    bool in_the_destructor = false, fired_there = false;
     client->hooks.timer = [&] {
+        fired_there = in_the_destructor;
         client.reset(); // its own timer: a handler, fired in the loop the destructor runs
     };
     protocol_destroyed = [&] {
+        in_the_destructor = true;
         static_cast<void>(run_until([&] { return client == nullptr; }));
+        in_the_destructor = false;
     };
-    client->setTimeout(30ms);
     peer.send("x\n");
     ASSERT_TRUE(run_until([&] { return client == nullptr; })) << "never destroyed";
     settle();
     EXPECT_EQ(tally.messages, 1);
     EXPECT_EQ(tally.timers, 1);
+    EXPECT_TRUE(fired_there) << "the timer did not fire in the loop the destructor runs: the case proves nothing";
     EXPECT_EQ(tally.eofs, 0) << "a handler of the dispatch that destroyed it ran";
     EXPECT_EQ(tally.disconnected, 0);
     EXPECT_EQ(tally.disposed, 0);

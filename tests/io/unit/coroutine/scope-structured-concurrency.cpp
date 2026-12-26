@@ -800,18 +800,24 @@ TEST_F(ScopeStructuredConcurrency, RepeatWhileStopsOnCancelToken) {
     EXPECT_TRUE(pump_until([&] { return done.load(); })) << "repeat_while (cancel) coordinator never finished";
 }
 
+// The counts are read once one worker is KNOWN to have ended -- join_any() answers it -- and the other KNOWN not to:
+// its gate is opened after the read.
 TEST_F(ScopeStructuredConcurrency, TotalCountVsActiveCount) {
+    const gate        ends = make_gate(), stays = make_gate();
+    std::atomic<int>  parked{0};
     std::atomic<bool> done{false};
-    coro_scheduler().spawn([&]() -> task<void> {
+    coro_scheduler().spawn([&, ends, stays]() -> task<void> {
         coroutine_scope scope;
-        scope.spawn(sleep_worker(10ms));
-        scope.spawn(sleep_worker(200ms));
+        scope.spawn(gated_worker(ends, &parked));
+        scope.spawn(gated_worker(stays, &parked));
         EXPECT_EQ(scope.total_count(), 2u);
         EXPECT_EQ(scope.active_count(), 2u);
-        co_await sleep(50ms);
+        (void) ends->try_send(1);
+        (void) co_await scope.join_any();
         EXPECT_EQ(scope.total_count(), 2u) << "total_count counts every spawned task, completed or not";
-        EXPECT_LE(scope.active_count(), 2u);
+        EXPECT_EQ(scope.active_count(), 1u) << "active_count counts the tasks that have not ended";
         scope.cancel_all();
+        (void) stays->try_send(1);
         co_await scope.join_all();
         done.store(true);
     });

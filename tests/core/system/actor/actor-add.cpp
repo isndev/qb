@@ -50,6 +50,7 @@
 #include <qb/main.h>
 
 #include "qb_test_private_member.h"
+#include "../../shared/InitFixtures.h"
 #include "../../../io/shared/quiet_log.h"
 
 // The tests' door to a core's id pool: CoreInitializer's private members read through qb_test_private_member.h's doors, opened
@@ -2015,6 +2016,7 @@ public:
 };
 
 TEST(AddActor, ConstructorCreatedSuspendedChildHasOneInitAndCoherentReadiness) {
+    const qb::test::ScopedDeadline an_init_may_take_long(600'000'000'000ull); // the gate ends the init, however slow the host
     for (bool succeeds : {true, false}) {
         SCOPED_TRACE(succeeds ? "constructor child activates" : "constructor child fails after release");
         const auto probe = std::make_shared<ConstructorGateProbe>(succeeds);

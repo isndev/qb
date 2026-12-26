@@ -3952,9 +3952,10 @@ std::size_t g_dispatched_by_the_destructors_loop = 0u;
 /// The loop, run by a destructor until it has dispatched something -- the readiness of the octets that are waiting.
 void
 run_the_loop_from_a_destructor_until_it_dispatches() {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-    while (g_dispatched_by_the_destructors_loop == 0u && std::chrono::steady_clock::now() < deadline)
+    const auto deadline = std::chrono::steady_clock::now() + qb::io::test::kLoopbackWaitBudget;
+    do
         g_dispatched_by_the_destructors_loop += static_cast<std::size_t>(qb::io::async::run(EVRUN_NOWAIT));
+    while (g_dispatched_by_the_destructors_loop == 0u && std::chrono::steady_clock::now() < deadline);
 }
 
 /// The destructor installs a successor and runs the loop -- octets are waiting: a readability is refused --, then

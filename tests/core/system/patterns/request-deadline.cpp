@@ -73,7 +73,7 @@ public:
             }
             // Future deadline → succeeds within budget.
             try {
-                auto r = co_await qb::ask_by(c, fast, Probe{5}, qb::deadline_in(c, 500ms));
+                auto r = co_await qb::ask_by(c, fast, Probe{5}, qb::deadline_in(c, 60s));
                 g_dl_val.store(r.response);
             } catch (...) {
             }

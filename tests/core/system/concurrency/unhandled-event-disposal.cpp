@@ -127,7 +127,10 @@ TEST(UnhandledEventDisposal, EventWithNoSubscriberStillDisposesItsPayload) {
         main.addActor<Receiver>(0);
         main.addActor<Sender>(0); // same core: pure local pipe, no mailbox involved
         main.start();
-        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        // The last event pushed is a handled one: once it has been, each unhandled one before it has been met.
+        const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (g_handled.load() < 1000 && std::chrono::steady_clock::now() < give_up)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         qb::Main::stop();
         main.join();
     }

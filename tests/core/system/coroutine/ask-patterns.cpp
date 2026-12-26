@@ -54,6 +54,9 @@
 using namespace qb;
 using namespace std::chrono_literals;
 
+/// The timeout of an ask that is answered: only a hang reaches it. The silent peers keep a short one.
+constexpr auto kAnswered = 60s;
+
 // Typed exchange: request carries `key`, the base `Request<int>` carries `response`.
 // (Avoid naming a field `id` — that would shadow the Event base's type-id field.)
 struct Quote : public qb::Request<int> {
@@ -171,7 +174,7 @@ public:
         registerEvent<PatternsDone>(*this);
         auto mkt = _market;
         spawn([mkt](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            auto q       = co_await qb::ask(ctx, mkt, Quote{21}, 500ms);
+            auto q       = co_await qb::ask(ctx, mkt, Quote{21}, kAnswered);
             g_typed_resp = q.response; // filled by qb::answer(*this, ): 21 * 2
             ctx.push<PatternsDone>();
         });
@@ -219,7 +222,7 @@ public:
         registerEvent<PatternsDone>(*this);
         auto markets = _markets;
         spawn([markets](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            auto replies = co_await qb::ask_all(ctx, markets, Quote{10}, 500ms);
+            auto replies = co_await qb::ask_all(ctx, markets, Quote{10}, kAnswered);
             int  sum     = 0;
             for (auto const &r : replies)
                 sum += r.response; // each: 10 * 2 = 20
@@ -345,7 +348,7 @@ public:
         spawn([markets](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             // The latched slow market never emits its reply (no ReleaseSlow is ever sent), so ask_any
             // can only resolve on the fast market — "fastest wins" holds by construction, not timing.
-            auto winner = co_await qb::ask_any(ctx, markets, Quote{10}, 500ms);
+            auto winner = co_await qb::ask_any(ctx, markets, Quote{10}, kAnswered);
             g_any_resp  = winner.response; // fast market: 10 * 2 = 20 (latched slow would be 30)
             qb::Main::stop();
         });
@@ -459,8 +462,8 @@ public:
         auto markets = _markets;
         spawn([markets](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             try {
-                co_await qb::ask_all(ctx, markets, Quote{1}, 5s); // long timeout — we are killed first
-                g_all_completed = true;                           // MUST NOT run (cancelled mid-gather)
+                co_await qb::ask_all(ctx, markets, Quote{1}, 60s); // long timeout — we are killed first
+                g_all_completed = true;                            // MUST NOT run (cancelled mid-gather)
             } catch (const qb::io::async::cancelled_error &) {
                 g_all_cancelled = true; // proof: killed mid-gather, not timed out
             }
@@ -533,7 +536,7 @@ public:
         registerEvent<Quote>(*this);
         auto mkt = _market;
         spawn([mkt](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            auto up          = co_await qb::ask(ctx, mkt, Quote{5}, 500ms);
+            auto up          = co_await qb::ask(ctx, mkt, Quote{5}, kAnswered);
             g_relay_upstream = up.response; // market: 5 * 2 = 10
             if (g_guard_done.fetch_add(1) == 1)
                 qb::Main::stop();
@@ -559,7 +562,7 @@ public:
         registerEvent<Quote>(*this);
         auto relay = _relay;
         spawn([relay](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            auto r        = co_await qb::ask(ctx, relay, Quote{3}, 500ms);
+            auto r        = co_await qb::ask(ctx, relay, Quote{3}, kAnswered);
             g_client_resp = r.response; // relay answered: 3 * 100 = 300
             if (g_guard_done.fetch_add(1) == 1)
                 qb::Main::stop();
@@ -673,13 +676,15 @@ public:
 // Reserve -> (register Release compensation) -> Charge. If Charge fails, the saga
 // rolls back by asking Release.
 class SagaClient : public qb::Actor {
-    qb::ActorId _inv;
-    qb::ActorId _pay;
+    qb::ActorId  _inv;
+    qb::ActorId  _pay;
+    qb::duration _charge_timeout;
 
 public:
-    SagaClient(qb::ActorId inv, qb::ActorId pay)
+    SagaClient(qb::ActorId inv, qb::ActorId pay, qb::duration charge_timeout)
         : _inv(inv)
-        , _pay(pay) {}
+        , _pay(pay)
+        , _charge_timeout(charge_timeout) {}
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<Reserve>(*this);
@@ -687,12 +692,13 @@ public:
         registerEvent<Release>(*this);
         auto inv = _inv;
         auto pay = _pay;
-        spawn([inv, pay](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+        auto due = _charge_timeout;
+        spawn([inv, pay, due](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             try {
-                co_await qb::run_saga(ctx, [inv, pay](qb::ScopedCoroContext ctx, qb::SagaScope &saga) -> qb::io::async::task<void> {
-                    co_await qb::ask(ctx, inv, Reserve{1}, 500ms);
-                    saga.on_compensate([ctx, inv]() -> qb::io::async::task<void> { co_await qb::ask(ctx, inv, Release{1}, 500ms); });
-                    co_await qb::ask(ctx, pay, Charge{99}, 40ms);
+                co_await qb::run_saga(ctx, [inv, pay, due](qb::ScopedCoroContext ctx, qb::SagaScope &saga) -> qb::io::async::task<void> {
+                    co_await qb::ask(ctx, inv, Reserve{1}, kAnswered);
+                    saga.on_compensate([ctx, inv]() -> qb::io::async::task<void> { co_await qb::ask(ctx, inv, Release{1}, kAnswered); });
+                    co_await qb::ask(ctx, pay, Charge{99}, due);
                 });
                 g_saga_ok = true; // reached only if every step succeeded
             } catch (const qb::io::async::timeout_error &) {
@@ -721,7 +727,7 @@ TEST(ActorAskPatterns, SagaCompensatesOnStepFailure) {
     qb::Main main;
     auto     inv = main.addActor<Inventory>(0);
     auto     pay = main.addActor<PaymentSilent>(0); // Charge times out
-    main.addActor<SagaClient>(0, inv, pay);
+    main.addActor<SagaClient>(0, inv, pay, 40ms);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -735,7 +741,7 @@ TEST(ActorAskPatterns, SagaHappyPathRunsNoCompensation) {
     qb::Main main;
     auto     inv = main.addActor<Inventory>(0);
     auto     pay = main.addActor<PaymentOk>(0); // Charge succeeds
-    main.addActor<SagaClient>(0, inv, pay);
+    main.addActor<SagaClient>(0, inv, pay, kAnswered);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -762,12 +768,12 @@ public:
         spawn([inv, pay](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             try {
                 co_await qb::run_saga(ctx, [inv, pay](qb::ScopedCoroContext ctx, qb::SagaScope &saga) -> qb::io::async::task<void> {
-                    co_await qb::ask(ctx, inv, Reserve{1}, 500ms);
+                    co_await qb::ask(ctx, inv, Reserve{1}, kAnswered);
                     saga.on_compensate([]() -> qb::io::async::task<void> {
                         g_comp_order.push_back(1);
                         co_return;
                     });
-                    co_await qb::ask(ctx, inv, Reserve{2}, 500ms);
+                    co_await qb::ask(ctx, inv, Reserve{2}, kAnswered);
                     saga.on_compensate([]() -> qb::io::async::task<void> {
                         g_comp_order.push_back(2);
                         co_return;
@@ -845,11 +851,11 @@ public:
         spawn([inv, pay](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             try {
                 co_await qb::run_saga(ctx, [inv, pay](qb::ScopedCoroContext ctx, qb::SagaScope &saga) -> qb::io::async::task<void> {
-                    co_await qb::ask(ctx, inv, Reserve{1}, 500ms); // step 1 succeeds (sets g_reserved)
+                    co_await qb::ask(ctx, inv, Reserve{1}, kAnswered); // step 1 succeeds (sets g_reserved)
                     saga.on_compensate([ctx, inv]() -> qb::io::async::task<void> {
-                        co_await qb::ask(ctx, inv, Release{1}, 500ms); // must NOT run on cancel
+                        co_await qb::ask(ctx, inv, Release{1}, kAnswered); // must NOT run on cancel
                     });
-                    co_await qb::ask(ctx, pay, Charge{99}, 5s); // long wait — we are killed here
+                    co_await qb::ask(ctx, pay, Charge{99}, 60s); // long wait — we are killed here
                 });
                 g_cancel_ok = true; // unreachable: run_saga re-throws the cancellation
             } catch (const qb::io::async::cancelled_error &) {
@@ -923,9 +929,9 @@ public:
         spawn([inv, pay](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             try {
                 co_await qb::run_saga(ctx, [inv, pay](qb::ScopedCoroContext ctx, qb::SagaScope &saga) -> qb::io::async::task<void> {
-                    co_await qb::ask(ctx, inv, Reserve{1}, 500ms);
+                    co_await qb::ask(ctx, inv, Reserve{1}, kAnswered);
                     saga.on_compensate([ctx, inv]() -> qb::io::async::task<void> {
-                        co_await qb::ask(ctx, inv, Release{1}, 500ms); // comp[0] — real undo
+                        co_await qb::ask(ctx, inv, Release{1}, kAnswered); // comp[0] — real undo
                         g_comp0_ran = true;
                     });
                     saga.on_compensate([]() -> qb::io::async::task<void> {
@@ -1086,10 +1092,10 @@ public:
             [operation_context, target, fast = _fast_peer, how = _ending, out = &_out](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
                 try {
                     if (how == ending::winner) {
-                        out->winner = (co_await qb::ask_any(operation_context, {target, fast}, Exchange{}, 5s)).response;
+                        out->winner = (co_await qb::ask_any(operation_context, {target, fast}, Exchange{}, 60s)).response;
                         out->result = "winner";
                     } else {
-                        (void) co_await qb::ask(operation_context, target, Exchange{}, how == ending::timeout ? 1ms : 5s);
+                        (void) co_await qb::ask(operation_context, target, Exchange{}, how == ending::timeout ? 1ms : 60s);
                         out->result = "unexpected reply";
                     }
                 } catch (qb::io::async::timeout_error const &) {

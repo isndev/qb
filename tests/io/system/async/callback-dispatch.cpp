@@ -255,7 +255,7 @@ TEST_F(CallbackDispatchTest, DeferFromWithinDeferWaitsForTheNextTurn) {
                 });
             },
             1ms);
-        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        const auto deadline = std::chrono::steady_clock::now() + 30s;
         while (stage.load() == 0 && std::chrono::steady_clock::now() < deadline)
             async::listener::current.run(EVRUN_NOWAIT);
         ASSERT_EQ(stage.load(), 1) << "the run() call that ran the deferred callback also ran the defer it queued: one public call "
@@ -271,7 +271,7 @@ TEST_F(CallbackDispatchTest, DeferFromWithinDeferWaitsForTheNextTurn) {
         async::listener::current.run(EVRUN_NOWAIT);
         ASSERT_EQ(fed.stage.load(), 1) << "a handler run on entry to the loop: the run() call that ran its deferred callback also ran "
                                           "the defer that callback queued";
-        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        const auto deadline = std::chrono::steady_clock::now() + 30s;
         while (fed.stage.load() != 2 && std::chrono::steady_clock::now() < deadline)
             async::listener::current.run(EVRUN_NOWAIT);
         EXPECT_EQ(fed.stage.load(), 2) << "the nested defer never ran on a later turn";
@@ -322,7 +322,7 @@ TEST_F(CallbackDispatchTest, ABlockingTurnLeavesANestedDeferToTheNextCall) {
             });
         },
         1ms);
-    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
     while (stage.load() == 0 && std::chrono::steady_clock::now() < deadline)
         async::listener::current.run(EVRUN_ONCE); // blocks until the timer fires
     ASSERT_EQ(stage.load(), 1) << "the blocking run() call that ran the deferred callback also ran the defer it queued";

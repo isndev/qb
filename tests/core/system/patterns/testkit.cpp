@@ -300,6 +300,8 @@ struct Stall : qb::Event {
 
 class Staller : public qb::Actor {
 public:
+    static inline std::atomic<steady::rep> s_began{0}; ///< when the last stall began
+
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<Stall>(*this);
@@ -307,6 +309,7 @@ public:
     }
     void
     on(Stall const &s) {
+        s_began.store(steady::now().time_since_epoch().count());
         std::this_thread::sleep_for(s.held);
     }
 };
@@ -477,22 +480,30 @@ a_request_deadline_is_armed() {
 }
 
 /// A quiet window of 100 ms on a probe of `probe_core` whose core stalls 600 ms while the expectation waits on it. No
-/// bound on the time the case takes: the window's answer is all it asserts, and a host that stalls elsewhere -- before
-/// the stall is sent, the window over already -- makes the case prove less, never fail.
+/// bound on the time the case takes: the window's answer is what it asserts. A run whose host stalls elsewhere -- before
+/// the stall is sent, the window over already -- proves nothing, and is made again, five times at most.
 void
 a_quiet_window_holds_through_a_stall_of_the_probes_core(qb::CoreId probe_core) {
-    qb::test::TestKit kit;
-    const auto        probe   = kit.probe<Filled>(probe_core);
-    const auto        staller = kit.add<Staller>(probe_core);
-    const auto        run     = kit.run(
-        [probe, staller](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            auto [quiet, stalled] = co_await qb::io::async::when_all(qb::test::expect_none<Filled>(ctx, probe, 100ms),
-                                                                     stall_once_the_window_runs(ctx, probe, staller, 600ms));
-            (void) stalled;
-            EXPECT_TRUE(quiet) << "a quiet window answered late by a live probe was read as an arrival";
-        },
-        30s);
-    EXPECT_TRUE(run) << run.describe();
+    bool stalled_in_the_window = false;
+    for (int i = 0; i < 5 && !stalled_in_the_window; ++i) {
+        qb::test::TestKit kit;
+        const auto        asked = std::make_shared<steady::time_point>();
+        Staller::s_began.store(steady::duration::max().count()); // no stall yet
+        const auto probe   = kit.probe<Filled>(probe_core);
+        const auto staller = kit.add<Staller>(probe_core);
+        const auto run     = kit.run(
+            [probe, staller, asked](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+                *asked                = steady::now();
+                auto [quiet, stalled] = co_await qb::io::async::when_all(qb::test::expect_none<Filled>(ctx, probe, 100ms),
+                                                                         stall_once_the_window_runs(ctx, probe, staller, 600ms));
+                (void) stalled;
+                EXPECT_TRUE(quiet) << "a quiet window answered late by a live probe was read as an arrival";
+            },
+            30s);
+        ASSERT_TRUE(run) << run.describe();
+        stalled_in_the_window = steady::time_point(steady::duration(Staller::s_began.load())) - *asked < 100ms;
+    }
+    EXPECT_TRUE(stalled_in_the_window) << "no run had its stall begin inside the window";
 }
 
 /// A turn of the caller's core, by a round trip to `local`, a probe of `Cancelled` beside it: what the caller pushed
@@ -1510,7 +1521,7 @@ TEST(TestKit, RunRegistersTheExchangesTheScenarioAsksOtherActorsWith) {
         qb::test::TestKit kit;
         const auto        quoter = kit.add<Quoter>(0);
         const auto        run    = kit.run<Quote>([quoter](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            const auto q = co_await qb::ask(ctx, quoter, Quote{21}, 2s);
+            const auto q = co_await qb::ask(ctx, quoter, Quote{21}, 60s); // answered: the run's watchdog is the bound
             EXPECT_EQ(q.response, 42);
         });
         EXPECT_TRUE(run) << run.describe();
@@ -2396,19 +2407,26 @@ TEST(TestKit, AProbeThatStopsWithItsEngineSaysNothing) {
     // tried, and withdrawn -- reached a driver reaped in the same pass: a dead letter of the kit's own exchange in
     // every run a watchdog ended, handed to the test's dead-letter handler, and a scenario whose core read that answer
     // before the stop was reported as having thrown it.
-    std::atomic<int>  letters{0};
-    qb::test::TestKit kit;
-    const auto        probe = kit.probe<Filled>(0);
-    kit.engine().core(0).setDeadLetterHandler([&letters](qb::DeadLetter const &) { ++letters; });
-    const auto run = kit.run(
-        [probe](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            (void) co_await qb::test::expect<Filled>(ctx, probe, std::chrono::hours(1));
-        },
-        200ms);
-    EXPECT_FALSE(run);
-    EXPECT_TRUE(run.timed_out);
-    EXPECT_FALSE(run.completed);
-    EXPECT_FALSE(run.error) << run.describe();
+    // A run whose watchdog fires before the scenario has taken its first step proves nothing: it is made again, five
+    // times at most.
+    std::atomic<int> letters{0};
+    const auto       began = std::make_shared<std::atomic<bool>>(false);
+    for (int i = 0; i < 5 && !began->load(); ++i) {
+        qb::test::TestKit kit;
+        const auto        probe = kit.probe<Filled>(0);
+        kit.engine().core(0).setDeadLetterHandler([&letters](qb::DeadLetter const &) { ++letters; });
+        const auto run = kit.run(
+            [probe, began](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+                began->store(true);
+                (void) co_await qb::test::expect<Filled>(ctx, probe, std::chrono::hours(1));
+            },
+            200ms);
+        EXPECT_FALSE(run);
+        EXPECT_TRUE(run.timed_out);
+        EXPECT_FALSE(run.completed);
+        EXPECT_FALSE(run.error) << run.describe();
+    }
+    EXPECT_TRUE(began->load()) << "no scenario began";
     EXPECT_EQ(letters.load(), 0) << "a run the watchdog ended left dead letters the test did not send";
 }
 
@@ -2799,21 +2817,27 @@ TEST(TestKit, AScenarioThatEndsAfterTheWatchdogDecidedIsNotReportedCompleted) {
     // core's mailbox, ahead of the stop: the scenario resumes, returns, and a run that had `timed_out` was reported
     // `completed` too -- by which of the two its core read first. The watchdog's verdict is the run's. The hold ends
     // when the engine is told to stop, heard on the probe's core: after the answer left it, never before the verdict.
-    qb::test::TestKit kit;
-    const auto        latch  = std::make_shared<Latch>();
-    const auto        probe  = kit.probe<Filled>(1);
-    const auto        holder = kit.add<Holder>(0, latch);
-    (void) kit.add<Releaser>(1, latch);
-    const auto run = kit.run(
-        [probe, holder](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            auto [filled, held] = co_await qb::io::async::when_all(qb::test::expect<Filled>(ctx, probe, std::chrono::hours(1)),
-                                                                   fill_then_hold(ctx, probe, holder));
-            (void) held;
-            EXPECT_EQ(filled ? filled->qty : -1, 7);
-        },
-        200ms);
-    EXPECT_FALSE(run);
-    EXPECT_TRUE(run.timed_out) << run.describe();
-    EXPECT_FALSE(run.completed) << "a scenario that returned after the watchdog had decided was reported as run to its end";
-    EXPECT_FALSE(run.error) << run.describe();
+    // A run whose watchdog fires before the hold proves nothing: it is made again, five times at most.
+    bool held = false;
+    for (int i = 0; i < 5 && !held; ++i) {
+        qb::test::TestKit kit;
+        const auto        latch  = std::make_shared<Latch>();
+        const auto        probe  = kit.probe<Filled>(1);
+        const auto        holder = kit.add<Holder>(0, latch);
+        (void) kit.add<Releaser>(1, latch);
+        const auto run = kit.run(
+            [probe, holder](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+                auto [filled, sent] = co_await qb::io::async::when_all(qb::test::expect<Filled>(ctx, probe, std::chrono::hours(1)),
+                                                                       fill_then_hold(ctx, probe, holder));
+                (void) sent;
+                EXPECT_EQ(filled ? filled->qty : -1, 7);
+            },
+            200ms);
+        EXPECT_FALSE(run);
+        EXPECT_TRUE(run.timed_out) << run.describe();
+        EXPECT_FALSE(run.completed) << "a scenario that returned after the watchdog had decided was reported as run to its end";
+        EXPECT_FALSE(run.error) << run.describe();
+        held = latch->held.load();
+    }
+    EXPECT_TRUE(held) << "no run held the scenario's core before its watchdog fired";
 }

@@ -95,12 +95,12 @@ public:
             Charge c1;
             c1.idempotency_key = k1;
             c1.amount          = a1;
-            auto r1            = co_await qb::ask(c, bank, c1, 1s);
+            auto r1            = co_await qb::ask(c, bank, c1, 60s);
             g_idem_r1.store(r1.response);
             Charge c2;
             c2.idempotency_key = k2;
             c2.amount          = a2;
-            auto r2            = co_await qb::ask(c, bank, c2, 1s);
+            auto r2            = co_await qb::ask(c, bank, c2, 60s);
             g_idem_r2.store(r2.response);
             g_idem_ran.store(true);
             qb::Main::stop(); // event-driven: stop the instant both round-trips complete

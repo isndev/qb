@@ -146,11 +146,10 @@ TEST_F(FramedRoundtripTest, VarintBinaryEchoRoundTrip) {
             client << Protocol::Header(LONG_PAYLOAD.size()).view() << LONG_PAYLOAD;
             client << Protocol::Header(0).view(); // the empty payload: a one-byte frame
         }
-        (void) qb::io::test::pump_until([] { return g_server_frames.load() >= EXPECTED_FRAMES && g_client_frames.load() >= EXPECTED_FRAMES; },
-                                        5s);
+        (void) qb::io::test::pump_until([] { return g_server_frames.load() >= EXPECTED_FRAMES && g_client_frames.load() >= EXPECTED_FRAMES; });
     });
 
-    EXPECT_TRUE(pump_until([] { return g_server_frames.load() >= EXPECTED_FRAMES && g_client_frames.load() >= EXPECTED_FRAMES; }, 5s))
+    EXPECT_TRUE(pump_until([] { return g_server_frames.load() >= EXPECTED_FRAMES && g_client_frames.load() >= EXPECTED_FRAMES; }))
         << "varint round-trip did not complete";
     client_thread.join();
 
@@ -233,10 +232,10 @@ TEST_F(FramedRoundtripTest, NetstringEchoRoundTrip) {
         const std::string_view message{NETSTRING_MESSAGE};
         for (std::size_t i = 0; i < ITERATIONS; ++i)
             client << Protocol::Header(message.size()).view() << message << Protocol::end;
-        (void) qb::io::test::pump_until([] { return g_server_frames.load() >= ITERATIONS && g_client_frames.load() >= ITERATIONS; }, 5s);
+        (void) qb::io::test::pump_until([] { return g_server_frames.load() >= ITERATIONS && g_client_frames.load() >= ITERATIONS; });
     });
 
-    EXPECT_TRUE(pump_until([] { return g_server_frames.load() >= ITERATIONS && g_client_frames.load() >= ITERATIONS; }, 5s))
+    EXPECT_TRUE(pump_until([] { return g_server_frames.load() >= ITERATIONS && g_client_frames.load() >= ITERATIONS; }))
         << "netstring round-trip did not complete";
     client_thread.join();
 

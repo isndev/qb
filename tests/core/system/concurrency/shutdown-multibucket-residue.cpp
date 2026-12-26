@@ -175,8 +175,17 @@ TEST(ShutdownMultibucketResidue, TeardownSweepHandlesAWrapStraddlingEvent) {
             main.addActor<FloodActor>(1);
             main.start();
 
-            // Let the flood saturate the sink's mailbox and wrap its ring many times.
+            // Let the flood saturate the sink's mailbox and wrap its ring many times: some ten thousand events received,
+            // and a burst at least still on its way.
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            for (;;) {
+                const auto received = g_received.load(std::memory_order_relaxed); // read first: it only grows towards g_pushed
+                if ((received >= 10'000 && g_pushed.load(std::memory_order_relaxed) >= received + 1500)
+                    || std::chrono::steady_clock::now() >= give_up)
+                    break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
             qb::Main::stop();
             main.join();
             EXPECT_FALSE(main.hasError()) << "iteration " << it;

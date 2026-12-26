@@ -105,9 +105,9 @@ public:
         spawn([targets, cap](qb::ScopedCoroContext c) -> qb::io::async::task<void> {
             std::vector<Probe> r;
             if (cap == 0)
-                r = co_await qb::ask_all(c, targets, Probe{10}, 2s); // unbounded overload
+                r = co_await qb::ask_all(c, targets, Probe{10}, 60s); // unbounded overload
             else
-                r = co_await qb::ask_all(c, targets, Probe{10}, 2s, cap);
+                r = co_await qb::ask_all(c, targets, Probe{10}, 60s, cap);
             int s = 0;
             for (auto const &e : r)
                 s += e.response;

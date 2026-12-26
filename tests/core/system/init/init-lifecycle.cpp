@@ -96,8 +96,8 @@ public:
     qb::io::async::task<bool>
     onInit() override {
         g_started.store(true);
-        co_await context().sleep(500ms); // cancelled by the kill long before this elapses
-        g_init_finished.store(true);     // must NOT be reached
+        co_await context().sleep(60s); // cancelled by the kill long before this elapses
+        g_init_finished.store(true);   // must NOT be reached
         co_return true;
     }
     ~LongInitActor() override {
@@ -121,6 +121,7 @@ public:
 };
 
 TEST(InitLifecycle, KillDuringInitCancelsAndDestroysCleanly) {
+    ScopedDeadline const dl(600'000'000'000ull); // nothing but the kill may end the init
     g_started.store(false);
     g_init_finished.store(false);
     g_destroyed.store(false);
@@ -558,6 +559,7 @@ public:
 };
 
 TEST(InitLifecycle, MultiSuspensionChain) {
+    ScopedDeadline const dl(600'000'000'000ull); // the three sleeps end the init, however slow the host
     g_chain_steps.store(0);
     qb::Main main;
     main.addActor<MultiSuspendInit>(0);

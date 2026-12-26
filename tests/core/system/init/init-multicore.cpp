@@ -43,6 +43,9 @@ using qb::test::Tick;
 
 namespace {
 
+// An init waits here for a condition, however slow the host: the bound on an init is init-deadline.cpp's subject.
+[[maybe_unused]] const qb::test::ScopedDeadline kInitsMayTakeLong{600'000'000'000ull};
+
 // ===========================================================================
 // Cross-core unicast burst to an Activating actor → stashed remotely, replayed FIFO.
 // ===========================================================================
@@ -62,7 +65,7 @@ public:
     onInit() override {
         registerEvent<Tick>(*this);
         registerEvent<InitGateBarrier>(*this);
-        const auto deadline = qb::mono_now() + 2s;
+        const auto deadline = qb::mono_now() + 60s;
         while (!_barrier && qb::mono_now() < deadline)
             co_await context().sleep(1ms);
         if (!_barrier)
@@ -131,8 +134,8 @@ public:
     qb::io::async::task<bool>
     onInit() override {
         g_xck_started.store(true);
-        co_await context().sleep(500ms); // cancelled by the cross-core kill long before this elapses
-        g_xck_done.store(true);          // must NOT happen
+        co_await context().sleep(60s); // cancelled by the cross-core kill long before this elapses
+        g_xck_done.store(true);        // must NOT happen
         co_return true;
     }
     ~XCoreLong() override {

@@ -67,9 +67,14 @@
 #include <qb/io/tcp/listener.h>
 #include <qb/main.h>
 
+#include "../../shared/InitFixtures.h"
+
 using namespace std::chrono_literals;
 
 namespace init_io_awaiters_test {
+
+// An init waits here for a condition, however slow the host: the bound on an init is init-deadline.cpp's subject.
+[[maybe_unused]] const qb::test::ScopedDeadline kInitsMayTakeLong{600'000'000'000ull};
 
 // Observed from inside the actors, read after join(). `resumed` is the whole question: the
 // defect left it 0 while `connected` (the peer's view) was already 1.
@@ -148,7 +153,7 @@ public:
     qb::io::async::task<bool>
     onInit() final {
         // FIRST suspension of onInit, and an awaiter that caches its scheduler.
-        auto socket = co_await qb::io::async::tcp::connect<qb::io::transport::tcp>(qb::io::uri{_uri}, 5s);
+        auto socket = co_await qb::io::async::tcp::connect<qb::io::transport::tcp>(qb::io::uri{_uri}, 60s);
         g_resumed.fetch_add(1, std::memory_order_relaxed);
         if (socket && socket->is_open())
             g_socket_open.fetch_add(1, std::memory_order_relaxed);
@@ -218,7 +223,7 @@ public:
         // Capture by VALUE and talk back only through the context: the actor may be gone by the
         // time this resumes. `push` targets the spawning actor's own id.
         spawn([u](auto ctx) -> qb::io::async::task<void> {
-            auto socket = co_await qb::io::async::tcp::connect<qb::io::transport::tcp>(qb::io::uri{u}, 5s);
+            auto socket = co_await qb::io::async::tcp::connect<qb::io::transport::tcp>(qb::io::uri{u}, 60s);
             g_resumed.fetch_add(1, std::memory_order_relaxed);
             if (socket && socket->is_open())
                 g_socket_open.fetch_add(1, std::memory_order_relaxed);
@@ -269,7 +274,7 @@ TEST(InitIoAwaiters, ConnectInInitResumes) {
 
     qb::Main main;
     main.addActor<ConnectInInitActor>(0, port.uri());
-    main.addActor<WatchdogActor>(1, qb::duration{15s});
+    main.addActor<WatchdogActor>(1, qb::duration{60s});
     main.start();
     main.join();
 
@@ -285,7 +290,7 @@ TEST(InitIoAwaiters, SleepInInitResumes) {
 
     qb::Main main;
     main.addActor<SleepInInitActor>(0);
-    main.addActor<WatchdogActor>(1, qb::duration{15s});
+    main.addActor<WatchdogActor>(1, qb::duration{60s});
     main.start();
     main.join();
 
@@ -297,7 +302,7 @@ TEST(InitIoAwaiters, ZeroSleepInFirstInitResumes) {
 
     qb::Main main;
     main.addActor<SleepInInitActor>(0, qb::duration::zero());
-    main.addActor<WatchdogActor>(1, qb::duration{15s});
+    main.addActor<WatchdogActor>(1, qb::duration{60s});
     main.start();
     main.join();
 
@@ -309,7 +314,7 @@ TEST(InitIoAwaiters, NegativeSleepInFirstInitResumes) {
 
     qb::Main main;
     main.addActor<SleepInInitActor>(0, qb::duration{-1ms});
-    main.addActor<WatchdogActor>(1, qb::duration{15s});
+    main.addActor<WatchdogActor>(1, qb::duration{60s});
     main.start();
     main.join();
 
@@ -321,7 +326,7 @@ TEST(InitIoAwaiters, InlineCallbackInFirstInitResumes) {
 
     qb::Main main;
     main.addActor<InlineCallbackInInitActor>(0);
-    main.addActor<WatchdogActor>(1, qb::duration{15s});
+    main.addActor<WatchdogActor>(1, qb::duration{60s});
     main.start();
     main.join();
 
@@ -333,7 +338,7 @@ TEST(InitIoAwaiters, SynchronousFirstInitStillCompletes) {
 
     qb::Main main;
     main.addActor<SynchronousInitActor>(0);
-    main.addActor<WatchdogActor>(1, qb::duration{15s});
+    main.addActor<WatchdogActor>(1, qb::duration{60s});
     main.start();
     main.join();
 
@@ -357,7 +362,7 @@ TEST(InitIoAwaiters, ConnectInSpawnStillResumes) {
 
     qb::Main main;
     main.addActor<ConnectInSpawnActor>(0, port.uri());
-    main.addActor<WatchdogActor>(1, qb::duration{15s});
+    main.addActor<WatchdogActor>(1, qb::duration{60s});
     main.start();
     main.join();
 
@@ -374,7 +379,7 @@ TEST(InitIoAwaiters, ConnectInDynamicInitResumes) {
 
     qb::Main main;
     main.addActor<DynamicParentActor>(0, port.uri());
-    main.addActor<WatchdogActor>(1, qb::duration{15s});
+    main.addActor<WatchdogActor>(1, qb::duration{60s});
     main.start();
     main.join();
 

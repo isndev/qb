@@ -42,6 +42,8 @@
 #include <qb/io/async.h>
 #include <qb/main.h>
 
+#include "../../shared/InitFixtures.h"
+
 using namespace qb;
 using namespace std::chrono_literals;
 
@@ -92,9 +94,13 @@ public:
 };
 
 // Same as Worker but its onInit suspends (Activating) so jobs land while it is not yet ready —
-// exercising the per-actor mailbox stash + replay-on-activation path.
+// exercising the per-actor mailbox stash + replay-on-activation path. It is Activating until the
+// dispatcher's `JobsSent`, broadcast behind the jobs, reaches it through the activation gate.
+struct JobsSent : qb::Event {};
+
 class ActivatingWorker : public qb::Actor {
     const int _idx;
+    bool      _jobs_sent = false;
 
 public:
     explicit ActivatingWorker(int idx)
@@ -102,11 +108,19 @@ public:
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<Job>(*this);
-        co_await context().sleep(25ms); // still Activating while the Dispatcher fans jobs out
+        registerEvent<JobsSent>(*this);
+        const auto give_up = qb::mono_now() + 30s;
+        while (!_jobs_sent && qb::mono_now() < give_up)
+            co_await context().sleep(1ms); // still Activating while the Dispatcher fans jobs out
         co_return true;
     }
     void
+    on(JobsSent const &) {
+        _jobs_sent = true;
+    }
+    void
     on(Job &) {
+        EXPECT_TRUE(is_active()) << "a job reached a worker still in its init, past its stash";
         g_worker_recv[_idx].fetch_add(1, std::memory_order_relaxed);
         if (g_jobs_done.fetch_add(1, std::memory_order_relaxed) + 1 == kJobs)
             qb::Main::stop();
@@ -126,6 +140,7 @@ public:
         EXPECT_EQ(pool.size(), static_cast<std::size_t>(kWorkers));
         for (int i = 0; i < kJobs; ++i)
             push<Job>(pool.next(), i);
+        push<JobsSent>(qb::BroadcastId(getIndex()));
         g_dispatcher_ran.store(true, std::memory_order_relaxed);
         co_return true;
     }
@@ -158,6 +173,7 @@ TEST(RoutingDispatch, RoundRobinDistributesEvenly) {
 // Dispatch to Activating workers -> every job stashed and replayed.
 // ===========================================================================
 TEST(RoutingDispatch, DispatchToActivatingWorkersStashesAndReplays) {
+    const qb::test::ScopedDeadline an_init_may_take_long(600'000'000'000ull); // it waits for a condition, however slow the host
     reset_counters();
     qb::Main                 main;
     std::vector<qb::ActorId> workers;

@@ -214,23 +214,26 @@ open_tls_connection(qb::io::tcp::ssl::listener &listener, uint16_t port, tls_pai
 
 // Pump both ends, alternately, until both report the handshake complete -- or one of them fails it.
 inline ::testing::AssertionResult
-complete_tls_handshake(tls_pair &pair, std::chrono::milliseconds timeout = std::chrono::seconds{5}) {
+complete_tls_handshake(tls_pair &pair, std::chrono::milliseconds timeout = std::chrono::seconds{30}) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (!(pair.client.handshake_complete() && pair.server.handshake_complete())) {
-        if (std::chrono::steady_clock::now() >= deadline)
-            return ::testing::AssertionFailure() << "the handshake did not complete within the deadline";
+        const bool last = std::chrono::steady_clock::now() >= deadline; // read before the round, so the last one runs past it
         if (!pair.client.handshake_complete() && pair.client.handshake_status() < 0)
             return ::testing::AssertionFailure() << "client handshake failed: " << pair.client.get_last_ssl_error_string();
         if (!pair.server.handshake_complete() && pair.server.handshake_status() < 0)
             return ::testing::AssertionFailure() << "server handshake failed: " << pair.server.get_last_ssl_error_string();
+        if (last)
+            break;
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
     }
+    if (!(pair.client.handshake_complete() && pair.server.handshake_complete()))
+        return ::testing::AssertionFailure() << "the handshake did not complete within the deadline";
     return ::testing::AssertionSuccess();
 }
 
 // One message each way over an established pair, both ends non-blocking.
 inline ::testing::AssertionResult
-tls_round_trip(tls_pair &pair, std::string_view ping, std::string_view pong, std::chrono::milliseconds timeout = std::chrono::seconds{2}) {
+tls_round_trip(tls_pair &pair, std::string_view ping, std::string_view pong, std::chrono::milliseconds timeout = std::chrono::seconds{30}) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     auto transfer = [&](qb::io::tcp::ssl::socket &from, qb::io::tcp::ssl::socket &to, std::string_view what) -> ::testing::AssertionResult {
         std::size_t sent = 0;

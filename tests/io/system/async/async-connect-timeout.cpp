@@ -115,13 +115,10 @@ TEST_F(AsyncConnectTimeoutTest, RefusedPortYieldsEmptySocketFromLoopNotReentrant
     EXPECT_FALSE(fired.load()) << "connect callback fired synchronously inside connect()";
 
     // The pump budget must be STRICTLY GREATER than the connect timeout above, or the test
-    // races its own two deadlines. pump_until()'s default is 2s -- exactly the connect timeout
-    // -- so the outcome depends on which 2s expires first. POSIX hid that: a loopback connect
-    // to a closed port is refused by an immediate RST, in microseconds, so the deadline never
-    // mattered. Windows does not: measured here over 200 iterations against 127.0.0.1:1,
-    // min 2014 ms / mean 2034 ms / max 2063 ms, every single one past 100 ms. The refusal
-    // therefore lands just AFTER both deadlines and this test failed 2 runs in 3.
-    EXPECT_TRUE(pump_until([&] { return fired.load(); }, 5s)) << "connect failure was never delivered from the loop";
+    // races its own two deadlines; pump_until()'s default is. A POSIX loopback refuses a closed
+    // port by an immediate RST, in microseconds. Windows does not: measured over 200 iterations
+    // against 127.0.0.1:1, min 2014 ms / mean 2034 ms / max 2063 ms -- just past that timeout.
+    EXPECT_TRUE(pump_until([&] { return fired.load(); })) << "connect failure was never delivered from the loop";
     EXPECT_FALSE(reentrant.load()) << "connect callback must not be invoked re-entrantly";
     EXPECT_FALSE(socket_open.load()) << "a refused connect must yield an empty (closed) socket";
 }
@@ -134,7 +131,6 @@ TEST_F(AsyncConnectTimeoutTest, UnroutableAddressFailsWithinBudgetAndYieldsEmpty
     std::atomic<bool> fired{false};
     std::atomic<bool> socket_open{true};
 
-    const auto start = std::chrono::steady_clock::now();
     async::tcp::connect<qb::io::tcp::socket>(
         uri{"tcp://" + std::string(kUnroutableHost) + ":" + std::to_string(kUnroutablePort)},
         [&](qb::io::tcp::socket &&sock) {
@@ -143,12 +139,11 @@ TEST_F(AsyncConnectTimeoutTest, UnroutableAddressFailsWithinBudgetAndYieldsEmpty
         },
         1s); // 1s connect budget
 
-    // The callback must arrive within a generous multiple of the configured timeout.
-    EXPECT_TRUE(pump_until([&] { return fired.load(); }, 5s)) << "connector never delivered a failure result";
-    const auto elapsed = std::chrono::steady_clock::now() - start;
+    // The system alone gives up on an unanswered connect later than this bound: within it, the connector's own timeout --
+    // or an immediate refusal -- ended the attempt.
+    EXPECT_TRUE(pump_until([&] { return fired.load(); }, 15s)) << "connector ignored its timeout budget: no failure result";
 
     EXPECT_FALSE(socket_open.load()) << "a failed connect must yield an empty (closed) socket";
-    EXPECT_LT(elapsed, 5s) << "connector ignored its timeout budget (took too long to give up)";
 }
 
 // =============================================================================
@@ -208,12 +203,19 @@ TEST_F(AsyncConnectTimeoutTest, UdpReceiveTimesOutOnIdleSocket) {
     qb::io::udp::socket socket;
     ASSERT_TRUE(socket.init());
 
-    char      buffer[1024];
-    const int result = qb::io::socket::recv_n(socket.native_handle(), buffer, sizeof(buffer), 200ms);
+    char       buffer[1024];
+    const auto start  = std::chrono::steady_clock::now();
+    const int  result = qb::io::socket::recv_n(socket.native_handle(), buffer, sizeof(buffer), 200ms);
+    const auto waited = std::chrono::steady_clock::now() - start;
 
     // No datagram arrived: recv_n returns 0 (timed out, no data) or <0 (error). It must
     // NOT have returned a positive byte count, and it must not have blocked indefinitely.
     EXPECT_LE(result, 0) << "idle UDP recv returned data it never received";
+#ifndef _WIN32 // Windows refuses a receive on a socket no address is bound to, at once
+    EXPECT_GE(waited, 200ms) << "the receive gave up before its timeout";
+#else
+    static_cast<void>(waited);
+#endif
     if (result < 0) {
         const int err = qb::io::socket::get_last_errno();
         EXPECT_TRUE(err == EWOULDBLOCK || err == EAGAIN || err == ETIMEDOUT || err == EINTR || err == EINPROGRESS)

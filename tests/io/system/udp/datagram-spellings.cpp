@@ -421,7 +421,7 @@ static_assert(publishes<Stream, char const (&)[5], char const &>);
 /// The loop, run until `done()` or the budget.
 template <typename Done>
 [[nodiscard]] bool
-pump_until(Done &&done, std::chrono::milliseconds budget = 5000ms) {
+pump_until(Done &&done, std::chrono::milliseconds budget = 30s) {
     const auto deadline = steady::now() + budget;
     while (!done()) {
         if (steady::now() >= deadline)
@@ -454,10 +454,10 @@ void
 each_spelling_is_one_datagram(Object &object, qb::io::transport::udp &peer, std::vector<std::string> const &expected) {
     object.setDestination(qb::io::endpoint().as_in("127.0.0.1", peer.transport().local_endpoint().port()));
     object.spell_every_text();
-    EXPECT_TRUE(pump_until([&] { return static_cast<qb::io::transport::udp &>(object).pendingWrite() == 0u; }, 5s))
+    EXPECT_TRUE(pump_until([&] { return static_cast<qb::io::transport::udp &>(object).pendingWrite() == 0u; }))
         << "what the spellings queued never left";
     for (auto const &datagram : expected)
-        EXPECT_EQ(datagram_within(peer, 5s), datagram);
+        EXPECT_EQ(datagram_within(peer, 30s), datagram);
     EXPECT_EQ(datagram_within(peer, 200ms), "<nothing>") << "a datagram followed";
     EXPECT_TRUE(object.is_connected());
 }

@@ -30,6 +30,9 @@
  *                               Linux (Huly QB-1246). ASan still catches any double-free of
  *                               the heap `data`.
  *   - `Tick`                  — a trivial int-carrying probe event (stash/replay ordering tests).
+ *   - `StashBarrier`          — broadcast behind the events meant for an Activating actor: it passes
+ *                               the activation gate, so the init that waits for it ends with all of
+ *                               them stashed, whatever the host does.
  *   - `Cfg` / `CfgService`    — the `Request<int>` exchange + one-shot responder used by every
  *                               in-init `ask*` test (`answer` returns `key * 10`).
  *
@@ -114,6 +117,12 @@ struct PayloadEvent : public qb::Event {
         live.fetch_sub(1, std::memory_order_relaxed);
     }
 };
+
+// ---------------------------------------------------------------------------
+// Pushed to `BroadcastId(core)` behind a burst to an Activating actor of that core. The gate stashes
+// the burst and lets the broadcast through: an init that waits for it was Activating for all of it.
+// ---------------------------------------------------------------------------
+struct StashBarrier : public qb::Event {};
 
 // ---------------------------------------------------------------------------
 // A trivial int-carrying probe — used for stash/replay ordering tests where the

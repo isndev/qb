@@ -123,8 +123,12 @@ namespace qb::io::test {
 
 using namespace std::chrono_literals;
 
-/// Default total budget a pump waits before declaring the predicate dead.
-inline constexpr std::chrono::milliseconds kDefaultPumpTimeout{2000};
+/// Default total budget a pump waits before declaring the predicate dead: a bound only a hang reaches. A host stops a
+/// thread for seconds -- this one, or the peer's the predicate depends on -- and a wait that is met costs none of it.
+inline constexpr std::chrono::milliseconds kDefaultPumpTimeout{30000};
+/// The passes a pump makes past its deadline before it answers, the predicate looked at after each. A stop of this
+/// thread spends the whole budget in one go: what was due meanwhile has not run yet, a "never" has judged nothing.
+inline constexpr int kLastLookPasses = 8;
 /// Default granularity of a single event-loop slice between predicate checks.
 inline constexpr std::chrono::milliseconds kDefaultPumpStep{5};
 
@@ -133,8 +137,8 @@ inline constexpr std::chrono::milliseconds kDefaultPumpStep{5};
 //
 // Drives the qb-io event loop (via qb::io::async::run_for, which itself pumps
 // EVRUN_NOWAIT and drains ready coroutines) in `step`-sized slices until `pred()`
-// is true or `timeout` elapses. Returns the final value of `pred()`: `true` iff the
-// predicate became (or already was) satisfied within the budget, `false` on timeout.
+// is true or `timeout` elapses, then looks once more over `kLastLookPasses` passes. Returns `true` iff
+// the predicate became (or already was) satisfied, `false` on timeout.
 //
 // A `false` return is the LOUD timeout — callers must surface it:
 //     EXPECT_TRUE(wait_until([&]{ return done; }, 2s, 5ms)) << "never completed";
@@ -157,13 +161,18 @@ wait_until(std::function<bool()> pred, std::chrono::milliseconds timeout, std::c
             return true;
     } while (std::chrono::steady_clock::now() < deadline);
 
-    // One final check: the predicate may have flipped during the last slice right at
-    // the deadline boundary. Report the true outcome, never a stale `false`.
-    return pred();
+    // The last look, counted in passes and not in time: a stop of this thread that outlasts the budget leaves what
+    // came due under it unrun, and the clock alone would report it as never having come.
+    for (int pass = 0; pass < kLastLookPasses; ++pass) {
+        qb::io::async::run(EVRUN_NOWAIT);
+        if (pred())
+            return true;
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------------------
-// pump_until — the everyday form: same contract, default 2s timeout / 5ms step.
+// pump_until — the everyday form: same contract, default 30s timeout / 5ms step.
 //
 //     EXPECT_TRUE(qb::io::test::pump_until([&]{ return done.load(); }))
 //         << "coroutine never completed";

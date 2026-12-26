@@ -197,6 +197,7 @@ protected:
         qb::duration after     = {};    ///< from the connector's construction to its completion, on `qb::mono_now()`
         double       landed    = 0.;    ///< how far the injected time of day read from the system's when it was stepped
         int          timers    = 0;     ///< the timers the connector armed when it ran: its deadline's
+        bool         late      = false; ///< its deadline had passed by the end of run(): armed or not, no timer to count
         std::size_t  attempts  = 0;     ///< the attempts started by the end
         qb::duration second_at = {};    ///< from the construction to the second attempt, when there was one
         int          readiness = 0;     ///< readiness events the silent descriptors reported (the plant held: 0)
@@ -241,10 +242,12 @@ protected:
                 break;
         }
         time_of_day_step  = step;
-        result.landed     = stepped_time_of_day() - qb::detail::to_ev_seconds(qb::wall_now().time_since_epoch());
+        double const real = qb::detail::to_ev_seconds(qb::wall_now().time_since_epoch()); // read first: a stop adds to the step
+        result.landed     = stepped_time_of_day() - real;
         int const timers0 = active_timers();
         op->run();
         result.timers = active_timers() - timers0;
+        result.late   = qb::mono_now() - built >= timeout;
         op.reset(); // the connector keeps itself alive while its connect is in flight
         (void) pump_until([&] { return done_when(*done); }, budget);
         result.ended     = done->ended;
@@ -260,9 +263,13 @@ protected:
         return result;
     }
 
+    // A stop of this thread that outlasts the deadline before run() returns leaves nothing to measure: another round.
     static outcome
-    until_it_ends(form const f, qb::duration const timeout, double const step, std::chrono::milliseconds const budget = 3s) {
-        return connect_across_a_step(f, timeout, step, budget, 1, [](completion const &c) { return c.ended; });
+    until_it_ends(form const f, qb::duration const timeout, double const step, std::chrono::milliseconds const budget = 30s) {
+        outcome result;
+        for (int round = 0; round < 5 && (round == 0 || result.late); ++round)
+            result = connect_across_a_step(f, timeout, step, budget, 1, [](completion const &c) { return c.ended; });
+        return result;
     }
 };
 
@@ -290,12 +297,12 @@ TEST_F(ConnectorClock, ATimeOfDayStepForwardDoesNotCutTheDeadlineShort) {
 }
 
 TEST_F(ConnectorClock, ATimeOfDayStepBackDoesNotExtendTheDeadline) {
-    // 30 s back on a 0.6 s deadline: measured on the time of day, the connect would wait 30.6 s.
+    // 90 s back on a 0.6 s deadline: measured on the time of day, the connect would wait 90.6 s.
     using namespace connector_clock_test;
     constexpr auto kTimeout = 600ms;
     for (form const f : kEveryForm) {
         SCOPED_TRACE(name(f));
-        auto const r = until_it_ends(f, kTimeout, -30.);
+        auto const r = until_it_ends(f, kTimeout, -90.);
         ASSERT_LT(r.landed, -15.) << "the injection did not move the time of day this file reads";
         ASSERT_EQ(r.readiness, 0) << "a silent descriptor turned ready: the connect was not held in progress";
         EXPECT_EQ(r.timers, 1) << "the connector armed no deadline, or more than its one";

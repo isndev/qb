@@ -166,7 +166,7 @@ TEST(ActorCoroutineAdvanced, CapturedDataSurvivesMultipleSuspensions) {
     g_watchdog_fired = false;
     qb::Main main;
     main.addActor<CapturedDataSurvivesActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -211,7 +211,7 @@ TEST(ActorCoroutineAdvanced, NonTrivialCaptureVector) {
     g_watchdog_fired = false;
     qb::Main main;
     main.addActor<VectorCaptureActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -266,7 +266,7 @@ TEST(ActorCoroutineAdvanced, CounterAccuracy) {
     g_watchdog_fired = false;
     qb::Main main;
     main.addActor<CounterAccuracyActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -322,7 +322,7 @@ TEST(ActorCoroutineAdvanced, ChainedSubTasks) {
     g_watchdog_fired = false;
     qb::Main main;
     main.addActor<ChainedTaskActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -378,7 +378,7 @@ TEST(ActorCoroutineAdvanced, PushToOtherActor) {
     auto receiver_id = main.addActor<ReceiverActor>(0);
     ASSERT_NE(receiver_id, ActorId::NotFound);
     main.addActor<SenderCoroActor>(0, receiver_id);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
 
     main.start(false);
     main.join();
@@ -424,7 +424,7 @@ TEST(ActorCoroutineAdvanced, RapidSpawnStress) {
     g_watchdog_fired   = false;
     qb::Main main;
     main.addActor<StressSpawnActor>(0);
-    main.addActor<WatchdogActor>(0, 10s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -526,7 +526,7 @@ TEST(ActorCoroutineAdvanced, TwoActorPingPong) {
     auto pong_id = main.addActor<PongActor>(0);
     ASSERT_NE(pong_id, ActorId::NotFound);
     main.addActor<PingCoroActor>(0, pong_id);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
 
     main.start(false);
     main.join();
@@ -577,7 +577,7 @@ TEST(ActorCoroutineAdvanced, ExceptionPropagationInChain) {
     g_watchdog_fired = false;
     qb::Main main;
     main.addActor<ExceptionChainActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -638,7 +638,7 @@ TEST(ActorCoroutineAdvanced, SpawnCoroutinePerEvent) {
     g_watchdog_fired = false;
     qb::Main main;
     main.addActor<SpawnPerEventActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -677,7 +677,7 @@ TEST(ActorCoroutineAdvanced, ZeroDelayCoroutine) {
     g_watchdog_fired = false;
     qb::Main main;
     main.addActor<ZeroDelayActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -718,7 +718,7 @@ TEST(ActorCoroutineAdvanced, CoroContextIdMatchesActor) {
     g_watchdog_fired = false;
     qb::Main main;
     main.addActor<IdCheckActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -769,7 +769,7 @@ TEST(ActorCoroutineAdvanced, MultipleActorsWithCoroutinesOnSameCore) {
     constexpr int N = 10;
     for (int i = 1; i <= N; ++i)
         main.addActor<MultiActorCoroWorker>(0, i, N);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -818,7 +818,7 @@ TEST(ActorCoroutineAdvanced, LoopVariableCapturedByValue) {
     g_watchdog_fired = false;
     qb::Main main;
     main.addActor<LoopCaptureActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -866,7 +866,7 @@ TEST(ActorCoroutineAdvanced, NestedSpawnFromCoroutineBody) {
     g_watchdog_fired = false;
     qb::Main main;
     main.addActor<NestedSpawnActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -929,7 +929,7 @@ TEST(ActorCoroutineAdvanced, CoroutineOutlivesActor) {
     auto     keeper = main.addActor<KeeperActor>(0);
     ASSERT_NE(keeper, ActorId::NotFound);
     main.addActor<OrphanCoroActor>(0, keeper);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -980,8 +980,8 @@ TEST(ActorCoroutineAdvanced, MultiCoreCoroutines) {
     qb::Main main;
     main.addActor<MultiCoreCoroActor>(0, 10);
     main.addActor<MultiCoreCoroActor>(1, 20);
-    main.addActor<WatchdogActor>(0, 5s);
-    main.addActor<WatchdogActor>(1, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
+    main.addActor<WatchdogActor>(1, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -1023,7 +1023,7 @@ TEST(ActorCoroutineAdvanced, MoveOnlyCaptureUniquePtrSurvives) {
     g_watchdog_fired = false;
     qb::Main main;
     main.addActor<MoveOnlyCaptureActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -1061,7 +1061,7 @@ TEST(ActorCoroutineAdvanced, MinimalCoroutineNoSuspension) {
     g_watchdog_fired     = false;
     qb::Main main;
     main.addActor<ImmediateCoroActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -1109,7 +1109,7 @@ TEST(ActorCoroutineAdvanced, DeepSequentialSuspensions) {
     g_watchdog_fired     = false;
     qb::Main main;
     main.addActor<DeepSuspensionActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -1153,7 +1153,7 @@ TEST(ActorCoroutineAdvanced, WhenAllCombinatorInsideSpawnAsync) {
     g_watchdog_fired = false;
     qb::Main main;
     main.addActor<WhenAllActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -1177,7 +1177,7 @@ public:
                 co_await qb::io::async::sleep(5ms);
                 co_return 99;
             };
-            int result = co_await qb::io::async::coro_with_timeout(fast_work(), 200ms);
+            int result = co_await qb::io::async::coro_with_timeout(fast_work(), 60s);
             ctx.template push<ValueEvent>(result);
         });
         co_return true;
@@ -1196,7 +1196,7 @@ TEST(ActorCoroutineAdvanced, TimeoutCompletesBeforeDeadline) {
     g_watchdog_fired  = false;
     qb::Main main;
     main.addActor<TimeoutSuccessActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -1243,7 +1243,7 @@ TEST(ActorCoroutineAdvanced, TimeoutExceedsDeadline) {
     g_watchdog_fired   = false;
     qb::Main main;
     main.addActor<TimeoutExceededActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -1301,8 +1301,8 @@ TEST(ActorCoroutineAdvanced, CrossCorePushTo) {
     auto     receiver = main.addActor<CrossCoreReceiverActor>(1); // core 1
     ASSERT_NE(receiver, ActorId::NotFound);
     main.addActor<CrossCoreSenderActor>(0, receiver); // core 0
-    main.addActor<WatchdogActor>(0, 5s);
-    main.addActor<WatchdogActor>(1, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
+    main.addActor<WatchdogActor>(1, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -1364,7 +1364,7 @@ TEST(ActorCoroutineAdvanced, SpawnFromMultipleEventHandlers) {
     g_watchdog_fired = false;
     qb::Main main;
     main.addActor<MultiHandlerSpawnActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -1419,7 +1419,7 @@ TEST(ActorCoroutineAdvanced, MixedTypeCapturesSurvive) {
     g_watchdog_fired    = false;
     qb::Main main;
     main.addActor<MixedCaptureActor>(0);
-    main.addActor<WatchdogActor>(0, 5s);
+    main.addActor<WatchdogActor>(0, 60s);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());

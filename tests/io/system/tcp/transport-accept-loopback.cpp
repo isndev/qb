@@ -168,7 +168,7 @@ TEST(TransportAccept, ReadAcceptsAPendingConnectionAndGetAcceptedRoundTrips) {
         // read is non-blocking: `connect_v4` leaves the socket in the OS default
         // (blocking) mode, so the loop this replaced re-checked `deadline` between
         // reads it could never get back to — the 2s was decoration.
-        EXPECT_EQ(read_exact_within(client, buffer, 4, 2s), 4u);
+        EXPECT_EQ(read_exact_within(client, buffer, 4), 4u);
         EXPECT_EQ(std::string(buffer, 4), "pong");
         client.disconnect();
     });
@@ -188,7 +188,7 @@ TEST(TransportAccept, ReadAcceptsAPendingConnectionAndGetAcceptedRoundTrips) {
     // the success branch taken here (`accept()==Done` -> native handle) is unchanged.
     acceptor.transport().set_nonblocking(true);
     std::size_t handle       = static_cast<std::size_t>(-1);
-    const auto  accept_until = std::chrono::steady_clock::now() + 3s;
+    const auto  accept_until = std::chrono::steady_clock::now() + 30s;
     while ((handle = acceptor.read()) == static_cast<std::size_t>(-1) && std::chrono::steady_clock::now() < accept_until)
         std::this_thread::sleep_for(1ms);
     ASSERT_NE(handle, static_cast<std::size_t>(-1)) << "read() failed to accept the pending connection";
@@ -316,6 +316,7 @@ TEST(IoHandler, MaxSessionsAccountingAndDosCap) {
     // The clients live for the whole test so all three TCP connections stay established
     // while the server decides which to admit.
     std::atomic<int>  connected{0};
+    std::atomic<int>  refused{0};
     std::atomic<bool> stop{false};
     std::thread       worker([&] {
         qb::io::async::init();
@@ -328,16 +329,23 @@ TEST(IoHandler, MaxSessionsAccountingAndDosCap) {
                 clients.push_back(std::move(c));
             }
         }
-        while (!stop.load())
+        while (!stop.load()) {
             qb::io::async::run_for(10ms);
+            int ended = 0;
+            for (const auto &c : clients)
+                ended += c->is_connected() ? 0 : 1;
+            refused = ended;
+        }
     });
 
     // All three TCP connects established on the client side...
-    EXPECT_TRUE(pump_until([&] { return connected.load() == 3; }, 3s)) << "not all three clients connected at the TCP layer";
+    EXPECT_TRUE(pump_until([&] { return connected.load() == 3; })) << "not all three clients connected at the TCP layer";
 
     // ...but the server admits exactly the cap (2), and on(session&) fired for those 2 only.
-    EXPECT_TRUE(pump_until([&] { return server.admitted.load() == 2u; }, 3s))
+    EXPECT_TRUE(pump_until([&] { return server.admitted.load() == 2u; }))
         << "server did not admit exactly the cap; admitted=" << server.admitted.load();
+    // The count is judged once the third connection has been handled: its client reads the server's close.
+    EXPECT_TRUE(pump_until([&] { return refused.load() == 1; })) << "the connection past the cap was not closed";
     EXPECT_LE(server.session_count(), 2u) << "session_count must never exceed the configured cap";
     EXPECT_EQ(server.session_count(), 2u) << "the cap must admit exactly 2 sessions";
 
@@ -396,13 +404,13 @@ TEST(IoHandler, BroadcastReachesAllSessionsAndExtractRemovesOne) {
     } cleanup{stop, worker};
 
     // Wait for all clients to land in the server registry.
-    ASSERT_TRUE(pump_until([&] { return server.session_count() == static_cast<std::size_t>(kClients); }, 3s))
+    ASSERT_TRUE(pump_until([&] { return server.session_count() == static_cast<std::size_t>(kClients); }))
         << "not all clients registered; session_count=" << server.session_count();
     ASSERT_EQ(server.sessions().size(), static_cast<std::size_t>(kClients));
 
     // Broadcast to ALL sessions; every client must receive the line.
     server.stream(std::string("broadcast"), '\n');
-    EXPECT_TRUE(pump_until([&] { return total_received.load() >= kClients; }, 3s))
+    EXPECT_TRUE(pump_until([&] { return total_received.load() >= kClients; }))
         << "broadcast did not reach all clients; total_received=" << total_received.load();
 
     // stream_if to a filtered subset: send only to the first session by id.
@@ -410,7 +418,7 @@ TEST(IoHandler, BroadcastReachesAllSessionsAndExtractRemovesOne) {
     server.stream_if([&](HandlerSession &s) { return s.id() == first_id; }, std::string("filtered"), '\n');
     // The filtered fan-out is best-effort observed: at least the all-broadcast
     // count holds, and at least one more line is delivered to the chosen client.
-    EXPECT_TRUE(pump_until([&] { return total_received.load() >= kClients + 1; }, 3s))
+    EXPECT_TRUE(pump_until([&] { return total_received.load() >= kClients + 1; }))
         << "stream_if did not deliver to the filtered session; total_received=" << total_received.load();
 
     // session(id) lookup resolves to a live session.
@@ -531,7 +539,7 @@ TEST(IoHandler, ExtractSessionSurvivesAHookThatGrowsTheRegistry) {
     server.start();
     {
         OneClient client(server.transport().local_endpoint().port());
-        ASSERT_TRUE(pump_until([&] { return server.session_count() == 1u; }, 3s));
+        ASSERT_TRUE(pump_until([&] { return server.session_count() == 1u; }));
         const auto id = server.sessions().begin()->first;
 
         std::vector<qb::uuid> added;
@@ -565,7 +573,7 @@ TEST(IoHandler, ExtractSessionFromItsOwnHookHandsTheTransportOverOnce) {
     server.start();
     {
         OneClient client(server.transport().local_endpoint().port());
-        ASSERT_TRUE(pump_until([&] { return server.session_count() == 1u; }, 3s));
+        ASSERT_TRUE(pump_until([&] { return server.session_count() == 1u; }));
         const auto id = server.sessions().begin()->first;
 
         decltype(server.extractSession(id)) inner{};
@@ -662,7 +670,7 @@ TEST(IoHandler, ATcpSessionKeepsItsSocketWhenItNamesAnotherAndIsRegisteredUnderI
         } else {
             registry.unregisterSession(ident);
             EXPECT_EQ(held->program_disconnects, 1) << "the registry must call the class's disconnect()";
-            ASSERT_TRUE(pump_until([&] { return registry.session_count() == 0u; }, 3s));
+            ASSERT_TRUE(pump_until([&] { return registry.session_count() == 0u; }));
         }
         EXPECT_FALSE(held->client::transport().is_open());
         EXPECT_EQ(held->transport().native_handle(), other);
@@ -710,7 +718,7 @@ TEST(IoHandler, BroadcastAdmitsEveryArgumentAgainstTheWriteBufferCap) {
     server.start();
     {
         OneClient client(server.transport().local_endpoint().port());
-        ASSERT_TRUE(pump_until([&] { return server.session_count() == 1u; }, 3s));
+        ASSERT_TRUE(pump_until([&] { return server.session_count() == 1u; }));
         auto session = server.sessions().begin()->second;
         session->set_max_write_buffer_size(6u); // the session's own cap (Huly QB-86)
 
@@ -764,7 +772,7 @@ TEST(IoHandler, ASessionReadsAndSetsItsTransportsWriteBufferCap) {
     server.start();
     {
         OneClient client(server.transport().local_endpoint().port());
-        ASSERT_TRUE(pump_until([&] { return server.session_count() == 1u; }, 3s));
+        ASSERT_TRUE(pump_until([&] { return server.session_count() == 1u; }));
         auto session = server.sessions().begin()->second;
         [](auto &s) { // generic, so that the branch a session without the accessors cannot take is never instantiated
             if constexpr (transport_accept_loopback_test::exposes_write_cap<std::remove_cvref_t<decltype(s)>>::value) {
@@ -798,14 +806,14 @@ TEST(IoHandler, ASessionReadsAndSetsItsTransportsReadBufferCap) {
     {
         qb::io::tcp::socket peer;
         ASSERT_EQ(peer.connect_v4("127.0.0.1", server.transport().local_endpoint().port()), 0);
-        ASSERT_TRUE(pump_until([&] { return server.session_count() == 1u; }, 3s));
+        ASSERT_TRUE(pump_until([&] { return server.session_count() == 1u; }));
         auto session = server.sessions().begin()->second;
         EXPECT_EQ(session->max_read_buffer_size(), static_cast<std::size_t>(QB_MAX_READ_BUFFER_SIZE)) << "the default";
         session->set_max_read_buffer_size(6u);
         EXPECT_EQ(session->max_read_buffer_size(), 6u);
 
         ASSERT_EQ(peer.write("abcdefghij", 10u), 10); // no line in them: nothing is consumed
-        EXPECT_TRUE(pump_until([&] { return session->disconnection_reason() != 0; }, 3s)) << "octets past the cap were never refused";
+        EXPECT_TRUE(pump_until([&] { return session->disconnection_reason() != 0; })) << "octets past the cap were never refused";
         EXPECT_EQ(session->disconnection_reason(), static_cast<int>(qb::io::async::event::disconnect_reason::buffer_overflow));
         EXPECT_EQ(std::string(session->in().begin(), session->in().size()), "abcdef") << "read up to the cap the session set, not past it";
         peer.close();

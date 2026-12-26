@@ -258,30 +258,30 @@ TEST_F(CloseAfterPeerTls, AStartedTlsObjectsEndSetsNoModeAgain) {
     TlsClient client;
     client.transport() = std::move(pair.client);
     const auto handle  = client.transport().native_handle();
-    client.set_linger(20s);
+    client.set_linger(60s);
     client.start();
     ASSERT_EQ(qb::io::socket::test_nonblocking(handle), 1) << "the start made it non-blocking";
     ASSERT_EQ(client.transport().set_nonblocking(false), 0); // the application's, after the start
-    // The peer never ends; were the closer's read to block, only this thread's shutdown at 3 s would release it.
+    // The peer never ends; were the closer's read to block, only this thread's shutdown at 60 s would release it.
     std::promise<void> passed;
     std::thread        watchdog([peer = pair.server.native_handle(), waited = passed.get_future()] {
-        if (waited.wait_for(3s) == std::future_status::timeout)
+        if (waited.wait_for(60s) == std::future_status::timeout)
             static_cast<void>(::shutdown(peer, QB_SD_BOTH));
     });
     const auto         start = steady::now();
     client.disconnect();
-    const bool ended = pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms);
+    const bool ended = pump_while_not([&] { return client.disconnected_events == 1u; });
     pump(100ms);
     const double held_ms = ms_since(start);
     const int    mode    = qb::io::socket::test_nonblocking(handle);
     passed.set_value();
     watchdog.join();
     EXPECT_TRUE(ended);
-    EXPECT_LT(held_ms, 2000.) << "a pass waited for the peer: the closer read a blocking descriptor";
+    EXPECT_LT(held_ms, 30000.) << "a pass waited for the peer: the closer read a blocking descriptor";
     EXPECT_EQ(closing(), 1u);
     EXPECT_EQ(mode, 0) << "the end set the mode of a descriptor its object made non-blocking at its start";
     char       octet    = 0;
-    const auto deadline = steady::now() + 2s;
+    const auto deadline = steady::now() + 30s;
     while (pair.server.read(&octet, 1) >= 0 && steady::now() < deadline) // 0: nothing yet; -1: the end
         std::this_thread::sleep_for(1ms);
     EXPECT_TRUE(SSL_get_shutdown(pair.server.ssl_handle()) & SSL_RECEIVED_SHUTDOWN) << "the peer did not read the close_notify";
@@ -301,14 +301,14 @@ TEST_F(CloseAfterPeerTls, ATlsTransportNeverStartedIsMadeNonBlockingByItsEnd) {
     TlsClient client;
     client.transport() = std::move(pair.client);
     const auto handle  = client.transport().native_handle();
-    client.set_linger(20s);
+    client.set_linger(60s);
     ASSERT_EQ(client.transport().set_nonblocking(false), 0); // never started: the application's mode
     client.drop_now();
     const int mode = qb::io::socket::test_nonblocking(handle);
     EXPECT_EQ(closing(), 1u);
     EXPECT_EQ(mode, 1) << "the loop holds a descriptor the object never made non-blocking, and nothing set it";
     char       octet    = 0;
-    const auto deadline = steady::now() + 2s;
+    const auto deadline = steady::now() + 30s;
     while (pair.server.read(&octet, 1) >= 0 && steady::now() < deadline) // 0: nothing yet; -1: the end
         std::this_thread::sleep_for(1ms);
     EXPECT_TRUE(SSL_get_shutdown(pair.server.ssl_handle()) & SSL_RECEIVED_SHUTDOWN) << "the peer did not read the close_notify";

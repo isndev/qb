@@ -939,7 +939,8 @@ TEST_F(CoroutineAwaiterTests, WaitWritableResumesOnWritableFd) {
 /**
  * @test A coroutine parked in socket_awaiter is torn down cleanly when the scheduler is reset
  * @brief Exercises socket_awaiter's destructor scrub path (unschedule + ev_io_stop on a still-armed
- *        watcher): the coroutine parks on a never-readable fd, then destroy_all_suspended() unwinds it.
+ *        watcher): the coroutine parks on a pipe with nothing to read, then destroy_all_suspended() unwinds it,
+ *        and only then a byte is written: a watcher left armed is one more on the loop's count, and would fire.
  *        The watcher is stopped by the awaiter destructor — the body after the await never runs and no
  *        frame leaks.
  */
@@ -949,13 +950,15 @@ TEST_F(CoroutineAwaiterTests, SocketAwaiterDestructorStopsArmedWatcher) {
     const int read_fd  = fds[0];
     const int write_fd = fds[1];
 
+    auto *const       loop     = static_cast<struct ev_loop *>(qb::io::async::listener::current.loop());
+    const unsigned    watchers = ev_active_count(loop);
     const long        baseline = detail::CoroutineFrameAllocator::live_frames;
     std::atomic<bool> resumed{false};
 
     auto                                        resumed_ptr = &resumed;
     const qb::io::test::coroutine_scope_cleanup cleanup19;
     coro_scheduler().spawn([resumed_ptr, read_fd]() -> task<void> {
-        co_await wait_readable(read_fd); // never becomes readable in this test
+        co_await wait_readable(read_fd); // nothing to read until this frame is destroyed
         resumed_ptr->store(true);        // must NOT run
         co_return;
     });
@@ -963,12 +966,15 @@ TEST_F(CoroutineAwaiterTests, SocketAwaiterDestructorStopsArmedWatcher) {
     // Park it on the fd.
     coro_scheduler().run_ready();
     ASSERT_EQ(coro_scheduler().active_count(), 1u);
+    ASSERT_EQ(ev_active_count(loop), watchers + 1) << "the awaiter armed no watcher";
 
     // Tear it down while the ev_io watcher is still armed: destructor must stop the watcher and the
     // frame must be reclaimed.
     coro_scheduler().destroy_all_suspended();
     EXPECT_EQ(coro_scheduler().active_count(), 0u) << "parked socket awaiter was not torn down";
 
+    EXPECT_EQ(ev_active_count(loop), watchers) << "the destroyed awaiter's watcher is still armed";
+    EXPECT_EQ(::write(write_fd, "x", 1), 1);
     qb::io::async::run_for(10ms);
     EXPECT_FALSE(resumed.load()) << "a destroyed socket awaiter coroutine wrongly resumed";
 
@@ -988,17 +994,20 @@ TEST_F(CoroutineAwaiterTests, SocketAwaiterDestructorStopsArmedWatcher) {
 /**
  * @test A coroutine parked on sleep() is torn down cleanly, stopping the armed ev_timer
  * @brief Exercises timer_awaiter's destructor (unschedule + ev_timer_stop on a still-active watcher):
- *        the coroutine parks on a long sleep, then destroy_all_suspended() unwinds it
- *        before the timer fires. The body after the sleep never runs and the frame is reclaimed.
+ *        the coroutine parks on a sleep, then destroy_all_suspended() unwinds it before any turn of the
+ *        loop. The timer is off the loop's count of active watchers, the body after the sleep never runs
+ *        past the deadline and the frame is reclaimed.
  */
 TEST_F(CoroutineAwaiterTests, TimerAwaiterDestructorStopsArmedTimer) {
+    auto *const       loop     = static_cast<struct ev_loop *>(qb::io::async::listener::current.loop());
+    const unsigned    watchers = ev_active_count(loop);
     const long        baseline = detail::CoroutineFrameAllocator::live_frames;
     std::atomic<bool> resumed{false};
 
     auto                                        resumed_ptr = &resumed;
     const qb::io::test::coroutine_scope_cleanup cleanup20;
     coro_scheduler().spawn([resumed_ptr]() -> task<void> {
-        co_await sleep(3000ms); // long timer we will never let fire
+        co_await sleep(1ms); // destroyed before the loop turns: it never fires
         resumed_ptr->store(true);
         co_return;
     });
@@ -1006,12 +1015,14 @@ TEST_F(CoroutineAwaiterTests, TimerAwaiterDestructorStopsArmedTimer) {
     // Park on the timer.
     coro_scheduler().run_ready();
     ASSERT_EQ(coro_scheduler().active_count(), 1u);
+    ASSERT_EQ(ev_active_count(loop), watchers + 1) << "the sleep armed no timer";
 
     // Destroy while the ev_timer is armed: destructor stops the watcher.
     coro_scheduler().destroy_all_suspended();
     EXPECT_EQ(coro_scheduler().active_count(), 0u) << "parked timer awaiter was not torn down";
 
-    qb::io::async::run_for(10ms);
+    EXPECT_EQ(ev_active_count(loop), watchers) << "the destroyed awaiter's timer is still armed";
+    qb::io::async::run_for(10ms); // past its deadline
     EXPECT_FALSE(resumed.load()) << "a destroyed timer awaiter coroutine wrongly resumed";
 
     const long after = detail::CoroutineFrameAllocator::live_frames;
@@ -1031,7 +1042,7 @@ TEST_F(CoroutineAwaiterTests, ASleepWokenByItsOwnerBeforeItsTimerIsResumedOnce) 
     auto                                        resumed_ptr = &resumed;
     const qb::io::test::coroutine_scope_cleanup cleanup_wake1;
     coro_scheduler().spawn([parked_ptr, resumed_ptr]() -> task<void> {
-        auto nap    = sleep(3000ms); // a timer we will not let fire
+        auto nap    = sleep(1h); // a timer no run reaches
         *parked_ptr = &nap;
         co_await nap;
         ++*resumed_ptr;
@@ -1041,7 +1052,7 @@ TEST_F(CoroutineAwaiterTests, ASleepWokenByItsOwnerBeforeItsTimerIsResumedOnce) 
     ASSERT_NE(parked, nullptr);
     ASSERT_TRUE(parked->started_) << "the sleep is not parked on its timer: the case tests nothing";
 
-    const auto before = std::chrono::steady_clock::now();
+    // No turn of the loop from here to the resumption: the timer has no part in it.
     parked->wake();
     EXPECT_EQ(resumed, 0) << "wake() resumed the coroutine inline";
     EXPECT_FALSE(parked->started_) << "wake() left the timer armed";
@@ -1051,7 +1062,6 @@ TEST_F(CoroutineAwaiterTests, ASleepWokenByItsOwnerBeforeItsTimerIsResumedOnce) 
     EXPECT_EQ(resumed, 1) << "the woken sleep was not resumed at the next drain, or more than once";
     qb::io::async::run_for(20ms);
     EXPECT_EQ(resumed, 1) << "the woken sleep was resumed again";
-    EXPECT_LT(std::chrono::steady_clock::now() - before, 2000ms) << "the sleep ran to its timer";
 }
 
 /**

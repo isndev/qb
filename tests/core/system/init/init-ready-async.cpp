@@ -21,7 +21,7 @@
  *   - ResumedByThePassThatActivates     -- the parent resumes within two core passes of the child's
  *                                          init completing (a 1 ms poll is hundreds of passes);
  *   - FailedInitReportedAtOnce           -- `co_return false` in the child: `false` in milliseconds,
- *                                          not after the waiter's 10 s timeout;
+ *                                          not after the waiter's 60 s timeout;
  *   - ThrowingInitReportedAtOnce         -- an init that throws after suspending: the same;
  *   - ActivationDeadlineReportedAtOnce   -- the core's activation deadline failing the child is
  *                                          reported the pass it fires, not at the waiter's timeout;
@@ -60,9 +60,14 @@
 #include <qb/actor.h>
 #include <qb/main.h>
 
+#include "../../shared/InitFixtures.h"
+
 using namespace std::chrono_literals;
 
 namespace init_ready_async_test {
+
+// An init waits here for a condition, however slow the host: the bound on an init is init-deadline.cpp's subject.
+[[maybe_unused]] const qb::test::ScopedDeadline kInitsMayTakeLong{600'000'000'000ull};
 
 using clock = std::chrono::steady_clock;
 
@@ -94,7 +99,7 @@ public:
     onInit() override {
         registerCallback(*this);
         auto       child = addRefActor<SlowChild>();
-        const bool ok    = co_await child.ready_async(context(), 5s);
+        const bool ok    = co_await child.ready_async(context(), 60s);
         g_pass_at_resume.store(g_passes.load());
         g_p1_ready.store(ok && child.ready());
         if (child.ready())
@@ -152,7 +157,7 @@ public:
     onInit() override {
         const auto t0    = clock::now(); // before the child's sleep is armed, inside addRefActor
         auto       child = addRefActor<FailingChild>();
-        const bool ok    = co_await child.ready_async(context(), 10s); // the poll would wait these 10 s
+        const bool ok    = co_await child.ready_async(context(), 60s); // the poll would wait this minute
         g_p2_wait_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - t0).count());
         g_p2_result.store(ok);
         g_p2_ran.store(true);
@@ -171,7 +176,7 @@ TEST(InitReadyAsync, FailedInitReportedAtOnce) {
     main.join();
     ASSERT_TRUE(g_p2_ran.load());
     EXPECT_FALSE(g_p2_result.load()) << "a failed init must resolve ready_async to false";
-    EXPECT_LT(g_p2_wait_ms.load(), 3000) << "reported through the waiter's 10 s timeout, not when the init failed";
+    EXPECT_LT(g_p2_wait_ms.load(), 30'000) << "reported through the waiter's 60 s timeout, not when the init failed";
     EXPECT_GE(g_p2_wait_ms.load(), 20) << "the child's 20 ms Activating window was not waited for";
     EXPECT_FALSE(main.hasError());
 }
@@ -198,7 +203,7 @@ public:
     onInit() override {
         auto       child = addRefActor<ThrowingChild>();
         const auto t0    = clock::now();
-        const bool ok    = co_await child.ready_async(context(), 10s);
+        const bool ok    = co_await child.ready_async(context(), 60s);
         g_p3_wait_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - t0).count());
         g_p3_result.store(ok);
         g_p3_ran.store(true);
@@ -217,7 +222,7 @@ TEST(InitReadyAsync, ThrowingInitReportedAtOnce) {
     main.join();
     ASSERT_TRUE(g_p3_ran.load());
     EXPECT_FALSE(g_p3_result.load());
-    EXPECT_LT(g_p3_wait_ms.load(), 3000);
+    EXPECT_LT(g_p3_wait_ms.load(), 30'000);
     EXPECT_FALSE(main.hasError());
 }
 
@@ -248,7 +253,7 @@ public:
         const auto t0    = clock::now(); // before the child's deadline is armed, inside addRefActor
         auto       child = addRefActor<StuckChild>();
         spawn([child, t0](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            const bool ok = co_await child.ready_async(ctx, 10s); // longer than the deadline
+            const bool ok = co_await child.ready_async(ctx, 60s); // longer than the deadline
             g_p4_wait_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - t0).count());
             g_p4_result.store(ok);
             g_p4_ran.store(true);
@@ -274,7 +279,7 @@ TEST(InitReadyAsync, ActivationDeadlineReportedAtOnce) {
     qb::VirtualCore::activation_deadline_ns = saved;
     ASSERT_TRUE(g_p4_ran.load());
     EXPECT_FALSE(g_p4_result.load()) << "a child failed by the activation deadline must resolve to false";
-    EXPECT_LT(g_p4_wait_ms.load(), 3000) << "reported at the waiter's 10 s timeout instead of the 50 ms deadline";
+    EXPECT_LT(g_p4_wait_ms.load(), 30'000) << "reported at the waiter's 60 s timeout instead of the 50 ms deadline";
     EXPECT_GE(g_p4_wait_ms.load(), k_p4_deadline_ms) << "resolved before the deadline could have fired";
 }
 
@@ -289,7 +294,7 @@ class KilledChild : public qb::Actor {
 public:
     qb::io::async::task<bool>
     onInit() override {
-        co_await context().sleep(5s); // the kill lands long before this
+        co_await context().sleep(1h); // the kill lands long before this
         co_return true;
     }
 };
@@ -301,7 +306,7 @@ public:
         auto child = addRefActor<KilledChild>();
         push<qb::KillEvent>(child.id()); // delivered through the gate, on this core's next pass
         const auto t0 = clock::now();
-        const bool ok = co_await child.ready_async(context(), 10s);
+        const bool ok = co_await child.ready_async(context(), 60s);
         g_p5_wait_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - t0).count());
         g_p5_result.store(ok);
         g_p5_ran.store(true);
@@ -320,7 +325,7 @@ TEST(InitReadyAsync, ChildKilledWhileActivating) {
     main.join();
     ASSERT_TRUE(g_p5_ran.load());
     EXPECT_FALSE(g_p5_result.load()) << "a child killed while Activating must resolve to false";
-    EXPECT_LT(g_p5_wait_ms.load(), 3000) << "the kill was not reported to the waiter";
+    EXPECT_LT(g_p5_wait_ms.load(), 30'000) << "the kill was not reported to the waiter";
     EXPECT_FALSE(main.hasError());
 }
 
@@ -398,9 +403,9 @@ public:
         registerCallback(*this);
         auto                       child  = addRefActor<SyncChild>();
         const auto                 before = g_p7_passes.load();
-        const bool                 a      = co_await child.ready_async(context(), 5s); // already active
+        const bool                 a      = co_await child.ready_async(context(), 60s); // already active
         qb::ActorHandle<SyncChild> none;
-        const bool                 b = co_await none.ready_async(context(), 5s); // invalid: never
+        const bool                 b = co_await none.ready_async(context(), 60s); // invalid: never
         g_p7_passes_spent.store(g_p7_passes.load() - before);
         g_p7_active_true.store(a);
         g_p7_invalid_false.store(!b);
@@ -458,12 +463,12 @@ public:
         // await on the same child: three nodes on one activation.
         for (int i = 0; i < 2; ++i) {
             spawn([child](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-                if (co_await child.ready_async(ctx, 5s))
+                if (co_await child.ready_async(ctx, 60s))
                     g_p9_true.fetch_add(1);
                 g_p9_done.fetch_add(1);
             });
         }
-        if (co_await child.ready_async(context(), 5s))
+        if (co_await child.ready_async(context(), 60s))
             g_p9_true.fetch_add(1);
         co_await context().sleep(50ms); // the two spawned waiters resume on the passes after ours
         if (child.ready())

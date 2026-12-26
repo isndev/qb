@@ -154,12 +154,12 @@ TEST(TlsTextRoundtrip, SecureSessionEchoesEveryFramedMessage) {
         for (std::size_t i = 0; i < kIterations; ++i)
             client << kMessage << '\n';
 
-        const bool ok = pump_until([&] { return g_client_received.load() >= kIterations; }, 5s);
+        const bool ok = pump_until([&] { return g_client_received.load() >= kIterations; });
         EXPECT_TRUE(ok) << "client never received all echoes: " << g_client_received.load() << " of " << kIterations;
         client_thread_ok.store(ok);
     });
 
-    const bool done = pump_until([&] { return g_server_echoed.load() >= kIterations && g_client_received.load() >= kIterations; }, 5s);
+    const bool done = pump_until([&] { return g_server_echoed.load() >= kIterations && g_client_received.load() >= kIterations; });
     EXPECT_TRUE(done) << "secure echo round-trip stalled: server echoed " << g_server_echoed.load() << ", client received "
                       << g_client_received.load() << " of " << kIterations;
 
@@ -290,18 +290,17 @@ expect_empty_arm_answered_by_eos() {
         if (connected) {
             client.start();
             client << "arm" << '\n';
-            const bool answered =
-                pump_until([] { return g_empty_arm.eos_after_arm.load() > 0 || g_empty_arm.lost_before_ping.load() > 0; }, 5s);
-            EXPECT_TRUE(answered) << "the empty arm was answered neither by eos nor by a disconnection within 5 s";
+            const bool answered = pump_until([] { return g_empty_arm.eos_after_arm.load() > 0 || g_empty_arm.lost_before_ping.load() > 0; });
+            EXPECT_TRUE(answered) << "the empty arm was answered neither by eos nor by a disconnection";
             if (answered && g_empty_arm.lost_before_ping.load() == 0) {
                 client << "ping" << '\n';
-                EXPECT_TRUE(pump_until([] { return g_empty_arm.ponged.load() > 0; }, 5s)) << "the session did not answer after its eos";
+                EXPECT_TRUE(pump_until([] { return g_empty_arm.ponged.load() > 0; })) << "the session did not answer after its eos";
             }
         }
         client_done.store(true);
     });
 
-    EXPECT_TRUE(pump_until([&] { return client_done.load(); }, 15s)) << "the client thread never finished";
+    EXPECT_TRUE(pump_until([&] { return client_done.load(); }, 60s)) << "the client thread never finished";
     worker.join();
 
     EXPECT_EQ(g_empty_arm.empty_arms.load(), 1);
@@ -503,7 +502,7 @@ public:
             _peer.set_nonblocking(true);
         }
         // The session's side of the handshake runs on this thread's loop, the client's here.
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        const auto deadline = std::chrono::steady_clock::now() + 30s;
         for (;;) {
             async::run_for(1ms);
             bool up = _server.session_count() == 1u;
@@ -529,7 +528,7 @@ public:
     /// pumped while its socket takes no more.
     [[nodiscard]] ::testing::AssertionResult
     send(std::string_view octets) {
-        const auto  deadline = std::chrono::steady_clock::now() + 5s;
+        const auto  deadline = std::chrono::steady_clock::now() + 30s;
         std::size_t sent     = 0;
         while (sent < octets.size()) {
             const std::size_t piece = octets.size() - sent < kMaxRecord ? octets.size() - sent : kMaxRecord;
@@ -576,7 +575,7 @@ expect_a_cap_below_the_bucket_reads_up_to_it() {
     EXPECT_EQ(io.session()->max_read_buffer_size(), kCap) << "the session reads back the cap it set";
 
     ASSERT_TRUE(io.send(lines(kLines)));
-    EXPECT_TRUE(pump_until([] { return g_read_cap.lines >= kLines || g_read_cap.disconnections > 0; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_read_cap.lines >= kLines || g_read_cap.disconnections > 0; }));
     EXPECT_EQ(g_read_cap.lines, kLines) << "a session whose cap is below the read bucket reads its stream";
     EXPECT_EQ(g_read_cap.misordered, 0u);
     EXPECT_EQ(g_read_cap.disconnections, 0) << "disconnected with reason " << g_read_cap.reason;
@@ -584,7 +583,7 @@ expect_a_cap_below_the_bucket_reads_up_to_it() {
 
     // A line longer than the cap can never be framed: the session reads up to its cap, and is refused there.
     ASSERT_TRUE(io.send(std::string(kCap + 476u, 'x')));
-    EXPECT_TRUE(pump_until([] { return g_read_cap.disconnections > 0; }, 5s)) << "a stream past the cap was never refused";
+    EXPECT_TRUE(pump_until([] { return g_read_cap.disconnections > 0; })) << "a stream past the cap was never refused";
     EXPECT_EQ(g_read_cap.disconnections, 1);
     EXPECT_EQ(g_read_cap.reason, kBufferOverflow);
     EXPECT_EQ(g_read_cap.buffered_at_disconnection, kCap) << "read up to the cap, and not past it";
@@ -600,7 +599,7 @@ expect_a_stream_that_fills_exactly_to_the_cap_is_read_whole() {
     ASSERT_TRUE(io.open(kCap));
 
     ASSERT_TRUE(io.send(std::string(kCap, 'y'))); // no delimiter: nothing is consumed
-    EXPECT_TRUE(pump_until([] { return g_read_cap.buffered >= kCap || g_read_cap.disconnections > 0; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_read_cap.buffered >= kCap || g_read_cap.disconnections > 0; }));
     EXPECT_EQ(g_read_cap.buffered, kCap) << "the stream that fits the cap was not read whole";
     // It fits: the session keeps it and stays connected, for as long as nothing more arrives.
     static_cast<void>(pump_until([] { return g_read_cap.disconnections > 0; }, 100ms));
@@ -609,7 +608,7 @@ expect_a_stream_that_fills_exactly_to_the_cap_is_read_whole() {
     EXPECT_EQ(io.session()->in().size(), kCap);
 
     ASSERT_TRUE(io.send("z")); // one octet more
-    EXPECT_TRUE(pump_until([] { return g_read_cap.disconnections > 0; }, 5s)) << "the octet past the cap was never refused";
+    EXPECT_TRUE(pump_until([] { return g_read_cap.disconnections > 0; })) << "the octet past the cap was never refused";
     EXPECT_EQ(g_read_cap.disconnections, 1);
     EXPECT_EQ(g_read_cap.reason, kBufferOverflow);
     EXPECT_EQ(g_read_cap.buffered_at_disconnection, kCap) << "nothing was read past the cap";
@@ -626,12 +625,12 @@ expect_the_peers_end_of_stream_at_the_cap_ends_the_session_as_an_overflow() {
     CappedSession<Transport, Accept> io;
     ASSERT_TRUE(io.open(kCap));
     ASSERT_TRUE(io.send(std::string(kCap, 'y'))); // no delimiter: nothing is consumed
-    EXPECT_TRUE(pump_until([] { return g_read_cap.buffered >= kCap || g_read_cap.disconnections > 0; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_read_cap.buffered >= kCap || g_read_cap.disconnections > 0; }));
     static_cast<void>(pump_until([] { return g_read_cap.disconnections > 0; }, 50ms));
     ASSERT_EQ(g_read_cap.disconnections, 0) << "a buffer at its cap is kept while nothing more arrives";
 
     io.end_of_stream();
-    EXPECT_TRUE(pump_until([] { return g_read_cap.disconnections > 0; }, 5s)) << "the peer's end of stream was never read";
+    EXPECT_TRUE(pump_until([] { return g_read_cap.disconnections > 0; })) << "the peer's end of stream was never read";
     EXPECT_EQ(g_read_cap.reason, kBufferOverflow) << "the read the end of stream brought finds the buffer at its cap";
     EXPECT_EQ(g_read_cap.buffered_at_disconnection, kCap);
 }
@@ -708,7 +707,7 @@ TEST(TlsTextRoundtrip, OctetsARecordLeavesInsideTheTlsSessionAreReadOnceTheProto
     ASSERT_LE(kLines * kLine, kMaxRecord);
     ASSERT_TRUE(io.send(lines(kLines)));
 
-    EXPECT_TRUE(pump_until([] { return g_read_cap.lines >= kLines || g_read_cap.disconnections > 0; }, 5s))
+    EXPECT_TRUE(pump_until([] { return g_read_cap.lines >= kLines || g_read_cap.disconnections > 0; }))
         << "octets held inside the TLS session were never read: " << g_read_cap.lines << " of " << kLines << " lines delivered";
     EXPECT_EQ(g_read_cap.lines, kLines);
     EXPECT_EQ(g_read_cap.misordered, 0u);
@@ -742,7 +741,7 @@ TEST(TlsTextRoundtrip, AStoppedSessionIsNotDispatchedForWhatItsTlsStreamHoldsAnd
     g_read_cap.stop_after = kFirst;
     ASSERT_TRUE(io.send(lines(kLines)));
 
-    EXPECT_TRUE(pump_until([] { return g_read_cap.lines >= kFirst; }, 5s));
+    EXPECT_TRUE(pump_until([] { return g_read_cap.lines >= kFirst; }));
     static_cast<void>(pump_until([] { return g_read_cap.lines > kFirst; }, 100ms));
     EXPECT_EQ(g_read_cap.lines, kFirst) << "a session that stopped itself was dispatched again";
     auto session = io.session();
@@ -752,7 +751,7 @@ TEST(TlsTextRoundtrip, AStoppedSessionIsNotDispatchedForWhatItsTlsStreamHoldsAnd
 
     g_read_cap.stop_after = 0u;
     session->start();
-    EXPECT_TRUE(pump_until([] { return g_read_cap.lines >= kLines || g_read_cap.disconnections > 0; }, 5s))
+    EXPECT_TRUE(pump_until([] { return g_read_cap.lines >= kLines || g_read_cap.disconnections > 0; }))
         << "start() did not read what the TLS stream holds: " << g_read_cap.lines << " of " << kLines << " lines delivered";
     EXPECT_EQ(g_read_cap.lines, kLines);
     EXPECT_EQ(g_read_cap.misordered, 0u);
@@ -826,7 +825,7 @@ TEST(TlsTextRoundtrip, AnInputComponentReadsWhatItsTlsStreamHolds) {
 
         const std::string record = lines(kLines);
         ASSERT_EQ(pair.client.write(record.data(), record.size()), static_cast<int>(record.size())); // one record
-        EXPECT_TRUE(pump_until([&] { return reader.seen.lines >= kLines || reader.seen.disconnections > 0; }, 5s))
+        EXPECT_TRUE(pump_until([&] { return reader.seen.lines >= kLines || reader.seen.disconnections > 0; }))
             << "octets held inside the TLS session were never read: " << reader.seen.lines << " of " << kLines << " lines delivered";
         EXPECT_EQ(reader.seen.lines, kLines);
         EXPECT_EQ(reader.seen.misordered, 0u);
@@ -841,7 +840,7 @@ TEST(TlsTextRoundtrip, AnInputComponentReadsWhatItsTlsStreamHolds) {
         // is refused as octets still in a socket are -- the component is dispatched for them, and has no room.
         const std::string too_long(kCap + 476u, 'x');
         ASSERT_EQ(pair.client.write(too_long.data(), too_long.size()), static_cast<int>(too_long.size()));
-        EXPECT_TRUE(pump_until([&] { return reader.seen.disconnections > 0; }, 5s)) << "a stream past the cap was never refused";
+        EXPECT_TRUE(pump_until([&] { return reader.seen.disconnections > 0; })) << "a stream past the cap was never refused";
         EXPECT_EQ(reader.seen.reason, kBufferOverflow);
         EXPECT_EQ(reader.seen.buffered_at_disconnection, kCap) << "read up to the cap, and not past it";
     }

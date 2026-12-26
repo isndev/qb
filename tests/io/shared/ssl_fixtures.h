@@ -231,11 +231,11 @@ public:
         server_done();
     }
     [[nodiscard]] bool
-    wait_client(std::chrono::milliseconds timeout = std::chrono::milliseconds(5000)) const noexcept {
+    wait_client(std::chrono::milliseconds timeout = std::chrono::milliseconds(30000)) const noexcept {
         return wait_for(_client_done, timeout);
     }
     [[nodiscard]] bool
-    wait_server(std::chrono::milliseconds timeout = std::chrono::milliseconds(5000)) const noexcept {
+    wait_server(std::chrono::milliseconds timeout = std::chrono::milliseconds(30000)) const noexcept {
         return wait_for(_server_done, timeout);
     }
 };

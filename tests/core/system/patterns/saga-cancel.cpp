@@ -94,7 +94,7 @@ public:
                 g_backstop.store(true);
                 qb::Main::stop();
             },
-            5s);
+            30s);
         co_return true;
     }
     void
@@ -121,17 +121,17 @@ public:
         spawn([ok, silent](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             try {
                 co_await qb::run_saga(ctx, [ok, silent](qb::ScopedCoroContext c, qb::SagaScope &saga) -> qb::io::async::task<void> {
-                    (void) co_await qb::ask(c, ok, SagaQ{1}, 500ms); // step 1 ok
+                    (void) co_await qb::ask(c, ok, SagaQ{1}, 60s); // step 1 ok
                     saga.on_compensate([c, ok]() -> qb::io::async::task<void> {
-                        g_compA_entered.store(true);                     // compA body entered?
-                        (void) co_await qb::ask(c, ok, SagaQ{2}, 500ms); // compA — runs LAST
+                        g_compA_entered.store(true);                   // compA body entered?
+                        (void) co_await qb::ask(c, ok, SagaQ{2}, 60s); // compA — runs LAST
                         g_compA_ran.store(true);
                     });
-                    (void) co_await qb::ask(c, ok, SagaQ{3}, 500ms); // step 2 ok
+                    (void) co_await qb::ask(c, ok, SagaQ{3}, 60s); // step 2 ok
                     saga.on_compensate([c, silent]() -> qb::io::async::task<void> {
                         g_compB_started.store(true); // compB — runs FIRST
                         try {
-                            (void) co_await qb::ask(c, silent, SagaQ{4}, 1000ms);
+                            (void) co_await qb::ask(c, silent, SagaQ{4}, 60s);
                         } catch (const qb::io::async::cancelled_error &) {
                             g_compB_cancelled.store(true);
                             throw;
@@ -203,7 +203,7 @@ TEST(SagaCompensation, ACompensationThatThrowsIsLoggedAndTheRollbackGoesOn) {
             co_await saga.compensate();
             done.store(true);
         });
-        auto const deadline = std::chrono::steady_clock::now() + 3s;
+        auto const deadline = std::chrono::steady_clock::now() + 60s;
         while (!done.load() && std::chrono::steady_clock::now() < deadline) {
             qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT);
             std::this_thread::sleep_for(1ms);

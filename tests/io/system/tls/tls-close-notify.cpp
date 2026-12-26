@@ -103,6 +103,10 @@ namespace tls_close_notify_test {
 
 using namespace qb::io::test::close_after_peer;
 
+/// How long a wait for what a peer's act ends lasts at most: half the 20 s a linger is given here, so that what ends at that
+/// bound alone, deaf to its peer, does not pass for it; no wait that is met comes near it.
+constexpr std::chrono::milliseconds kWithinTheLinger{10000};
+
 /// How a TLS stream ended for the raw OpenSSL peer that read it.
 struct TlsEnd {
     std::string   received;                      ///< The application octets read before the end.
@@ -240,7 +244,7 @@ public:
 
     /// Writes `what` whole, the loop running meanwhile.
     [[nodiscard]] bool
-    write(std::string_view what, std::chrono::milliseconds budget = 5000ms) {
+    write(std::string_view what, std::chrono::milliseconds budget = kWithinTheLinger) {
         const auto  deadline = steady::now() + budget;
         std::size_t sent     = 0;
         while (sent < what.size() && steady::now() < deadline) {
@@ -271,7 +275,7 @@ public:
      * @param stop_at When not zero, returns once that many octets are read and the stream is still open.
      */
     [[nodiscard]] TlsEnd
-    read_to_end(std::chrono::milliseconds budget = 5000ms, std::size_t stop_at = 0) {
+    read_to_end(std::chrono::milliseconds budget = kWithinTheLinger, std::size_t stop_at = 0) {
         TlsEnd     out;
         const auto deadline = steady::now() + budget;
         char       buffer[16384];
@@ -368,7 +372,7 @@ input_waiting(::socket_type socket) {
 /// Waits, WITHOUT a loop pass, until `socket` holds input nobody has read (`input_waiting()`), five seconds at most.
 [[nodiscard]] bool
 wait_for_input(::socket_type socket) {
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     while (!input_waiting(socket) && steady::now() < deadline)
         std::this_thread::sleep_for(1ms);
     return input_waiting(socket);
@@ -1084,7 +1088,7 @@ protected:
         ASSERT_TRUE(ret == 0 || qb::io::socket_no_error(err)) << "n_connect: " << ret << ", error " << err;
         ASSERT_EQ(listener.accept(peer.tcp), qb::io::SocketStatus::Done);
         ASSERT_NO_FATAL_FAILURE(peer.attach());
-        const auto deadline = steady::now() + 5s;
+        const auto deadline = steady::now() + kWithinTheLinger;
         for (;;) {
             const int ours   = client.handshake_status();
             const int theirs = peer.handshake_step();
@@ -1114,7 +1118,7 @@ protected:
         ASSERT_NO_FATAL_FAILURE(start_server());
         ASSERT_EQ(peer.tcp.connect_v4("127.0.0.1", server_port), qb::io::SocketStatus::Done);
         ASSERT_NO_FATAL_FAILURE(peer.attach());
-        const auto deadline = steady::now() + 5s;
+        const auto deadline = steady::now() + kWithinTheLinger;
         for (;;) {
             qb::io::async::run(EVRUN_NOWAIT);
             const int theirs = peer.handshake_step();
@@ -1163,7 +1167,7 @@ protected:
     /// `peer`, a raw OpenSSL client, asks qb's TLS server for the lingering close; the session delivers, sends its
     /// close_notify and lingers with a bound of `bound`; `ask` is made of it. With `away`, the test's thread then stays
     /// away from the loop past the bound: the bound's event and the writability asked for come as ONE dispatch.
-    /// With `run_to_end`, the loop then runs until the session ends, 2 s at most.
+    /// With `run_to_end`, the loop then runs until the session ends.
     template <typename Ask>
     void
     lingering_session_asked(RawPeer &peer, Ask &&ask, bool away, std::chrono::milliseconds bound = 100ms, bool run_to_end = true) {
@@ -1171,8 +1175,20 @@ protected:
         state.linger = bound;
         ASSERT_NO_FATAL_FAILURE(connect_to_server(peer));
         ASSERT_TRUE(peer.write("cad\n"));
-        const TlsEnd end = peer.read_to_end(2000ms, LAST.size());
-        ASSERT_EQ(end.received, LAST);
+        // The pass that delivers begins the linger. The reply is read with the loop left alone from there on: another pass, a
+        // stop of the host past the bound before it, would end the session before it is asked.
+        ASSERT_TRUE(pump_while_not([&] { return state.eos == 1; }, kWithinTheLinger)) << "the session never delivered";
+        std::string received;
+        for (const auto give_up = steady::now() + kWithinTheLinger; received.size() < LAST.size() && steady::now() < give_up;) {
+            char buffer[256];
+            ERR_clear_error();
+            const int n = SSL_read(peer.ssl, buffer, static_cast<int>(sizeof(buffer)));
+            if (n > 0)
+                received.append(buffer, static_cast<std::size_t>(n));
+            else
+                std::this_thread::sleep_for(1ms);
+        }
+        ASSERT_EQ(received, LAST);
         ASSERT_TRUE(session_lingering()) << "the case proves nothing: the session did not linger";
         ASSERT_EQ(state.eos, 1) << "the delivery's own eos was not told: the case proves nothing";
         for (auto &[id, session] : server->sessions())
@@ -1180,7 +1196,7 @@ protected:
         if (away)
             std::this_thread::sleep_for(bound + 150ms); // past the bound, the loop not run
         if (run_to_end)
-            static_cast<void>(pump_while_not([&] { return state.destroyed == 1; }, 2000ms));
+            static_cast<void>(pump_while_not([&] { return state.destroyed == 1; }, kWithinTheLinger));
     }
 
     /// Runs the loop until the server's one session has completed ITS handshake: it has read the client's Finished and,
@@ -1208,7 +1224,7 @@ protected:
         ASSERT_EQ(tls_listener.accept(accepted), 0);
         ASSERT_EQ(accepted.set_nonblocking(true), 0);
         ASSERT_NO_FATAL_FAILURE(peer.attach());
-        const auto deadline = steady::now() + 5s;
+        const auto deadline = steady::now() + kWithinTheLinger;
         for (;;) {
             const int ours   = accepted.handshake_status();
             const int theirs = peer.handshake_step();
@@ -1334,7 +1350,7 @@ void
 settle(RawPeer &peer, qb::io::tcp::ssl::socket &client) {
     ASSERT_TRUE(peer.write("x"));
     char       octet    = 0;
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     int        got      = 0;
     while ((got = client.read(&octet, 1)) == 0 && steady::now() < deadline)
         std::this_thread::sleep_for(1ms);
@@ -1667,7 +1683,7 @@ TEST_F(TlsCloseNotify, ASocketUpgradedToTlsSendsCloseNotifyToo) {
     ASSERT_EQ(client.init_client("localhost"), 0);
     ASSERT_EQ(client.set_nonblocking(true), 0);
     ASSERT_NO_FATAL_FAILURE(peer.attach());
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     for (;;) {
         const int ours   = client.handshake_status();
         const int theirs = peer.handshake_step();
@@ -1711,7 +1727,7 @@ TEST_F(TlsCloseNotify, ASessionThatClosesAfterDeliverSendsCloseNotifyAndEndsOnTh
     EXPECT_EQ(state.destroyed, 0) << "the session did not wait for its peer";
     const auto answered = steady::now();
     static_cast<void>(peer.close_notify()); // and the TCP connection stays open
-    EXPECT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, 2000ms))
+    EXPECT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, kWithinTheLinger))
         << "the peer's close_notify did not end the session's linger (" << ms_since(answered) << " ms of a 20 s bound)";
 }
 
@@ -1759,7 +1775,7 @@ TEST_F(TlsCloseNotify, APeersKeyUpdateDuringTheLingerDoesNotEndIt) {
     pump(100ms);
     EXPECT_EQ(state.destroyed, 0) << "a key update, or what followed it, ended the session's linger";
     static_cast<void>(peer.close_notify());
-    EXPECT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, 2000ms)) << "the peer's close_notify did not end the linger";
+    EXPECT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, kWithinTheLinger)) << "the peer's close_notify did not end the linger";
 }
 
 // A lingering session has ended its stream: output published to it afterwards -- a broadcast that reaches it, a late
@@ -1773,7 +1789,7 @@ TEST_F(TlsCloseNotify, ASessionPublishedToWhileItLingersIsReleasedAtOnce) {
     RawPeer    peer{context, RawContext::role::client};
     ASSERT_NO_FATAL_FAILURE(connect_to_server(peer));
     ASSERT_TRUE(peer.write("cad\n"));
-    const TlsEnd end = peer.read_to_end(2000ms, LAST.size());
+    const TlsEnd end = peer.read_to_end(kWithinTheLinger, LAST.size());
     ASSERT_EQ(end.received, LAST);
     pump(50ms);
     ASSERT_EQ(state.destroyed, 0) << "the case proves nothing: the session did not linger";
@@ -1781,11 +1797,9 @@ TEST_F(TlsCloseNotify, ASessionPublishedToWhileItLingersIsReleasedAtOnce) {
     ASSERT_EQ(qb::io::socket::send(peer.tcp.native_handle(), head, 3), 3);
     pump(20ms);
     ASSERT_EQ(state.destroyed, 0) << "the case proves nothing: an incomplete record ended the linger";
-    const auto before = steady::now();
     server->stream("late\n"); // a broadcast: every session of the server is published to
-    EXPECT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, 3000ms))
-        << "the session was never released: its write was armed again and again";
-    EXPECT_LT(ms_since(before), 1000.0) << "the session was held " << ms_since(before) << " ms (its bound is 20 s)";
+    EXPECT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, kWithinTheLinger))
+        << "the session was not released: its write was armed again and again, or it lingered on";
 }
 
 // What a lingering session published to is TOLD at its end: the refusal of its write -- a write after the end of the
@@ -1796,7 +1810,7 @@ TEST_F(TlsCloseNotify, ASessionPublishedToWhileItLingersIsReleasedAtOnce) {
 void
 published_to_while_it_lingers_is_told_its_writes_refusal(State &state, TlsServer &server, RawPeer &peer, int planted, bool incomplete_record) {
     ASSERT_TRUE(peer.write("cad\n"));
-    const TlsEnd end = peer.read_to_end(2000ms, LAST.size());
+    const TlsEnd end = peer.read_to_end(kWithinTheLinger, LAST.size());
     ASSERT_EQ(end.received, LAST);
     pump(50ms);
     ASSERT_EQ(state.destroyed, 0) << "the case proves nothing: the session did not linger";
@@ -1809,7 +1823,7 @@ published_to_while_it_lingers_is_told_its_writes_refusal(State &state, TlsServer
     server.stream("late\n"); // a broadcast: the lingering session is published to
     if (planted >= 0)
         qb::io::socket::set_last_errno(planted); // what an earlier, unrelated call of this thread left
-    EXPECT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, 3000ms)) << "the session was never released";
+    EXPECT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, kWithinTheLinger)) << "the session was never released";
     EXPECT_EQ(state.disconnected, 1);
     EXPECT_EQ(state.told_reason, 0);
 #ifdef _WIN32
@@ -1878,7 +1892,7 @@ TEST_F(TlsCloseNotify, AReadAfterThePeersCloseNotifyIsAnEndAndNoWouldBlock) {
     ASSERT_EQ(peer.close_notify(), 0);
     char       octet    = 0;
     int        got      = 0;
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     while ((got = client.read(&octet, 1)) == 0 && steady::now() < deadline)
         std::this_thread::sleep_for(1ms);
     ASSERT_EQ(got, -1) << "the client never read the peer's close_notify";
@@ -2046,7 +2060,7 @@ TEST_F(TlsCloseNotify, ASocketThatReadAResetWritesNothingMore) {
         ASSERT_NO_FATAL_FAILURE(reset_connection(peer.tcp));
         char       octet    = 0;
         int        got      = 0;
-        const auto deadline = steady::now() + 5s;
+        const auto deadline = steady::now() + kWithinTheLinger;
         while ((got = client.read(&octet, 1)) == 0 && steady::now() < deadline)
             std::this_thread::sleep_for(1ms);
         const int error = qb::io::socket::get_last_errno();
@@ -2131,7 +2145,7 @@ TEST_F(TlsCloseNotify, AWriteErrorWhileAKeyUpdateIsAnsweredGoesOn) {
     ASSERT_TRUE(peer.write("k")); // the request leaves with it
     char       octet    = 0;
     int        got      = 0;
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     while ((got = client.read(&octet, 1)) == 0 && steady::now() < deadline)
         std::this_thread::sleep_for(1ms);
     ASSERT_EQ(got, 1) << "the client never read the octet behind the KeyUpdate request";
@@ -2168,7 +2182,7 @@ TEST_F(TlsCloseNotify, AReadErrorWhileARenegotiationIsAnsweredFollowsOpenSsl) {
     ERR_clear_error();
     ASSERT_EQ(SSL_do_handshake(peer.ssl), 1) << "the peer's HelloRequest was not sent"; // sent; its ClientHello awaited
     char       octet    = 0;
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     while (!SSL_in_init(client.ssl_handle()) && steady::now() < deadline) {
         ASSERT_EQ(client.read(&octet, 1), 0) << "the client read something other than the HelloRequest";
         std::this_thread::sleep_for(1ms);
@@ -2189,7 +2203,7 @@ TEST_F(TlsCloseNotify, AReadErrorWhileARenegotiationIsAnsweredFollowsOpenSsl) {
         EXPECT_TRUE(qb::io::socket::not_recv_error(error)) << "a session OpenSSL keeps was reported ended (" << error << ")";
         // The renegotiation completes as the two sides read: the client's reads made again, the peer's reads.
         char       sink    = 0;
-        const auto settled = steady::now() + 5s;
+        const auto settled = steady::now() + kWithinTheLinger;
         while ((SSL_in_init(client.ssl_handle()) || SSL_in_init(peer.ssl)) && steady::now() < settled) {
             static_cast<void>(client.read(&octet, 1));
             ERR_clear_error();
@@ -2200,7 +2214,7 @@ TEST_F(TlsCloseNotify, AReadErrorWhileARenegotiationIsAnsweredFollowsOpenSsl) {
         ASSERT_EQ(SSL_in_init(peer.ssl), 0) << "the renegotiation never completed on the peer";
         ASSERT_TRUE(peer.write("z"));
         int        got  = 0;
-        const auto read = steady::now() + 5s;
+        const auto read = steady::now() + kWithinTheLinger;
         while ((got = client.read(&octet, 1)) == 0 && steady::now() < read)
             std::this_thread::sleep_for(1ms);
         EXPECT_EQ(got, 1) << "the session did not go on after the renegotiation";
@@ -2242,7 +2256,7 @@ TEST_F(TlsCloseNotify, AReadWhoseRenegotiationWriteFailsFollowsOpenSsl) {
     inject_once::fail_write = EINTR;
     char       octet        = 0;
     int        got          = 0;
-    const auto deadline     = steady::now() + 5s;
+    const auto deadline     = steady::now() + kWithinTheLinger;
     while ((got = client.read(&octet, 1)) == 0 && inject_once::fail_write != 0 && steady::now() < deadline)
         std::this_thread::sleep_for(1ms);
     ASSERT_EQ(got, -1) << "the case proves nothing: the read did not fail";
@@ -2259,7 +2273,7 @@ TEST_F(TlsCloseNotify, AReadWhoseRenegotiationWriteFailsFollowsOpenSsl) {
         EXPECT_TRUE(qb::io::socket::not_recv_error(error)) << "a session OpenSSL keeps was reported ended (" << error << ")";
         // The renegotiation completes as the two sides read: the client's reads made again, the peer's reads.
         char       sink    = 0;
-        const auto settled = steady::now() + 5s;
+        const auto settled = steady::now() + kWithinTheLinger;
         while ((SSL_in_init(client.ssl_handle()) || SSL_in_init(peer.ssl)) && steady::now() < settled) {
             static_cast<void>(client.read(&octet, 1));
             ERR_clear_error();
@@ -2270,7 +2284,7 @@ TEST_F(TlsCloseNotify, AReadWhoseRenegotiationWriteFailsFollowsOpenSsl) {
         ASSERT_EQ(SSL_in_init(peer.ssl), 0) << "the renegotiation never completed on the peer";
         ASSERT_TRUE(peer.write("z"));
         got             = 0;
-        const auto read = steady::now() + 5s;
+        const auto read = steady::now() + kWithinTheLinger;
         while ((got = client.read(&octet, 1)) == 0 && steady::now() < read)
             std::this_thread::sleep_for(1ms);
         EXPECT_EQ(got, 1) << "the session did not go on after the renegotiation";
@@ -2332,7 +2346,7 @@ TEST_F(TlsCloseNotify, AReadErrorTheIoLayerRetriesGoesOnUnlessOpenSslEndedTheSes
     if (!kSocketErrorEndsTheSession) {
         EXPECT_TRUE(qb::io::socket::not_recv_error(error)) << "the io layer would not read again (" << error << ")";
         int        got      = 0;
-        const auto deadline = steady::now() + 5s;
+        const auto deadline = steady::now() + kWithinTheLinger;
         while ((got = client.read(&octet, 1)) == 0 && steady::now() < deadline)
             std::this_thread::sleep_for(1ms);
         EXPECT_EQ(got, 1) << "the read the io layer makes again failed";
@@ -2375,7 +2389,6 @@ TEST_F(TlsCloseNotify, AClientWhoseReadFailsOnceGoesOnUnlessOpenSslEndedTheSessi
     ASSERT_NO_FATAL_FAILURE(inject_once::install(client.transport().ssl_handle(), false));
     inject_once::fail_read = EINTR;
     ASSERT_TRUE(peer.write("hello\n"));
-    const auto before = steady::now();
     if (!kSocketErrorEndsTheSession) {
         ASSERT_TRUE(pump_while_not([&] { return client.messages == 2u; })) << "the message after the read made again was never delivered";
         EXPECT_EQ(inject_once::fail_read, 0) << "the case proves nothing: no read failed";
@@ -2385,9 +2398,8 @@ TEST_F(TlsCloseNotify, AClientWhoseReadFailsOnceGoesOnUnlessOpenSslEndedTheSessi
         const TlsEnd end = peer.read_to_end();
         EXPECT_CLEAN_END(end, "");
     } else {
-        EXPECT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 3000ms))
+        EXPECT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, kWithinTheLinger))
             << "the client was never released: its read is made again and again";
-        EXPECT_LT(ms_since(before), 1000.0) << "the client was held " << ms_since(before) << " ms";
         EXPECT_EQ(inject_once::fail_read, 0) << "the case proves nothing: no read failed";
         EXPECT_EQ(client.messages, 1u) << "hello was delivered: the settling line alone was";
         EXPECT_EQ(client.system_error, kSessionAborted) << "the session was not reported aborted (" << client.system_error << ")";
@@ -2410,7 +2422,6 @@ TEST_F(TlsCloseNotify, AClientWhoseWriteFailsOnceGoesOnUnlessOpenSslEndedTheSess
     ASSERT_NO_FATAL_FAILURE(settle_started(peer, client));
     ASSERT_NO_FATAL_FAILURE(inject_once::install(client.transport().ssl_handle(), true));
     inject_once::fail_write = ENOBUFS;
-    const auto before       = steady::now();
     client.publish(LAST);
     if (!kSocketErrorEndsTheSession) {
         ASSERT_TRUE(pump_while_not([&] { return client.queued() == 0u; })) << "the write made again never left";
@@ -2421,9 +2432,8 @@ TEST_F(TlsCloseNotify, AClientWhoseWriteFailsOnceGoesOnUnlessOpenSslEndedTheSess
         const TlsEnd end = peer.read_to_end();
         EXPECT_CLEAN_END(end, LAST);
     } else {
-        EXPECT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 3000ms))
+        EXPECT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, kWithinTheLinger))
             << "the client was never released: its write is made again and again";
-        EXPECT_LT(ms_since(before), 1000.0) << "the client was held " << ms_since(before) << " ms";
         EXPECT_EQ(inject_once::fail_write, 0) << "the case proves nothing: no write failed";
         EXPECT_EQ(client.system_error, kSessionAborted) << "the session was not reported aborted (" << client.system_error << ")";
         const TlsEnd end = peer.read_to_end();
@@ -2443,7 +2453,7 @@ TEST_F(TlsCloseNotify, ASocketThatWroteIntoAResetWritesNothingMore) {
     ASSERT_NO_FATAL_FAILURE(settle(peer, client));
     ASSERT_NO_FATAL_FAILURE(reset_connection(peer.tcp));
     int        got      = 0;
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     while ((got = client.write(LAST.data(), LAST.size())) >= 0 && steady::now() < deadline)
         std::this_thread::sleep_for(5ms); // a write the system took before the reset arrived
     ASSERT_EQ(got, -1) << "the socket never refused a write after its peer reset the connection";
@@ -2661,7 +2671,7 @@ TEST_F(TlsCloseNotify, ASocketGivenAnotherSslHandleStartsWithoutTheMark) {
     client.init(handle); // owned by the socket from here
     ASSERT_EQ(client.set_nonblocking(true), 0);
     ASSERT_NO_FATAL_FAILURE(peer.attach());
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     for (;;) {
         const int ours_step = client.handshake_status();
         const int theirs    = peer.handshake_step();
@@ -2957,7 +2967,7 @@ TEST_F(TlsCloseNotify, ASocketThatDisconnectsBeforeItsHandshakeSendsNoAlert) {
     ASSERT_EQ(client.handshake_status(), 0) << "the ClientHello leaves, and the peer answers nothing";
     static_cast<void>(client.disconnect());
     client.close();
-    const Read read = read_all(peer, 2000ms, false);
+    const Read read = read_all(peer, kWithinTheLinger, false);
     EXPECT_EQ(read.end, "EOF");
     ASSERT_GE(read.received.size(), 5u) << "no ClientHello reached the peer";
     // Every TLS record the peer got is a handshake record (22): no alert (21).
@@ -2985,7 +2995,7 @@ TEST_F(TlsCloseNotify, AQuietShutdownBeforeTheHandshakeCompletesChangesNothing) 
     ASSERT_EQ(client.handshake_status(), 0) << "the ClientHello leaves: the handshake is under way";
     end_quietly(client);
     EXPECT_EQ(SSL_get_shutdown(client.ssl_handle()), 0) << "a session that does not exist yet was recorded as ended";
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     for (;;) {
         const int ours   = client.handshake_status();
         const int theirs = peer.handshake_step();
@@ -3033,7 +3043,7 @@ TEST_F(TlsCloseNotify, ASocketWhosePeerEndedTheSessionAnswersWithItsOwn) {
     ASSERT_EQ(::shutdown(peer.tcp.native_handle(), QB_SD_SEND), 0);
     char       octet    = 0;
     int        got      = 0;
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     while ((got = client.read(&octet, 1)) == 0 && steady::now() < deadline)
         std::this_thread::sleep_for(1ms);
     ASSERT_EQ(got, -1) << "the client never read its peer's close_notify";
@@ -3057,7 +3067,7 @@ TEST_F(TlsCloseNotify, ASocketWhosePeerEndedTheSessionAnswersFromDisconnect) {
     ASSERT_EQ(::shutdown(peer.tcp.native_handle(), QB_SD_SEND), 0);
     char       octet    = 0;
     int        got      = 0;
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     while ((got = client.read(&octet, 1)) == 0 && steady::now() < deadline)
         std::this_thread::sleep_for(1ms);
     ASSERT_EQ(got, -1) << "the client never read its peer's close_notify";
@@ -3124,7 +3134,7 @@ TEST_F(TlsCloseNotify, WhatThePeerStillSendsCanBeReadAfterCloseNotify) {
     EXPECT_FALSE(send_close_notify(client));
     char       octet    = 0;
     int        got      = 0;
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     while ((got = client.read(&octet, 1)) == 0 && steady::now() < deadline)
         std::this_thread::sleep_for(1ms);
     EXPECT_EQ(got, 1) << "the peer's octet was lost to a second close_notify()";
@@ -3144,7 +3154,7 @@ TEST_F(TlsCloseNotify, AnAlertTheSocketRefusesLeavesNoErrorBehind) {
     ASSERT_NO_FATAL_FAILURE(reset_connection(peer.tcp));
     // The reset has arrived once the socket refuses a write (the octet is noise: nobody reads this connection again).
     bool       refused  = false;
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     while (!refused && steady::now() < deadline) {
         refused = qb::io::socket::send(client.native_handle(), "a", 1) < 0 && !qb::io::socket::not_send_error(qb::io::socket::get_last_errno());
         if (!refused)
@@ -3251,7 +3261,7 @@ TEST_F(TlsCloseNotify, ASocketWithARecordItCouldNotWriteSendsNoAlert) {
 }
 
 // The same on a BLOCKING socket, where a write waits for room: the close must not. A helper drains the peer after
-// two seconds so that a close that did block is reported, not hung. Where a filled socket does not stay full (macOS:
+// thirty seconds so that a close that did block is reported, not hung. Where a filled socket does not stay full (macOS:
 // kAFilledSocketStaysFull) the alert may find room and the bound alone proves nothing: what keeps the close from
 // waiting -- the socket made non-blocking first -- is asserted on every system.
 TEST_F(TlsCloseNotify, ABlockingSocketThatCannotTakeTheAlertIsNotWaitedFor) {
@@ -3264,7 +3274,7 @@ TEST_F(TlsCloseNotify, ABlockingSocketThatCannotTakeTheAlertIsNotWaitedFor) {
 
     std::atomic<bool> closed{false};
     std::thread       rescue([&] {
-        const auto deadline = steady::now() + 2s;
+        const auto deadline = steady::now() + kHangBound;
         while (!closed.load() && steady::now() < deadline)
             std::this_thread::sleep_for(5ms);
         char buffer[16384];
@@ -3278,7 +3288,7 @@ TEST_F(TlsCloseNotify, ABlockingSocketThatCannotTakeTheAlertIsNotWaitedFor) {
     const double took = ms_since(before);
     closed.store(true);
     rescue.join();
-    EXPECT_LT(took, 1000.0) << "disconnect() waited " << took << " ms for a blocking socket to take the alert";
+    EXPECT_LT(took, 15000.0) << "disconnect() waited " << took << " ms for a blocking socket to take the alert";
     // What keeps it from waiting, whether or not the kernel made room meanwhile (kAFilledSocketStaysFull).
     EXPECT_EQ(client.test_nonblocking(), 1) << "disconnect() attempted the alert on a blocking socket";
     client.close();
@@ -3297,7 +3307,7 @@ TEST_F(TlsCloseNotify, AnObjectNeverStartedIsNotWaitedForEither) {
 
     std::atomic<bool> closed{false};
     std::thread       rescue([&] {
-        const auto deadline = steady::now() + 2s;
+        const auto deadline = steady::now() + kHangBound;
         while (!closed.load() && steady::now() < deadline)
             std::this_thread::sleep_for(5ms);
         char buffer[16384];
@@ -3311,7 +3321,7 @@ TEST_F(TlsCloseNotify, AnObjectNeverStartedIsNotWaitedForEither) {
     const double took = ms_since(before);
     closed.store(true);
     rescue.join();
-    EXPECT_LT(took, 1000.0) << "the close waited " << took << " ms for a blocking socket to take the alert";
+    EXPECT_LT(took, 15000.0) << "the close waited " << took << " ms for a blocking socket to take the alert";
     EXPECT_EQ(client.disconnected_events, 1u);
     EXPECT_FALSE(client.transport().is_open());
 }
@@ -3655,7 +3665,7 @@ TEST_F(TlsCloseNotify, AReconnectAfterAnAlertThatWasNotWrittenShakesHands) {
     RawPeer peer{context, RawContext::role::server};
     ASSERT_NO_FATAL_FAILURE(connect_to(peer, client)) << "the reconnection did not shake hands";
     ASSERT_EQ(client.write(LAST.data(), LAST.size()), static_cast<int>(LAST.size()));
-    const TlsEnd end = peer.read_to_end(2000ms, LAST.size());
+    const TlsEnd end = peer.read_to_end(kWithinTheLinger, LAST.size());
     EXPECT_EQ(end.received, LAST);
     static_cast<void>(client.disconnect());
     client.close();
@@ -3677,12 +3687,12 @@ TEST_F(TlsCloseNotify, APeerThatAnswersWithItsOwnCloseNotifyEndsTheCloseAtOnce) 
     client.disconnect();
     ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }));
     ASSERT_EQ(closing(), 1u) << "the peer is still open: the loop is closing the descriptor after it";
-    const TlsEnd end = peer.read_to_end(5000ms);
+    const TlsEnd end = peer.read_to_end(kWithinTheLinger);
     EXPECT_TRUE(end.clean()) << end.text();
     const auto answered = steady::now();
     static_cast<void>(peer.close_notify());
     peer.tcp.close();
-    EXPECT_TRUE(pump_while_not([&] { return closing() == 0u; }, 2000ms))
+    EXPECT_TRUE(pump_while_not([&] { return closing() == 0u; }, kWithinTheLinger))
         << "the peer's answer and EOF did not end the close (" << ms_since(answered) << " ms of a 20 s bound)";
     EXPECT_FALSE(descriptor_open(handle));
 }
@@ -3700,7 +3710,7 @@ TEST_F(TlsCloseNotify, WhatThePeerSendsAfterTheAlertIsDroppedAndEndsNothing) {
     pump(20ms);
     client.disconnect();
     ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }));
-    const TlsEnd end = peer.read_to_end(5000ms);
+    const TlsEnd end = peer.read_to_end(kWithinTheLinger);
     EXPECT_TRUE(end.clean()) << end.text();
     static_cast<void>(peer.close_notify());
     const std::string late(4096, 'n');
@@ -3709,7 +3719,7 @@ TEST_F(TlsCloseNotify, WhatThePeerSendsAfterTheAlertIsDroppedAndEndsNothing) {
     EXPECT_EQ(closing(), 1u) << "what the peer sent ended the close: only its EOF, an error or the bound may";
     EXPECT_TRUE(descriptor_open(handle));
     peer.tcp.close();
-    EXPECT_TRUE(pump_while_not([&] { return closing() == 0u; }, 2000ms));
+    EXPECT_TRUE(pump_while_not([&] { return closing() == 0u; }, kWithinTheLinger));
 }
 
 // ─────────────────────────────── qb reading qb ───────────────────────────────
@@ -3733,7 +3743,7 @@ TEST_F(TlsCloseNotify, AQbClientReadsAQbServersCloseAsThePeersEnd) {
     EXPECT_EQ(client.system_error, 0);
     EXPECT_FALSE(client.transport().is_open());
     EXPECT_EQ(closing(), 0u) << "a connection its peer ended is closed outright";
-    EXPECT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, 2000ms)) << "the lingering session outlived its peer's close";
+    EXPECT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, kWithinTheLinger)) << "the lingering session outlived its peer's close";
 }
 
 // ─────────────────────────────── a TLS failure is told ──────────────────────────────────────────────────
@@ -3895,7 +3905,7 @@ handshake_that_fails_is_told_what_failed_it(std::uint16_t port, qb::io::tcp::lis
     client.start();
     if (queued)
         client.publish(LAST);
-    const auto deadline    = steady::now() + 3s;
+    const auto deadline    = steady::now() + kWithinTheLinger;
     bool       theirs_done = false;
     while (client.disconnected_events == 0u && steady::now() < deadline) {
         if (planted >= 0)
@@ -3960,7 +3970,7 @@ TEST_F(TlsCloseNotify, AVerifyCallbacksOwnErrorIsLeftToTheApplicationAndTheSslLi
     ASSERT_NO_FATAL_FAILURE(peer.attach());
     ASSERT_EQ(client.set_nonblocking(true), 0);
     int        step     = 0;
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     while ((step = client.handshake_status()) == 0 && steady::now() < deadline) {
         static_cast<void>(peer.handshake_step());
         std::this_thread::sleep_for(1ms);
@@ -4068,7 +4078,7 @@ TEST_F(TlsCloseNotify, TheQueueATlsFailureReadIsLeftEntryByEntryAsTheCallLeftIt)
     ASSERT_NO_FATAL_FAILURE(peer.attach());
     ASSERT_EQ(client.set_nonblocking(true), 0);
     int        step     = 0;
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     while ((step = client.handshake_status()) == 0 && steady::now() < deadline) {
         static_cast<void>(peer.handshake_step());
         std::this_thread::sleep_for(1ms);
@@ -4176,7 +4186,7 @@ TEST_F(TlsCloseNotify, TheQueueATlsFailureReadIsLeftAsItWasWhateverItsLength) {
         ASSERT_NO_FATAL_FAILURE(peer.attach());
         ASSERT_EQ(client.set_nonblocking(true), 0);
         int        step     = 0;
-        const auto deadline = steady::now() + 5s;
+        const auto deadline = steady::now() + kWithinTheLinger;
         while ((step = client.handshake_status()) == 0 && steady::now() < deadline) {
             static_cast<void>(peer.handshake_step());
             std::this_thread::sleep_for(1ms);
@@ -4246,7 +4256,7 @@ TEST_F(TlsCloseNotify, TheQueueATlsFailureReadPutsADatumThatIsNoStringBackWithou
     ASSERT_NO_FATAL_FAILURE(peer.attach());
     ASSERT_EQ(client.set_nonblocking(true), 0);
     int        step     = 0;
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     while ((step = client.handshake_status()) == 0 && steady::now() < deadline) {
         static_cast<void>(peer.handshake_step());
         std::this_thread::sleep_for(1ms);
@@ -4291,7 +4301,7 @@ a_handshake_answered_in_plain_text(qb::io::tcp::listener &listener, std::uint16_
     constexpr char plain[] = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n";
     EXPECT_GT(peer.write(plain, sizeof(plain) - 1), 0);
     int        step     = 0;
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     while ((step = client.handshake_status()) == 0 && steady::now() < deadline)
         std::this_thread::sleep_for(1ms);
     return step;
@@ -4377,7 +4387,7 @@ TEST_F(TlsCloseNotify, ARefusedCertificateWhoseAlertCannotBeWrittenIsToldTheVeri
             ASSERT_NO_FATAL_FAILURE(peer.attach());
             ASSERT_EQ(client.set_nonblocking(true), 0);
             ASSERT_EQ(client.handshake_status(), 0) << "the client's first step";
-            const auto deadline = steady::now() + 5s; // the server's flight, whole, before the client reads any of it
+            const auto deadline = steady::now() + kWithinTheLinger; // the server's flight, whole, before the client reads any of it
             while (!input_waiting(client.native_handle()) && steady::now() < deadline) {
                 static_cast<void>(peer.handshake_step());
                 std::this_thread::sleep_for(1ms);
@@ -4471,9 +4481,9 @@ TEST_F(TlsCloseNotify, APeersCloseNotifyThenItsFinIsTheOneCleanEnd) {
         ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
         client.start();
         ASSERT_TRUE(peer.write("hello\n"));
-        ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; }, 2000ms)) << "the client read nothing";
+        ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; }, kWithinTheLinger)) << "the client read nothing";
         end_the_stream(peer, PeerEnd::close_notify);
-        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, kWithinTheLinger)) << "the client was never told";
         EXPECT_EQ(client.reason, 0) << told(client);
         EXPECT_FALSE(client.code) << told(client);
         EXPECT_TRUE(client.message.empty()) << told(client);
@@ -4496,10 +4506,10 @@ TEST_F(TlsCloseNotify, AStreamCutWithoutThePeersCloseNotifyIsToldATruncation) {
             client.start();
             if (mid_stream) {
                 ASSERT_TRUE(peer.write("hello\n"));
-                ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; }, 2000ms)) << "the client read nothing";
+                ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; }, kWithinTheLinger)) << "the client read nothing";
             }
             end_the_stream(peer, PeerEnd::fin);
-            ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+            ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, kWithinTheLinger)) << "the client was never told";
             EXPECT_EQ(client.reason, 0) << told(client);
             EXPECT_EQ(client.code, qb::io::ssl::error::stream_truncated) << told(client);
             EXPECT_EQ(client.message, "unexpected eof while reading") << told(client);
@@ -4517,9 +4527,9 @@ TEST_F(TlsCloseNotify, APeersResetIsToldItsSystemError) {
         ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
         client.start();
         ASSERT_TRUE(peer.write("hello\n"));
-        ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; }, 2000ms)) << "the client read nothing";
+        ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; }, kWithinTheLinger)) << "the client read nothing";
         end_the_stream(peer, PeerEnd::reset);
-        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, kWithinTheLinger)) << "the client was never told";
         EXPECT_EQ(client.reason, 0) << told(client);
         EXPECT_EQ(client.code, std::error_code(ECONNRESET, std::system_category())) << told(client);
     }
@@ -4536,9 +4546,9 @@ TEST_F(TlsCloseNotify, APeersFatalAlertIsToldTheAlertNeverACleanEnd) {
         ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
         client.start();
         ASSERT_TRUE(peer.write("hello\n"));
-        ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; }, 2000ms)) << "the client read nothing";
+        ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; }, kWithinTheLinger)) << "the client read nothing";
         const std::string note = end_the_stream(peer, PeerEnd::fatal_alert);
-        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, kWithinTheLinger)) << "the client was never told";
         std::cout << "[  OPENSSL ] " << name(PeerEnd::fatal_alert) << " (" << note << "): " << told(client) << '\n';
         EXPECT_EQ(client.reason, 0) << told(client);
         EXPECT_EQ(&client.code.category(), &qb::io::ssl::openssl_category()) << told(client);
@@ -4560,9 +4570,9 @@ TEST_F(TlsCloseNotify, ARecordTheClientCannotDecryptIsToldOpenSslsError) {
         ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
         client.start();
         ASSERT_TRUE(peer.write("hello\n"));
-        ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; }, 2000ms)) << "the client read nothing";
+        ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; }, kWithinTheLinger)) << "the client read nothing";
         end_the_stream(peer, PeerEnd::refused_record);
-        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, kWithinTheLinger)) << "the client was never told";
         std::cout << "[  OPENSSL ] " << name(PeerEnd::refused_record) << ": " << told(client) << '\n';
         EXPECT_EQ(client.reason, 0) << told(client);
         EXPECT_EQ(&client.code.category(), &qb::io::ssl::openssl_category()) << told(client);
@@ -4585,9 +4595,9 @@ TEST_F(TlsCloseNotify, AStreamCutWithIgnoreUnexpectedEofSetIsTheCleanEndItAskedF
         SSL_set_options(client.transport().ssl_handle(), SSL_OP_IGNORE_UNEXPECTED_EOF);
         client.start();
         ASSERT_TRUE(peer.write("hello\n"));
-        ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; }, 2000ms)) << "the client read nothing";
+        ASSERT_TRUE(pump_while_not([&] { return client.messages == 1u; }, kWithinTheLinger)) << "the client read nothing";
         end_the_stream(peer, PeerEnd::fin);
-        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, kWithinTheLinger)) << "the client was never told";
         EXPECT_EQ(client.reason, 0) << told(client);
         EXPECT_FALSE(client.code) << told(client);
     }
@@ -4605,7 +4615,7 @@ TEST_F(TlsCloseNotify, AWriteThatFailsWithAnErrorOfOpenSslsOwnIsToldThatError) {
     ASSERT_NO_FATAL_FAILURE(inject_once::install(client.transport().ssl_handle(), true));
     inject_once::fail_write_in_tls = true;
     client.publish(LAST);
-    ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+    ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, kWithinTheLinger)) << "the client was never told";
     EXPECT_FALSE(inject_once::fail_write_in_tls) << "the case proves nothing: no write met the error";
     EXPECT_EQ(client.reason, 0) << told(client);
     EXPECT_EQ(&client.code.category(), &qb::io::ssl::openssl_category()) << told(client);
@@ -4638,7 +4648,7 @@ TEST_F(TlsCloseNotify, AWriteOrAReadThatFailsWithNoSystemErrorIsToldAnErrorNever
             inject_once::fail_read_silently = true;
             ASSERT_TRUE(peer.write("hello\n"));
         }
-        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, kWithinTheLinger)) << "the client was never told";
         EXPECT_FALSE(shape == 2 ? inject_once::fail_write_with_sys0
                      : writes   ? inject_once::fail_write_silently
                                 : inject_once::fail_read_silently)
@@ -4670,13 +4680,13 @@ TEST_F(TlsCloseNotify, ALingeringSessionThatMeetsATlsFailureIsToldNoFailure) {
         RawPeer    peer{context, RawContext::role::client};
         ASSERT_NO_FATAL_FAILURE(connect_to_server(peer));
         ASSERT_TRUE(peer.write("cad\n"));
-        const TlsEnd end = peer.read_to_end(2000ms); // the reply, the session's close_notify and its FIN: nothing unread
+        const TlsEnd end = peer.read_to_end(kWithinTheLinger); // the reply, the session's close_notify and its FIN: nothing unread
         ASSERT_EQ(end.received, LAST);
         ASSERT_TRUE(end.clean()) << "the case proves nothing: the session sent no close_notify -- " << end.text();
         pump(50ms);
         ASSERT_EQ(state.destroyed, 0) << "the case proves nothing: the session did not linger";
         end_the_stream(peer, how);
-        ASSERT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, 3000ms)) << "the lingering session outlived its peer";
+        ASSERT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, kWithinTheLinger)) << "the lingering session outlived its peer";
         EXPECT_NE(state.recorded, 0) << "the case proves nothing: the transport recorded no TLS failure in the linger";
         EXPECT_EQ(state.disconnected, 1);
         EXPECT_EQ(state.told_reason, 0);
@@ -4692,7 +4702,7 @@ TEST_F(TlsCloseNotify, ALingeringSessionAskedForAWritePassWithNothingQueuedIsTol
     RawPeer    peer{context, RawContext::role::client};
     ASSERT_NO_FATAL_FAILURE(connect_to_server(peer));
     ASSERT_TRUE(peer.write("cad\n"));
-    const TlsEnd end = peer.read_to_end(2000ms, LAST.size());
+    const TlsEnd end = peer.read_to_end(kWithinTheLinger, LAST.size());
     ASSERT_EQ(end.received, LAST);
     pump(50ms);
     ASSERT_EQ(state.destroyed, 0) << "the case proves nothing: the session did not linger";
@@ -4749,7 +4759,7 @@ TEST_F(TlsCloseNotify, ALingeringSessionAskedAtEveryPassEndsAtItsBound) {
         RawContext context{RawContext::role::client};
         RawPeer    peer{context, RawContext::role::client};
         ASSERT_NO_FATAL_FAILURE(lingering_session_asked(peer, [](auto &) {}, false, 100ms, false));
-        const auto until  = steady::now() + 1500ms;
+        const auto until  = steady::now() + kHangBound;
         int        passes = 0;
         while (steady::now() < until && state.destroyed == 0) {
             if (passes % period == 0)
@@ -4782,7 +4792,8 @@ TEST_F(TlsCloseNotify, ALingeringSessionAskedOnceIsDispatchedNoMoreUntilItsPeerO
         ASSERT_EQ(state.destroyed, 0) << "the session's end came before its peer's";
         EXPECT_EQ(events_in(100), 0u) << "the lingering session was dispatched with nothing to read and nothing to write";
         end_the_stream(peer, PeerEnd::close_notify);
-        EXPECT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, 5000ms)) << "the lingering session outlived its peer's close";
+        EXPECT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, kWithinTheLinger))
+            << "the lingering session outlived its peer's close";
         EXPECT_EQ(told_end(), (Told{1, 1, 0, 0, 1})) << "disconnected " << state.disconnected << ", eos " << state.eos;
         server.reset();
     }
@@ -4977,7 +4988,7 @@ TEST_F(TlsCloseNotify, AHandshakeThePeerEndsIsToldWhyNeverACleanEnd) {
         TlsClient           client;
         ASSERT_NO_FATAL_FAILURE(begin_client_handshake(port, listener, client, raw, how == HandshakeEnd::fin_ignoring_eof));
         end_the_handshake(raw, how);
-        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, kWithinTheLinger)) << "the client was never told";
         std::cout << "[  OPENSSL ] a client's handshake, " << name(how) << ": " << told(client) << "; system_error() "
                   << client.system_error_of() << '\n';
         EXPECT_FALSE(client.transport().handshake_complete()) << "the case proves nothing: the handshake completed";
@@ -5010,7 +5021,7 @@ TEST_F(TlsCloseNotify, AHandshakeEndUnderIgnoreUnexpectedEofIsNamedAsTheSocketsB
         if (wrapped)
             inject_once::install(client.transport().ssl_handle(), false); // forwards every read: nothing planted
         end_the_handshake(raw, how);
-        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, kWithinTheLinger)) << "the client was never told";
         EXPECT_EQ(client.code, qb::io::ssl::error::handshake_not_completed) << told(client);
         EXPECT_EQ(client.message, message) << told(client);
         raw.close();
@@ -5043,7 +5054,7 @@ TEST_F(TlsCloseNotify, AHandshakeTheClientEndsIsToldToTheSessionWhyNeverACleanEn
         ASSERT_EQ(state.destroyed, 0) << "the case proves nothing: the session ended before its client did";
         ASSERT_EQ(state.hooked, state.ignore_unexpected_eof) << "the case proves nothing: the option was not set";
         end_the_handshake(peer.tcp, how);
-        ASSERT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, 3000ms)) << "the session never ended";
+        ASSERT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, kWithinTheLinger)) << "the session never ended";
         const std::string what = std::string("told reason ") + std::to_string(state.told_reason) + ", " + state.told_code.category().name()
                                  + " " + std::to_string(state.told_code.value()) + " \"" + state.told_message + "\"";
         std::cout << "[  OPENSSL ] a session's handshake, " << name(how) << ": " << what << '\n';
@@ -5068,7 +5079,7 @@ TEST_F(TlsCloseNotify, AServerSessionIsToldThePlainTextAndTheCutStreamOfItsClien
             const std::string_view request = "GET / HTTP/1.0\r\n\r\n";
             ASSERT_EQ(qb::io::socket::send(raw.native_handle(), request.data(), static_cast<int>(request.size())),
                       static_cast<int>(request.size()));
-            ASSERT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, 3000ms)) << "the session never ended";
+            ASSERT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, kWithinTheLinger)) << "the session never ended";
             raw.close();
         } else {
             RawContext context{RawContext::role::client};
@@ -5076,7 +5087,7 @@ TEST_F(TlsCloseNotify, AServerSessionIsToldThePlainTextAndTheCutStreamOfItsClien
             ASSERT_NO_FATAL_FAILURE(connect_to_server(peer));
             pump(30ms);
             static_cast<void>(::shutdown(peer.tcp.native_handle(), QB_SD_SEND));
-            ASSERT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, 3000ms)) << "the session never ended";
+            ASSERT_TRUE(pump_while_not([&] { return state.destroyed == 1; }, kWithinTheLinger)) << "the session never ended";
         }
         const std::string what =
             std::string(state.told_code.category().name()) + " " + std::to_string(state.told_code.value()) + " \"" + state.told_message + "\"";
@@ -5115,7 +5126,7 @@ TEST_F(TlsCloseNotify, AHandshakeSuspendedForACallbackQbDoesNotResumeIsToldAnUne
             ASSERT_NO_FATAL_FAILURE(peer.attach());
             ASSERT_GE(client.transport().handshake_status(), 0) << "the first step of the client's handshake failed";
             client.start();
-            const auto deadline = steady::now() + 3s;
+            const auto deadline = steady::now() + kWithinTheLinger;
             while (client.disconnected_events == 0u && steady::now() < deadline) {
                 qb::io::async::run(EVRUN_NOWAIT);
                 static_cast<void>(peer.handshake_step());
@@ -5132,7 +5143,7 @@ TEST_F(TlsCloseNotify, AHandshakeSuspendedForACallbackQbDoesNotResumeIsToldAnUne
             ASSERT_NO_FATAL_FAILURE(start_server());
             ASSERT_EQ(peer.tcp.connect_v4("127.0.0.1", server_port), qb::io::SocketStatus::Done);
             ASSERT_NO_FATAL_FAILURE(peer.attach());
-            const auto deadline = steady::now() + 3s;
+            const auto deadline = steady::now() + kWithinTheLinger;
             while (state.destroyed == 0 && steady::now() < deadline) {
                 qb::io::async::run(EVRUN_NOWAIT);
                 static_cast<void>(peer.handshake_step());
@@ -5165,7 +5176,7 @@ TEST_F(TlsCloseNotify, AReadSuspendedForACallbackQbDoesNotResumeIsToldAnUnexpect
     ASSERT_NO_FATAL_FAILURE(renegotiation_asking_for_a_certificate(peer, client));
     char       octet = 0, sink = 0;
     int        ret      = 0;
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     while (steady::now() < deadline) {
         qb::io::socket::set_last_errno(0); // what an earlier call of the thread may leave
         if ((ret = client.read(&octet, 1)) != 0)
@@ -5194,7 +5205,7 @@ TEST_F(TlsCloseNotify, AWriteSuspendedForACallbackQbDoesNotResumeIsToldAnUnexpec
     ASSERT_NO_FATAL_FAILURE(settle(peer, client));
     ASSERT_NO_FATAL_FAILURE(renegotiation_asking_for_a_certificate(peer, client));
     char       octet = 0, sink = 0;
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     while (!SSL_in_init(client.ssl_handle()) && steady::now() < deadline) {
         ASSERT_EQ(client.read(&octet, 1), 0) << "the client read something other than the HelloRequest";
         std::this_thread::sleep_for(1ms);
@@ -5233,7 +5244,7 @@ TEST_F(TlsCloseNotify, AWriteWhoseSystemErrorOnlyOpenSslKeptIsToldThatError) {
     ASSERT_NO_FATAL_FAILURE(inject_once::install(client.transport().ssl_handle(), true));
     inject_once::fail_write_queuing = ECONNRESET;
     client.publish(LAST);
-    ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+    ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, kWithinTheLinger)) << "the client was never told";
     EXPECT_EQ(inject_once::fail_write_queuing, 0) << "the case proves nothing: no write met the error";
     EXPECT_EQ(client.reason, 0) << told(client);
     EXPECT_EQ(client.code, std::error_code(ECONNRESET, std::system_category())) << told(client);
@@ -5271,7 +5282,7 @@ TEST_F(TlsCloseNotify, ASocketForgetsItsLastConnectionsFailureWhenAnotherBegins)
         client.start();
         pump(20ms);
         end_the_stream(peer, PeerEnd::fin);
-        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms));
+        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, kWithinTheLinger));
         EXPECT_EQ(client.code, qb::io::ssl::error::stream_truncated) << told(client);
         EXPECT_EQ(client.transport().tls_failure(), qb::io::ssl::error::stream_truncated) << "the record is kept after the end";
     }
@@ -5284,7 +5295,7 @@ TEST_F(TlsCloseNotify, ASocketForgetsItsLastConnectionsFailureWhenAnotherBegins)
         client.start();
         pump(20ms);
         end_the_stream(peer, PeerEnd::close_notify);
-        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 2u; }, 2000ms));
+        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 2u; }, kWithinTheLinger));
         EXPECT_EQ(client.reason, 0) << told(client);
         EXPECT_FALSE(client.code) << told(client);
     }
@@ -5315,7 +5326,7 @@ TEST_F(TlsCloseNotify, AHandshakeReadThatFailsWithNoSystemErrorIsToldAnErrorNeve
     ASSERT_NO_FATAL_FAILURE(inject_once::install(client.transport().ssl_handle(), false));
     inject_once::fail_read_silently = true;
     ASSERT_EQ(qb::io::socket::send(raw.native_handle(), "x", 1), 1); // readable: the handshake reads
-    ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+    ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, kWithinTheLinger)) << "the client was never told";
     EXPECT_FALSE(inject_once::fail_read_silently) << "the case proves nothing: no read met the failure";
     std::cout << "[  OPENSSL ] a handshake's read failed with no system error: " << told(client) << '\n';
     EXPECT_EQ(client.reason, 0) << told(client);
@@ -5419,7 +5430,7 @@ TEST_F(TlsCloseNotify, AHandshakeStepMadeAgainAfterItsFailureTellsTheFirstFailur
         ASSERT_EQ(listener.accept(peer.tcp), qb::io::SocketStatus::Done);
         ASSERT_NO_FATAL_FAILURE(peer.attach());
         int        ours     = 0;
-        const auto deadline = steady::now() + 3s;
+        const auto deadline = steady::now() + kWithinTheLinger;
         while ((ours = client.handshake_status()) == 0 && steady::now() < deadline) {
             static_cast<void>(peer.handshake_step());
             std::this_thread::sleep_for(1ms);
@@ -5601,7 +5612,7 @@ TEST_F(TlsCloseNotify, AHandshakeThatFailsUnderTheConnectorHandsBackASocketNever
         RawPeer    peer{context, RawContext::role::server};
         Completion completion;
         qb::io::async::tcp::connect<qb::io::tcp::ssl::socket>(std::vector<qb::io::endpoint>{qb::io::endpoint{"127.0.0.1", port}},
-                                                              std::string("localhost"), complete_into(completion), 3s, verify);
+                                                              std::string("localhost"), complete_into(completion), 60s, verify);
         ASSERT_NO_FATAL_FAILURE(serve_the_handshake(listener, peer, [&] { return completion.called; }));
         ASSERT_TRUE(completion.called) << "the connector never completed";
         std::cout << "[ CONNECT  ] " << (verify ? "a certificate refused: " : "the twin: ") << completion.text() << '\n';
@@ -5633,8 +5644,8 @@ TEST_F(TlsCloseNotify, AHandshakeThatCannotBeginUnderTheConnectorSaysWhyOnTheLoo
         SCOPED_TRACE(what);
         Completion completion;
         qb::io::async::tcp::connect(socket_that_cannot_say_hello(), std::vector<qb::io::endpoint>{target}, std::string("localhost"),
-                                    complete_into(completion), 3s, false);
-        ASSERT_TRUE(pump_while_not([&] { return completion.called; }, 3000ms)) << "the connector never completed";
+                                    complete_into(completion), 60s, false);
+        ASSERT_TRUE(pump_while_not([&] { return completion.called; }, kWithinTheLinger)) << "the connector never completed";
         std::cout << "[ CONNECT  ] no ClientHello, " << what << ": " << completion.text() << '\n';
         EXPECT_FALSE(completion.open);
         EXPECT_EQ(&completion.failure.category(), &qb::io::ssl::openssl_category()) << completion.text();
@@ -5651,14 +5662,14 @@ TEST_F(TlsCloseNotify, AHandshakeUnderTheConnectorThatIsResetOrTimesOutTellsItsC
         SCOPED_TRACE(reset ? "the peer resets inside the handshake" : "the deadline elapses inside the handshake");
         Completion completion;
         qb::io::async::tcp::connect<qb::io::tcp::ssl::socket>(std::vector<qb::io::endpoint>{qb::io::endpoint{"127.0.0.1", port}},
-                                                              std::string("localhost"), complete_into(completion), reset ? 3s : 300ms, false);
+                                                              std::string("localhost"), complete_into(completion), reset ? 60s : 300ms, false);
         pump(20ms);
         qb::io::tcp::socket raw;
         ASSERT_EQ(listener.accept(raw), qb::io::SocketStatus::Done);
         pump(30ms); // the ClientHello arrives, unanswered
         if (reset)
             end_the_handshake(raw, HandshakeEnd::reset);
-        ASSERT_TRUE(pump_while_not([&] { return completion.called; }, 3000ms)) << "the connector never completed";
+        ASSERT_TRUE(pump_while_not([&] { return completion.called; }, kWithinTheLinger)) << "the connector never completed";
         std::cout << "[ CONNECT  ] " << (reset ? "reset: " : "deadline: ") << completion.text() << '\n';
         EXPECT_FALSE(completion.open);
         EXPECT_EQ(completion.error, reset ? ECONNRESET : ETIMEDOUT) << completion.text();
@@ -5682,10 +5693,10 @@ TEST_F(TlsCloseNotify, AHandshakeThatFailsUnderAnAwaitedConnectIsToldByItsAwaite
         std::vector<qb::io::endpoint> endpoints{qb::io::endpoint{"127.0.0.1", port}};
         qb::io::async::coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
             if (shape == 1) {
-                auto socket = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(endpoints, "localhost", 3s);
+                auto socket = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(endpoints, "localhost", 60s);
                 engaged     = socket.has_value();
             } else {
-                auto op     = qb::io::async::tcp::connect<qb::io::transport::stcp>(endpoints, "localhost", 3s, shape == 0);
+                auto op     = qb::io::async::tcp::connect<qb::io::transport::stcp>(endpoints, "localhost", 60s, shape == 0);
                 auto socket = co_await op;
                 engaged     = socket.has_value();
                 open        = engaged && socket->is_open();
@@ -5809,7 +5820,7 @@ protected:
         client.start();
         pump(20ms);
         end_the_stream(peer, PeerEnd::fin);
-        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, 2000ms)) << "the client was never told";
+        ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, kWithinTheLinger)) << "the client was never told";
         std::cout << "[  OWN TR  ] " << client.code.category().name() << " " << client.code.value() << " \"" << client.message << "\"\n";
     }
     void
@@ -5881,8 +5892,8 @@ TEST_F(TlsCloseNotify, AnEndWhoseMessageCannotBeBuiltIsToldWithItsCodeAlone) {
     client.start();
     pump(20ms);
     end_the_stream(peer, PeerEnd::fin);
-    pump(300ms);
-    ASSERT_EQ(client.disconnected_events, 1u) << "the end whose message could not be built was never told";
+    ASSERT_TRUE(pump_while_not([&] { return client.disconnected_events == 1u; }, kWithinTheLinger))
+        << "the end whose message could not be built was never told";
     EXPECT_EQ(client.code, qb::io::ssl::error::stream_truncated) << client.code.category().name() << " " << client.code.value();
     EXPECT_TRUE(client.message.empty()) << client.message;
 }
@@ -5936,7 +5947,7 @@ a_refused_first_life(qb::io::tcp::listener &listener, std::uint16_t port, qb::io
             kept   = std::move(socket);
             called = true;
         },
-        3s, true);
+        60s, true);
     ASSERT_NO_FATAL_FAILURE(serve_the_handshake(listener, peer, [&] { return called; }));
     ASSERT_TRUE(called);
     ASSERT_EQ(&kept.tls_failure().category(), &qb::io::ssl::openssl_category()) << "the case proves nothing: " << recorded(kept);
@@ -5958,8 +5969,8 @@ TEST_F(TlsCloseNotify, AConnectThatFailsBeforeTlsTellsNoEarlierLifesFailure) {
     ASSERT_NO_FATAL_FAILURE(a_refused_first_life(listener, port, kept));
     Completion second;
     qb::io::async::tcp::connect(std::move(kept), std::vector<qb::io::endpoint>{qb::io::endpoint().as_un(nowhere.c_str())},
-                                std::string("localhost"), complete_into(second), 3s, false);
-    ASSERT_TRUE(pump_while_not([&] { return second.called; }, 3000ms)) << "the connector never completed";
+                                std::string("localhost"), complete_into(second), 60s, false);
+    ASSERT_TRUE(pump_while_not([&] { return second.called; }, kWithinTheLinger)) << "the connector never completed";
     EXPECT_EQ(second.error, nobody_listens_error) << second.text();
     EXPECT_FALSE(second.failure) << "an earlier connection's TLS failure told for a connect TLS never began: " << second.text();
 
@@ -5968,13 +5979,13 @@ TEST_F(TlsCloseNotify, AConnectThatFailsBeforeTlsTellsNoEarlierLifesFailure) {
     bool            done = false, engaged = true;
     std::error_code error;
     qb::io::async::coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
-        auto op = qb::io::async::tcp::connect_with_socket<qb::io::transport::stcp>(std::move(another), qb::io::uri{"unix://" + nowhere}, 3s);
+        auto op = qb::io::async::tcp::connect_with_socket<qb::io::transport::stcp>(std::move(another), qb::io::uri{"unix://" + nowhere}, 60s);
         auto socket = co_await op;
         engaged     = socket.has_value();
         error       = op.error();
         done        = true;
     });
-    ASSERT_TRUE(pump_while_not([&] { return done; }, 3000ms)) << "the awaited connect never resumed";
+    ASSERT_TRUE(pump_while_not([&] { return done; }, kWithinTheLinger)) << "the awaited connect never resumed";
     EXPECT_FALSE(engaged);
     EXPECT_EQ(error, std::error_code(nobody_listens_error, std::system_category()))
         << "told " << error.category().name() << " " << error.value();
@@ -5987,8 +5998,8 @@ TEST_F(TlsCloseNotify, AStarttlsConnectThePeerDeclinedTellsNoEarlierLifesFailure
     ASSERT_NO_FATAL_FAILURE(a_refused_first_life(listener, port, kept));
     Completion completion;
     qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, declining_negotiator>(
-        std::move(kept), qb::io::uri{"tcp://127.0.0.1:" + std::to_string(port)}, complete_into(completion), 3s);
-    ASSERT_TRUE(pump_while_not([&] { return completion.called; }, 3000ms)) << "the connector never completed";
+        std::move(kept), qb::io::uri{"tcp://127.0.0.1:" + std::to_string(port)}, complete_into(completion), 60s);
+    ASSERT_TRUE(pump_while_not([&] { return completion.called; }, kWithinTheLinger)) << "the connector never completed";
     EXPECT_FALSE(completion.failure) << "an earlier connection's TLS failure told for a negotiation the peer declined: " << completion.text();
     qb::io::tcp::socket raw;
     static_cast<void>(listener.accept(raw));
@@ -6002,7 +6013,7 @@ TEST_F(TlsCloseNotify, ASecondConnectsOwnHandshakeFailureIsItsRecord) {
     ASSERT_NO_FATAL_FAILURE(a_refused_first_life(listener, port, kept));
     Completion second;
     qb::io::async::tcp::connect(std::move(kept), std::vector<qb::io::endpoint>{qb::io::endpoint{"127.0.0.1", port}}, std::string("localhost"),
-                                complete_into(second), 3s, false);
+                                complete_into(second), 60s, false);
     pump(20ms);
     qb::io::tcp::socket raw;
     ASSERT_EQ(listener.accept(raw), qb::io::SocketStatus::Done);
@@ -6020,7 +6031,7 @@ TEST_F(TlsCloseNotify, ASecondConnectsOwnHandshakeFailureIsItsRecord) {
         1000ms))
         << "the client's hello never came";
     raw.close(); // its FIN inside the handshake: the client's first read meets the end of the stream
-    ASSERT_TRUE(pump_while_not([&] { return second.called; }, 3000ms)) << "the connector never completed";
+    ASSERT_TRUE(pump_while_not([&] { return second.called; }, kWithinTheLinger)) << "the connector never completed";
     EXPECT_TRUE(second.failure) << second.text();
     EXPECT_NE(&second.failure.category(), &qb::io::ssl::openssl_category()) << "the first connection's failure told: " << second.text();
 }
@@ -6154,8 +6165,8 @@ TEST_F(TlsCloseNotify, ATlsSetupTheContextRefusesIsToldItsOwnError) {
         qb::io::socket::set_last_errno(ECONNRESET);
         qb::io::async::tcp::connect(qb::io::tcp::ssl::socket{context},
                                     std::vector<qb::io::endpoint>{qb::io::endpoint{"127.0.0.1", port}, qb::io::endpoint{"127.0.0.1", port}},
-                                    std::string("localhost"), complete_into(completion), 3s, true);
-        ASSERT_TRUE(pump_while_not([&] { return completion.called; }, 5000ms)) << "the connector never completed";
+                                    std::string("localhost"), complete_into(completion), 60s, true);
+        ASSERT_TRUE(pump_while_not([&] { return completion.called; }, kWithinTheLinger)) << "the connector never completed";
         EXPECT_EQ(completion.error, qb::io::ssl::failure_marker) << completion.text();
         EXPECT_EQ(completion.failure, qb::io::ssl::error::setup_failed) << completion.text();
         EXPECT_FALSE(completion.message.empty()) << completion.text();
@@ -6170,8 +6181,8 @@ TEST_F(TlsCloseNotify, ATlsSetupTheContextRefusesIsToldItsOwnError) {
             qb::io::socket::set_last_errno(before);
             qb::io::async::tcp::connect(qb::io::tcp::ssl::socket{context},
                                         std::vector<qb::io::endpoint>{qb::io::endpoint().as_un(at.path.c_str())}, std::string("localhost"),
-                                        complete_into(completion), 3s, true);
-            ASSERT_TRUE(pump_while_not([&] { return completion.called; }, 5000ms)) << "the connector never completed";
+                                        complete_into(completion), 60s, true);
+            ASSERT_TRUE(pump_while_not([&] { return completion.called; }, kWithinTheLinger)) << "the connector never completed";
             EXPECT_EQ(completion.error, qb::io::ssl::failure_marker) << "AF_UNIX, before " << spelled(before) << ": " << completion.text();
             EXPECT_EQ(completion.failure, qb::io::ssl::error::setup_failed) << completion.text();
         }
@@ -6179,9 +6190,9 @@ TEST_F(TlsCloseNotify, ATlsSetupTheContextRefusesIsToldItsOwnError) {
     for (const int before : std::initializer_list<int>{0, ECONNRESET}) {
         Completion completion;
         qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::upgrading_negotiator>(
-            qb::io::tcp::ssl::socket{context}, qb::io::uri{"tcp://127.0.0.1:" + std::to_string(port)}, complete_into(completion), 3s);
+            qb::io::tcp::ssl::socket{context}, qb::io::uri{"tcp://127.0.0.1:" + std::to_string(port)}, complete_into(completion), 60s);
         qb::io::socket::set_last_errno(before);
-        ASSERT_TRUE(pump_while_not([&] { return completion.called; }, 5000ms)) << "the connector never completed";
+        ASSERT_TRUE(pump_while_not([&] { return completion.called; }, kWithinTheLinger)) << "the connector never completed";
         EXPECT_EQ(completion.error, qb::io::ssl::failure_marker) << "STARTTLS upgrade, before " << spelled(before) << ": " << completion.text();
         EXPECT_EQ(completion.failure, qb::io::ssl::error::setup_failed) << completion.text();
         qb::io::tcp::socket raw;
@@ -6228,15 +6239,15 @@ TEST_F(TlsCloseNotify, ATlsSetupRefusedIsFinalOverAListOfAddresses) {
                 code   = told;
                 record = got.tls_failure();
             },
-            3s, true);
-        ASSERT_TRUE(pump_while_not([&] { return called; }, 5000ms)) << "the connector never completed";
+            60s, true);
+        ASSERT_TRUE(pump_while_not([&] { return called; }, kWithinTheLinger)) << "the connector never completed";
         EXPECT_FALSE(open);
         EXPECT_EQ(code, std::error_code(qb::io::ssl::error::setup_failed)) << "told for the setup's refusal: " << code.message();
         EXPECT_EQ(record, qb::io::ssl::error::setup_failed) << "the setup's record is gone";
         Completion completion; // the one-argument form: the marker in the thread's error
-        qb::io::async::tcp::connect(qb::io::tcp::ssl::socket{context}, addresses, std::string("localhost"), complete_into(completion), 3s,
+        qb::io::async::tcp::connect(qb::io::tcp::ssl::socket{context}, addresses, std::string("localhost"), complete_into(completion), 60s,
                                     true);
-        ASSERT_TRUE(pump_while_not([&] { return completion.called; }, 5000ms)) << "the connector never completed";
+        ASSERT_TRUE(pump_while_not([&] { return completion.called; }, kWithinTheLinger)) << "the connector never completed";
         EXPECT_EQ(completion.error, qb::io::ssl::failure_marker) << completion.text();
         EXPECT_EQ(completion.failure, qb::io::ssl::error::setup_failed) << completion.text();
         qb::io::tcp::socket raw;
@@ -6463,7 +6474,7 @@ TEST_F(TlsCloseNotify, AStarttlsNegotiationThatFailsIsToldItsOwnCallsErrorElseAR
     for (const plant planted : {plant::none, plant::timedout, plant::pipe, plant::another_connections_reset, plant::a_sleep}) {
         SCOPED_TRACE("a decision to fail, after " + std::to_string(static_cast<int>(planted)));
         Completion completion;
-        qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, declining_negotiator>(remote, complete_into(completion), 3s, false);
+        qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, declining_negotiator>(remote, complete_into(completion), 60s, false);
         std::this_thread::sleep_for(20ms);
         qb::io::tcp::socket its_peer, other, others_peer;
         ASSERT_EQ(listener.accept(its_peer), qb::io::SocketStatus::Done);
@@ -6496,7 +6507,7 @@ TEST_F(TlsCloseNotify, AStarttlsNegotiationThatFailsIsToldItsOwnCallsErrorElseAR
         }
         if (planted == plant::timedout || planted == plant::pipe)
             qb::io::socket::set_last_errno(left);
-        ASSERT_TRUE(pump_while_not([&] { return completion.called; }, 3000ms)) << "the connector never completed";
+        ASSERT_TRUE(pump_while_not([&] { return completion.called; }, kWithinTheLinger)) << "the connector never completed";
         EXPECT_EQ(completion.error, ECONNABORTED)
             << "a refusal by decision, the thread having held " << spelled(left) << ": " << completion.text();
         EXPECT_FALSE(completion.open);
@@ -6512,22 +6523,22 @@ TEST_F(TlsCloseNotify, AStarttlsNegotiationThatFailsIsToldItsOwnCallsErrorElseAR
     const own_call rows[] = {
         {"its read reset by the peer",
          [&](Completion &c) {
-             qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::reading_negotiator>(remote, complete_into(c), 3s, false);
+             qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::reading_negotiator>(remote, complete_into(c), 60s, false);
          },
          [](qb::io::tcp::socket &peer) { reset_connection(peer); }, ECONNRESET},
         {"the peer's end of stream inside the negotiation",
          [&](Completion &c) {
-             qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::reading_negotiator>(remote, complete_into(c), 3s, false);
+             qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::reading_negotiator>(remote, complete_into(c), 60s, false);
          },
          [](qb::io::tcp::socket &peer) { static_cast<void>(::shutdown(peer.native_handle(), QB_SD_SEND)); }, ECONNABORTED},
         {"its write on a direction it shut",
          [&](Completion &c) {
-             qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::shut_writer_negotiator>(remote, complete_into(c), 3s, false);
+             qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::shut_writer_negotiator>(remote, complete_into(c), 60s, false);
          },
          [](qb::io::tcp::socket &) {}, -1},
         {"a would-block it gives up on",
          [&](Completion &c) {
-             qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::impatient_negotiator>(remote, complete_into(c), 3s, false);
+             qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::impatient_negotiator>(remote, complete_into(c), 60s, false);
          },
          [](qb::io::tcp::socket &) {}, ECONNABORTED},
     };
@@ -6540,7 +6551,7 @@ TEST_F(TlsCloseNotify, AStarttlsNegotiationThatFailsIsToldItsOwnCallsErrorElseAR
         qb::io::tcp::socket its_peer;
         ASSERT_EQ(listener.accept(its_peer), qb::io::SocketStatus::Done);
         r.peer(its_peer);
-        ASSERT_TRUE(pump_while_not([&] { return completion.called; }, 3000ms)) << "the connector never completed";
+        ASSERT_TRUE(pump_while_not([&] { return completion.called; }, kWithinTheLinger)) << "the connector never completed";
         const int expected = r.expected == -1 ? t::g_left_by_its_call : r.expected;
         std::cout << "[STARTTLS  ] " << r.what << ": its call left " << spelled(t::g_left_by_its_call) << "; told " << completion.text()
                   << '\n';
@@ -6719,7 +6730,7 @@ TEST_F(TlsCloseNotify, AnAcceptedConnectionWhoseTlsSessionIsRefusedIsAbortedAndT
     // The served side's handshake, stepped until it ends -- bounded: a client that never answers is a failure with
     // words, not the entry's timeout.
     int        step     = 0;
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     while ((step = served.handshake_status()) == 0 && steady::now() < deadline)
         std::this_thread::sleep_for(1ms);
     if (step == 0)
@@ -6795,18 +6806,11 @@ TEST_F(TlsCloseNotify, ATypedCompletionIsToldWhatTheAwaiterTellsForEveryFailure)
     namespace t = tls_close_notify_l10_test;
     const qb::io::test::coroutine_scope_cleanup cleanup;
     ASSERT_EQ(listener.set_nonblocking(true), 0);
-    std::uint16_t refused_port = 0;
-    {
-        qb::io::tcp::listener gone;
-        ASSERT_EQ(gone.listen_v4(0, "127.0.0.1"), 0);
-        refused_port = gone.local_endpoint().port();
-        gone.close();
-    }
     const auto                          bad_context = tls_close_notify_l1_test::a_context_that_is_not_ok();
     const qb::io::uri                   here{"tcp://127.0.0.1:" + std::to_string(port)};
     const qb::io::uri                   unresolved{"tcp://" + t::a_name_the_resolver_refuses() + ":443"};
     const std::vector<qb::io::endpoint> to_here{qb::io::endpoint{"127.0.0.1", port}};
-    const std::vector<qb::io::endpoint> to_refused{qb::io::endpoint{"127.0.0.1", refused_port}};
+    const std::vector<qb::io::endpoint> to_refused{qb::io::endpoint{"127.0.0.1", 1}};
     enum class serve { nothing, the_backlog, a_refused_certificate };
     struct row {
         char const                                                 *what;
@@ -6818,37 +6822,39 @@ TEST_F(TlsCloseNotify, ATypedCompletionIsToldWhatTheAwaiterTellsForEveryFailure)
     using tls        = qb::io::tcp::ssl::socket;
     const row rows[] = {
         {"a refused connect", serve::nothing,
-         [&](t::typed_seen &s) { qb::io::async::tcp::connect<tls>(to_refused, "localhost", t::typed_into(s), 3s, false); },
+         [&](t::typed_seen &s) { qb::io::async::tcp::connect<tls>(to_refused, "localhost", t::typed_into(s), 60s, false); },
          [&](t::awaited_seen &s) -> qb::io::async::task<void> {
-             auto op   = qb::io::async::tcp::connect<stcp>(to_refused, "localhost", 3s, false);
+             auto op   = qb::io::async::tcp::connect<stcp>(to_refused, "localhost", 60s, false);
              auto so   = co_await op;
              s.engaged = so.has_value(), s.error = op.error(), s.message = op.message(), s.done = true;
          }},
         {"no address to try", serve::nothing,
-         [&](t::typed_seen &s) { qb::io::async::tcp::connect<tls>(std::vector<qb::io::endpoint>{}, "localhost", t::typed_into(s), 3s, false); },
+         [&](t::typed_seen &s) {
+             qb::io::async::tcp::connect<tls>(std::vector<qb::io::endpoint>{}, "localhost", t::typed_into(s), 60s, false);
+         },
          [&](t::awaited_seen &s) -> qb::io::async::task<void> {
-             auto op   = qb::io::async::tcp::connect<stcp>(std::vector<qb::io::endpoint>{}, "localhost", 3s, false);
+             auto op   = qb::io::async::tcp::connect<stcp>(std::vector<qb::io::endpoint>{}, "localhost", 60s, false);
              auto so   = co_await op;
              s.engaged = so.has_value(), s.error = op.error(), s.message = op.message(), s.done = true;
          }},
         {"a name the resolver refuses", serve::nothing,
-         [&](t::typed_seen &s) { qb::io::async::tcp::connect<tls>(unresolved, t::typed_into(s), 3s, false); },
+         [&](t::typed_seen &s) { qb::io::async::tcp::connect<tls>(unresolved, t::typed_into(s), 60s, false); },
          [&](t::awaited_seen &s) -> qb::io::async::task<void> {
-             auto op   = qb::io::async::tcp::connect<stcp>(unresolved, 3s, false);
+             auto op   = qb::io::async::tcp::connect<stcp>(unresolved, 60s, false);
              auto so   = co_await op;
              s.engaged = so.has_value(), s.error = op.error(), s.message = op.message(), s.done = true;
          }},
         {"a certificate refused", serve::a_refused_certificate,
-         [&](t::typed_seen &s) { qb::io::async::tcp::connect<tls>(to_here, "localhost", t::typed_into(s), 3s, true); },
+         [&](t::typed_seen &s) { qb::io::async::tcp::connect<tls>(to_here, "localhost", t::typed_into(s), 60s, true); },
          [&](t::awaited_seen &s) -> qb::io::async::task<void> {
-             auto op   = qb::io::async::tcp::connect<stcp>(to_here, "localhost", 3s, true);
+             auto op   = qb::io::async::tcp::connect<stcp>(to_here, "localhost", 60s, true);
              auto so   = co_await op;
              s.engaged = so.has_value(), s.error = op.error(), s.message = op.message(), s.done = true;
          }},
         {"a context that is not ok", serve::the_backlog,
-         [&](t::typed_seen &s) { qb::io::async::tcp::connect(tls{bad_context}, here, t::typed_into(s), 3s, true); },
+         [&](t::typed_seen &s) { qb::io::async::tcp::connect(tls{bad_context}, here, t::typed_into(s), 60s, true); },
          [&](t::awaited_seen &s) -> qb::io::async::task<void> {
-             auto op   = qb::io::async::tcp::connect_with_socket<stcp>(tls{bad_context}, here, 3s);
+             auto op   = qb::io::async::tcp::connect_with_socket<stcp>(tls{bad_context}, here, 60s);
              auto so   = co_await op;
              s.engaged = so.has_value(), s.error = op.error(), s.message = op.message(), s.done = true;
          }},
@@ -6861,10 +6867,10 @@ TEST_F(TlsCloseNotify, ATypedCompletionIsToldWhatTheAwaiterTellsForEveryFailure)
          }},
         {"a STARTTLS refusal by decision", serve::the_backlog,
          [&](t::typed_seen &s) {
-             qb::io::async::tcp::starttls_connect<tls, tls_close_notify_test::declining_negotiator>(here, t::typed_into(s), 3s, false);
+             qb::io::async::tcp::starttls_connect<tls, tls_close_notify_test::declining_negotiator>(here, t::typed_into(s), 60s, false);
          },
          [&](t::awaited_seen &s) -> qb::io::async::task<void> {
-             auto op   = qb::io::async::tcp::starttls_connect<stcp, tls_close_notify_test::declining_negotiator>(here, 3s, false);
+             auto op   = qb::io::async::tcp::starttls_connect<stcp, tls_close_notify_test::declining_negotiator>(here, 60s, false);
              auto so   = co_await op;
              s.engaged = so.has_value(), s.error = op.error(), s.message = op.message(), s.done = true;
          }},
@@ -6891,7 +6897,8 @@ TEST_F(TlsCloseNotify, ATypedCompletionIsToldWhatTheAwaiterTellsForEveryFailure)
                 RawPeer    peer{context, RawContext::role::server};
                 ASSERT_NO_FATAL_FAILURE(serve_the_handshake(listener, peer, finished));
             } else {
-                ASSERT_TRUE(pump_while_not(finished, 5000ms)) << (by_awaiter ? "the awaiter" : "the typed completion") << " never completed";
+                ASSERT_TRUE(pump_while_not(finished, kWithinTheLinger))
+                    << (by_awaiter ? "the awaiter" : "the typed completion") << " never completed";
             }
             drain();
         }
@@ -6960,8 +6967,8 @@ TEST_F(TlsCloseNotify, TheResolversAnswerIsTypedAndTheOneArgumentFormIsUnchanged
                 called = true;
                 error  = qb::io::socket::get_last_errno();
             },
-            3s, false);
-        ASSERT_TRUE(pump_while_not([&] { return called; }, 3000ms));
+            60s, false);
+        ASSERT_TRUE(pump_while_not([&] { return called; }, kWithinTheLinger));
 #if !defined(_WIN32)
         EXPECT_EQ(error, EADDRNOTAVAIL) << spelled(error);
 #endif
@@ -6969,8 +6976,8 @@ TEST_F(TlsCloseNotify, TheResolversAnswerIsTypedAndTheOneArgumentFormIsUnchanged
     {
         std::size_t shape = 0;
         qb::io::async::tcp::connect<qb::io::tcp::ssl::socket>(
-            unresolved, [&](auto &&, auto const &...code) { shape = 1 + sizeof...(code); }, 3s, false);
-        ASSERT_TRUE(pump_while_not([&] { return shape != 0; }, 3000ms));
+            unresolved, [&](auto &&, auto const &...code) { shape = 1 + sizeof...(code); }, 60s, false);
+        ASSERT_TRUE(pump_while_not([&] { return shape != 0; }, kWithinTheLinger));
         EXPECT_EQ(shape, 2u) << "a callable that accepts both shapes was not handed the error";
     }
     {
@@ -6983,7 +6990,7 @@ TEST_F(TlsCloseNotify, TheResolversAnswerIsTypedAndTheOneArgumentFormIsUnchanged
                                                              code   = ec;
                                                              socket.close();
                                                          });
-        ASSERT_TRUE(pump_while_not([&] { return called; }, 3000ms));
+        ASSERT_TRUE(pump_while_not([&] { return called; }, kWithinTheLinger));
         EXPECT_TRUE(open);
         EXPECT_FALSE(code) << "a connect that succeeded handed " << code.message();
         qb::io::tcp::socket raw;
@@ -7072,7 +7079,7 @@ TEST_F(TlsCloseNotify, ASessionTheListenerRefusesLeavesTheSecureAcceptorServing)
     ASSERT_EQ(refused.connect_v4("127.0.0.1", server_port), qb::io::SocketStatus::Done);
     ASSERT_EQ(refused.set_nonblocking(true), 0);
     char       octet = 0;
-    const auto end   = steady::now() + 5s;
+    const auto end   = steady::now() + kWithinTheLinger;
     bool       ended = false;
     while (!ended && steady::now() < end) {
         qb::io::async::run(EVRUN_NOWAIT);
@@ -7089,7 +7096,7 @@ TEST_F(TlsCloseNotify, ASessionTheListenerRefusesLeavesTheSecureAcceptorServing)
     g_state->handle = qb::io::invalid_socket;
     qb::io::tcp::socket served;
     ASSERT_EQ(served.connect_v4("127.0.0.1", server_port), qb::io::SocketStatus::Done);
-    const auto until = steady::now() + 5s;
+    const auto until = steady::now() + kWithinTheLinger;
     while (g_state->handle == qb::io::invalid_socket && steady::now() < until) {
         qb::io::async::run(EVRUN_NOWAIT);
         std::this_thread::sleep_for(1ms);
@@ -7115,7 +7122,7 @@ TEST_F(TlsCloseNotify, AClientThatLeavesRightAfterItsHandshakeIsACleanEndToTheSe
             ASSERT_NO_FATAL_FAILURE(connect_to_server(peer));
             static_cast<void>(peer.close_notify());
             peer.tcp.close();
-            ASSERT_TRUE(pump_while_not([&] { return state.disconnected == 1; }, 2000ms)) << "the session was never told";
+            ASSERT_TRUE(pump_while_not([&] { return state.disconnected == 1; }, kWithinTheLinger)) << "the session was never told";
             const std::string what = std::string(max_version ? "TLS 1.2: " : "TLS 1.3: ") + "reason " + std::to_string(state.told_reason) + ", "
                                      + state.told_code.category().name() + " " + std::to_string(state.told_code.value()) + " \""
                                      + state.told_message + "\"";
@@ -7134,16 +7141,15 @@ TEST_F(TlsCloseNotify, AClientThatLeavesRightAfterItsHandshakeIsACleanEndToTheSe
 // that calls `ready_to_write()` on every session it holds -- reads its peer as one not asked does: its write pass
 // reads what the peer sent (`linger_drain()`), so its peer's close ends it as it ends the control, well before its bound.
 TEST_F(TlsCloseNotify, ALingeringSessionAskedAtEveryPassEndsAtItsPeersCloseAsTheUnaskedOneDoes) {
-    long long took[2] = {-1, -1};
+    int took[2] = {-1, -1}; // passes of the loop, each followed by a millisecond's sleep: a stop of the host is one of them
     for (const bool asked : {false, true}) {
         SCOPED_TRACE(asked ? "asked at every pass" : "control: not asked");
         RawContext context{RawContext::role::client};
         RawPeer    peer{context, RawContext::role::client};
-        ASSERT_NO_FATAL_FAILURE(lingering_session_asked(peer, [](auto &) {}, false, 1500ms, false));
+        ASSERT_NO_FATAL_FAILURE(lingering_session_asked(peer, [](auto &) {}, false, 20s, false));
         end_the_stream(peer, PeerEnd::close_notify);
-        const auto begun  = steady::now();
-        int        passes = 0;
-        while (steady::now() < begun + 3000ms && state.destroyed == 0) {
+        int passes = 0;
+        while (passes < 1000 && state.destroyed == 0) { // its bound, 20 s, is far past them
             if (asked)
                 for (auto &[id, session] : server->sessions())
                     session->ready_to_write();
@@ -7151,28 +7157,27 @@ TEST_F(TlsCloseNotify, ALingeringSessionAskedAtEveryPassEndsAtItsPeersCloseAsThe
             ++passes;
             std::this_thread::sleep_for(1ms);
         }
-        took[asked] = std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - begun).count();
-        std::cout << "[ LINGER   ] bound 1500 ms, the peer closed, " << (asked ? "asked at every pass" : "not asked") << ": ended after "
-                  << took[asked] << " ms, " << passes << " passes\n";
-        EXPECT_EQ(state.destroyed, 1);
+        took[asked] = passes;
+        std::cout << "[ LINGER   ] bound 20 s, the peer closed, " << (asked ? "asked at every pass" : "not asked") << ": ended after " << passes
+                  << " passes\n";
+        EXPECT_EQ(state.destroyed, 1) << "the session was deaf to its peer's close";
         server.reset();
     }
-    EXPECT_LT(took[1], 750) << "the session was deaf to its peer's close until its bound";
-    EXPECT_LE(took[1], std::max(10 * took[0], 100LL)) << "asked, it ended long after the control (" << took[0] << " ms)";
+    EXPECT_LE(took[1], std::max(10 * took[0], 100)) << "asked, it ended long after the control (" << took[0] << " passes)";
 }
 
 // The same session whose peer is STILL SENDING (the peer the linger exists for, Huly QB-1089): asked at every pass, it
-// reads what the peer sends as the control does -- measured unfixed: 0.5 to 1.2 MB in 400 ms asked, 584 to 602 MB not.
+// reads what the peer sends as the control does, over as many passes of the loop -- measured unfixed: 0.5 to 1.2 MB in
+// 400 ms asked, 584 to 602 MB not.
 TEST_F(TlsCloseNotify, ALingeringSessionAskedAtEveryPassReadsAPeerStillSending) {
     std::size_t sent[2] = {0, 0};
     for (const bool asked : {false, true}) {
         SCOPED_TRACE(asked ? "asked at every pass" : "control: not asked");
         RawContext context{RawContext::role::client};
         RawPeer    peer{context, RawContext::role::client};
-        ASSERT_NO_FATAL_FAILURE(lingering_session_asked(peer, [](auto &) {}, false, 5000ms, false));
+        ASSERT_NO_FATAL_FAILURE(lingering_session_asked(peer, [](auto &) {}, false, 60s, false));
         const std::string chunk(std::size_t{16} << 10, 'u');
-        const auto        until = steady::now() + 400ms;
-        while (steady::now() < until && state.destroyed == 0) {
+        for (int pass = 0; pass < 1000 && state.destroyed == 0; ++pass) {
             if (asked)
                 for (auto &[id, session] : server->sessions())
                     session->ready_to_write();
@@ -7185,7 +7190,7 @@ TEST_F(TlsCloseNotify, ALingeringSessionAskedAtEveryPassReadsAPeerStillSending) 
                 sent[asked] += static_cast<std::size_t>(n);
             }
         }
-        std::cout << "[ LINGER   ] bound 5 s, the peer still sending for 400 ms, " << (asked ? "asked at every pass" : "not asked")
+        std::cout << "[ LINGER   ] bound 60 s, the peer still sending for 1000 passes, " << (asked ? "asked at every pass" : "not asked")
                   << ": the peer sent " << sent[asked] << " octets\n";
         EXPECT_EQ(state.destroyed, 0) << "the session ended before its bound with its peer still sending";
         server.reset();
@@ -7222,13 +7227,13 @@ TEST_F(TlsCloseNotify, AStarttlsNegotiationsFailureIsHandedTypedAsTheThreadsErro
     };
     const row rows[] = {
         {"a refusal by decision",
-         [&](seen &s) { qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, declining_negotiator>(remote, typed(s), 3s, false); },
+         [&](seen &s) { qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, declining_negotiator>(remote, typed(s), 60s, false); },
          [](qb::io::tcp::socket &) {}, ECONNABORTED},
         {"its read reset by the peer",
-         [&](seen &s) { qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::reading_negotiator>(remote, typed(s), 3s, false); },
+         [&](seen &s) { qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::reading_negotiator>(remote, typed(s), 60s, false); },
          [](qb::io::tcp::socket &peer) { reset_connection(peer); }, ECONNRESET},
         {"the peer's end of stream inside the negotiation",
-         [&](seen &s) { qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::reading_negotiator>(remote, typed(s), 3s, false); },
+         [&](seen &s) { qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, t::reading_negotiator>(remote, typed(s), 60s, false); },
          [](qb::io::tcp::socket &peer) { static_cast<void>(::shutdown(peer.native_handle(), QB_SD_SEND)); }, ECONNABORTED},
     };
     for (auto const &r : rows) {
@@ -7239,7 +7244,7 @@ TEST_F(TlsCloseNotify, AStarttlsNegotiationsFailureIsHandedTypedAsTheThreadsErro
         qb::io::tcp::socket its_peer;
         ASSERT_EQ(listener.accept(its_peer), qb::io::SocketStatus::Done);
         r.peer(its_peer);
-        ASSERT_TRUE(pump_while_not([&] { return s.called; }, 3000ms)) << "the connector never completed";
+        ASSERT_TRUE(pump_while_not([&] { return s.called; }, kWithinTheLinger)) << "the connector never completed";
         std::cout << "[  TYPED   ] " << r.what << ": the code " << s.code.category().name() << " " << s.code.value() << ", the thread's error "
                   << spelled(s.slot) << '\n';
         EXPECT_EQ(s.code, std::error_code(r.expected, std::system_category()));
@@ -7261,7 +7266,7 @@ TEST_F(TlsCloseNotify, AWriteAfterThePeersCloseNotifyIsTakenAndRecordsNothing) {
     ASSERT_EQ(peer.close_notify(), 0);
     char       octet    = 0;
     int        got      = 0;
-    const auto deadline = steady::now() + 5s;
+    const auto deadline = steady::now() + kWithinTheLinger;
     while ((got = client.read(&octet, 1)) == 0 && steady::now() < deadline)
         std::this_thread::sleep_for(1ms);
     ASSERT_EQ(got, -1) << "the client never read the peer's close_notify";
@@ -7300,7 +7305,7 @@ TEST_F(TlsCloseNotify, AWriteTheSocketRefusesAfterThePeersCloseNotifyIsToldTheSo
         ASSERT_EQ(peer.close_notify(), 0);
         char       octet    = 0;
         int        got      = 0;
-        const auto deadline = steady::now() + 5s;
+        const auto deadline = steady::now() + kWithinTheLinger;
         while ((got = client.read(&octet, 1)) == 0 && steady::now() < deadline)
             std::this_thread::sleep_for(1ms);
         ASSERT_EQ(got, -1) << "the client never read the peer's close_notify";

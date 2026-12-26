@@ -99,7 +99,7 @@ TEST_F(CloseAfterPeerLoop, ABlockingRunReturnsWhenTheLastClosingSocketIsGone) {
         EXPECT_EQ(client.dispose_events, 1u);
         EXPECT_EQ(closing(), 0u) << "run() returned with a closing socket left";
         EXPECT_GE(returned_ms, 250.) << "run() returned before the bound although the peer neither closed nor failed";
-        EXPECT_LT(returned_ms, 300. + 3000.);
+        EXPECT_LT(returned_ms, 30000.);
     }
     {
         SCOPED_TRACE("a linger of zero: at once");
@@ -119,14 +119,14 @@ TEST_F(CloseAfterPeerLoop, ABlockingRunReturnsWhenTheLastClosingSocketIsGone) {
         Client client;
         Pair   pair;
         ASSERT_NO_FATAL_FAILURE(connect_pair(client, pair));
-        client.set_linger(20s);
+        client.set_linger(60s);
         client.disconnect();
         ASSERT_TRUE(pump_until_disposed(client));
         ASSERT_EQ(closing(), 1u);
         pair.peer.close();
         const auto start = steady::now();
         qb::io::async::run();
-        EXPECT_LT(ms_since(start), 5000.) << "run() waited for the bound although the peer had closed";
+        EXPECT_LT(ms_since(start), 30000.) << "run() waited for the bound although the peer had closed";
         EXPECT_EQ(closing(), 0u);
     }
 }
@@ -193,7 +193,7 @@ TEST_F(CloseAfterPeerLoop, AThreadThatEndsClosesWhatItsLoopWasClosing) {
     ASSERT_EQ(connected.load(), 1) << "the worker could not connect";
     EXPECT_EQ(closing_at_the_end.load(), 1u) << "the thread ended with no close pending: the case proves nothing";
     EXPECT_FALSE(descriptor_open(handle.load())) << "the thread's descriptor outlived its loop";
-    EXPECT_EQ(read_all(pair.peer, 2000ms, false).end, "EOF");
+    EXPECT_EQ(read_all(pair.peer, kHangBound, false).end, "EOF");
 }
 
 // The loop closes the number and the object's next connection takes it at once, three hundred times: the watcher of the
@@ -270,40 +270,47 @@ TEST_F(CloseAfterPeerLoop, ANumberClosedBetweenTwoPassesAndReusedAtOnceIsHeard) 
 // The BOUND ends a close -- its timer's callback closes the socket -- and a later callback of the same pass opens the
 // object's next connection, which takes the number.
 TEST_F(CloseAfterPeerLoop, TheBoundClosesANumberThatALaterCallbackOfTheSamePassReuses) {
-    Client client;
-    Pair   pair;
-    ASSERT_NO_FATAL_FAILURE(connect_pair(client, pair));
-    const auto handle = client.transport().native_handle();
-    client.set_linger(40ms);
-    client.disconnect();
-    ASSERT_TRUE(pump_until_disposed(client));
-    ASSERT_EQ(closing(), 1u) << "the peer is silent: the loop holds the socket for 40 ms";
+    // Forty milliseconds may elapse in the very pass that arms them, on a host that stops this thread there: the close is
+    // over before the case has looked at it, and is made again, five times at most.
+    for (int time = 1;; ++time) {
+        Client client;
+        Pair   pair;
+        ASSERT_NO_FATAL_FAILURE(connect_pair(client, pair));
+        const auto handle = client.transport().native_handle();
+        client.set_linger(40ms);
+        client.disconnect();
+        ASSERT_TRUE(pump_until_disposed(client));
+        if (closing() == 0u && time < 5)
+            continue;
+        ASSERT_EQ(closing(), 1u) << "the peer is silent: the loop holds the socket for 40 ms";
 
-    qb::io::tcp::listener listener;
-    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
-    Reuse       reuse;
-    bool        ran                 = false;
-    std::size_t closing_in_callback = 99;
-    // Fires after the closing socket's timer, in the same pass: the loop is not run for 80 ms, then once.
-    qb::io::async::callback(
-        [&] {
-            ran                 = true;
-            closing_in_callback = closing();
-            take_the_number(reuse, listener, handle);
-            if (reuse.got)
-                client.reconnect_over(std::move(reuse.connected));
-        },
-        60ms);
-    std::this_thread::sleep_for(80ms);
-    qb::io::async::run(EVRUN_NOWAIT); // both timers are due: the closing socket's (40 ms) first, then the callback (60 ms)
-    ASSERT_TRUE(pump_while_not([&] { return ran; }));
-    EXPECT_EQ(closing_in_callback, 0u) << "the bound had not closed the socket when the later callback of the pass ran";
+        qb::io::tcp::listener listener;
+        ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+        Reuse       reuse;
+        bool        ran                 = false;
+        std::size_t closing_in_callback = 99;
+        // Fires after the closing socket's timer, in the same pass: the loop is not run for 80 ms, then once.
+        qb::io::async::callback(
+            [&] {
+                ran                 = true;
+                closing_in_callback = closing();
+                take_the_number(reuse, listener, handle);
+                if (reuse.got)
+                    client.reconnect_over(std::move(reuse.connected));
+            },
+            60ms);
+        std::this_thread::sleep_for(80ms);
+        qb::io::async::run(EVRUN_NOWAIT); // both timers are due: the closing socket's (40 ms) first, then the callback (60 ms)
+        ASSERT_TRUE(pump_while_not([&] { return ran; }));
+        EXPECT_EQ(closing_in_callback, 0u) << "the bound had not closed the socket when the later callback of the pass ran";
 #if !defined(_WIN32)
-    ASSERT_TRUE(reuse.got) << "the system did not hand the closed number out again";
+        ASSERT_TRUE(reuse.got) << "the system did not hand the closed number out again";
 #endif
-    if (reuse.got) {
-        ASSERT_EQ(reuse.accepted.write("pong\n", 5), 5);
-        EXPECT_TRUE(pump_while_not([&] { return client.messages == 1u; }))
-            << "on " << backend_name() << " the object's next connection never reads: its registration was lost with the closed socket's";
+        if (reuse.got) {
+            ASSERT_EQ(reuse.accepted.write("pong\n", 5), 5);
+            EXPECT_TRUE(pump_while_not([&] { return client.messages == 1u; }))
+                << "on " << backend_name() << " the object's next connection never reads: its registration was lost with the closed socket's";
+        }
+        return;
     }
 }

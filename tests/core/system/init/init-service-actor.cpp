@@ -38,6 +38,9 @@ using namespace std::chrono_literals;
 
 namespace {
 
+// An init waits here for a condition, however slow the host: the bound on an init is init-deadline.cpp's subject.
+[[maybe_unused]] const qb::test::ScopedDeadline kInitsMayTakeLong{600'000'000'000ull};
+
 struct AsyncSvcTag {};
 struct Poke : public qb::Event {};
 
@@ -46,13 +49,22 @@ std::atomic<bool> g_svc_served_after{true};
 std::atomic<bool> g_svc_poked{false};
 
 class AsyncService : public qb::ServiceActor<AsyncSvcTag> {
+    bool _poke_stashed = false;
+
 public:
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<Poke>(*this);
-        co_await context().sleep(30ms); // service is Activating during this window
+        registerEvent<qb::test::StashBarrier>(*this);
+        const auto give_up = qb::mono_now() + 30s;
+        while (!_poke_stashed && qb::mono_now() < give_up)
+            co_await context().sleep(1ms); // service is Activating until the Poke is in its stash
         g_svc_inited.store(true);
         co_return true;
+    }
+    void
+    on(qb::test::StashBarrier const &) {
+        _poke_stashed = true;
     }
     void
     on(Poke &) {
@@ -72,6 +84,7 @@ public:
     qb::io::async::task<bool>
     onInit() override {
         push<Poke>(_svc); // sent while the service is still Activating → stashed
+        push<qb::test::StashBarrier>(qb::BroadcastId(_svc.index()));
         kill();
         co_return true;
     }

@@ -120,7 +120,7 @@ TEST(AskQuorum, ReturnsFirstKResults) {
     std::vector<qb::ActorId> targets;
     for (int i = 0; i < 5; ++i)
         targets.push_back(main.addActor<FastResponder>(0));
-    main.addActor<QuorumAsker>(0, targets, /*k*/ 3, 500ms, /*stop*/ true);
+    main.addActor<QuorumAsker>(0, targets, /*k*/ 3, 60s, /*stop*/ true);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -177,7 +177,7 @@ TEST(AskQuorum, CancelledOnKill) {
     for (int i = 0; i < 3; ++i)
         targets.push_back(main.addActor<SilentResponder>(0)); // never answer (long timeout) → parked
     // stop=false: the asker must NOT stop the engine; cancellation observation drives shutdown.
-    const auto asker = main.addActor<QuorumAsker>(0, targets, /*k*/ 2, 5s, /*stop*/ false);
+    const auto asker = main.addActor<QuorumAsker>(0, targets, /*k*/ 2, 60s, /*stop*/ false);
     main.addActor<QuorumKiller>(0, asker);
     main.start(false);
     main.join();
@@ -192,7 +192,7 @@ TEST(AskQuorum, ZeroKReturnsEmptyImmediately) {
     qb::Main   main;
     const auto a = main.addActor<FastResponder>(0);
     const auto b = main.addActor<FastResponder>(0);
-    main.addActor<QuorumAsker>(0, std::vector<qb::ActorId>{a, b}, /*k=*/0, 1s, /*stop*/ true);
+    main.addActor<QuorumAsker>(0, std::vector<qb::ActorId>{a, b}, /*k=*/0, 60s, /*stop*/ true);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -206,7 +206,7 @@ TEST(AskQuorum, KClampedToN) {
     qb::Main   main;
     const auto a = main.addActor<FastResponder>(0);
     const auto b = main.addActor<FastResponder>(0);
-    main.addActor<QuorumAsker>(0, std::vector<qb::ActorId>{a, b}, /*k=*/5, 1s, /*stop*/ true);
+    main.addActor<QuorumAsker>(0, std::vector<qb::ActorId>{a, b}, /*k=*/5, 60s, /*stop*/ true);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
@@ -264,7 +264,7 @@ public:
             std::vector<qb::ActorId> targets{target};
             // ask_quorum spawns a detached collector + parks; race it against a faster timer so the
             // quorum frame is reclaimed while parked (st->cont would dangle without the dtor fix).
-            (void) co_await qb::io::async::when_any(qb::ask_quorum<qb::test::Probe>(c, targets, 1, qb::test::Probe{1}, 5s),
+            (void) co_await qb::io::async::when_any(qb::ask_quorum<qb::test::Probe>(c, targets, 1, qb::test::Probe{1}, 60s),
                                                     [](qb::ScopedCoroContext timer_context) -> qb::io::async::task<int> {
                                                         co_await timer_context.sleep(5ms);
                                                         co_return 99;
@@ -302,7 +302,7 @@ TEST(AskQuorum, ReclaimsAllCoroutineFrames) {
         std::vector<qb::ActorId> targets;
         for (int i = 0; i < 5; ++i)
             targets.push_back(main.addActor<FastResponder>(0));
-        main.addActor<QuorumAsker>(0, targets, /*k*/ 3, 500ms, /*stop*/ true);
+        main.addActor<QuorumAsker>(0, targets, /*k*/ 3, 60s, /*stop*/ true);
         main.start(false);
         main.join();
     }

@@ -760,14 +760,15 @@ TEST(CryptoJWT, CreateTokenStampsNotBeforeWhenPositive) {
     const int64_t     before = unix_now_seconds();
     const std::string token = jwt::create_token(payload, /*issuer*/ "", /*subject*/ "", /*audience*/ "", /*expires_in*/ std::chrono::seconds(0),
                                                 /*not_before*/ std::chrono::hours(1), /*jti*/ "", create_options);
+    const int64_t     after = unix_now_seconds();
 
     const auto decoded = jwt::decode(token);
-    // nbf is present and ~1h ahead of the stamp instant.
+    // nbf is present and 1h ahead of the stamp instant, which lies between the two clock reads.
     const auto nbf_pos = decoded.payload.find("\"nbf\":\"");
     ASSERT_NE(nbf_pos, std::string::npos);
     const int64_t nbf = qb::to_number_prefix<int64_t>(std::string_view{decoded.payload}.substr(nbf_pos + 7)).value();
     EXPECT_GE(nbf, before + 3600);
-    EXPECT_LE(nbf, before + 3600 + 5);
+    EXPECT_LE(nbf, after + 3600);
 
     jwt::VerifyOptions verify_options;
     verify_options.algorithm         = jwt::Algorithm::HS256;

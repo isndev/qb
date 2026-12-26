@@ -27,7 +27,7 @@
  * Scenarios (each a distinct real-socket behaviour, deduped — the bare "connect to a local
  * listener happy path" appears exactly once, in ConnectResumesWithOpenSocket):
  *   - ConnectResumesWithOpenSocket            : co_await connect → engaged + is_open(); server accepts.
- *   - ConnectToRefusedPortResumesEmpty        : connect to a just-closed ephemeral port → disengaged.
+ *   - ConnectToRefusedPortResumesEmpty        : connect to port 1, where nothing listens → disengaged.
  *   - RequestResponseRoundTrip                : connect, write "PING", read "PONG" back (dual oracle:
  *                                               client sees PONG *and* server confirms it saw PING).
  *   - ConnectedSocketWritesToServer           : client write is observed verbatim server-side.
@@ -113,35 +113,28 @@ tcp_uri(unsigned short port) {
     return "tcp://127.0.0.1:" + std::to_string(port);
 }
 
-// Bind an ephemeral v4 loopback listener, close it immediately, and return its
-// (now free, refusing) port. The brief reuse window is TOCTOU-racy by nature —
-// acceptable for "connect must fail" loopback scaffolding, same contract as the
-// shared reserve_free_tcp_port().
-unsigned short
-refused_port() {
-    qb::io::tcp::listener listener;
-    EXPECT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
-    const auto port = listener.local_endpoint().port();
-    listener.disconnect();
-    listener.close();
-    return port;
-}
+// A loopback port that refuses: port 1, which nothing listens on. A port bound and freed again is an ephemeral one,
+// which another process of the host may be listening on by the time the connect comes.
+constexpr unsigned short kRefusedPort = 1;
 
 // A coroutine read that polls the connected socket until at least one byte
 // arrives or a bounded deadline elapses. On timeout it sets `timed_out` so the
 // caller can assert the read actually delivered data (vs. silently comparing an
 // empty string and "passing"). co_await sleep(1ms) keeps the event loop turning.
 task<std::string>
-read_until_data(qb::io::tcp::socket &socket, bool &timed_out, qb::duration timeout = 1s) {
+read_until_data(qb::io::tcp::socket &socket, bool &timed_out, qb::duration timeout = 30s) {
     const auto deadline    = qb::mono_now() + timeout;
     char       buffer[256] = {};
 
-    while (qb::mono_now() < deadline) {
-        const int n = socket.read(buffer, sizeof(buffer));
+    for (;;) {
+        const bool last = qb::mono_now() >= deadline; // read before the try: the one that ends the wait is past the deadline
+        const int  n    = socket.read(buffer, sizeof(buffer));
         if (n > 0) {
             timed_out = false;
             co_return std::string(buffer, static_cast<std::size_t>(n));
         }
+        if (last)
+            break;
         co_await sleep(1ms);
     }
 
@@ -151,13 +144,16 @@ read_until_data(qb::io::tcp::socket &socket, bool &timed_out, qb::duration timeo
 
 task<std::string>
 read_exact_data(qb::io::tcp::socket &socket, bool &timed_out, std::size_t want) {
-    const auto  deadline = qb::mono_now() + 1s;
+    const auto  deadline = qb::mono_now() + 30s;
     std::string data;
-    while (data.size() < want && qb::mono_now() < deadline) {
-        char      fragment[3]; // force multiple positive reads even when TCP coalesces sends
-        const int n = socket.read(fragment, std::min(sizeof(fragment), want - data.size()));
+    while (data.size() < want) {
+        const bool last = qb::mono_now() >= deadline; // read before the try, as in read_until_data
+        char       fragment[3];                       // force multiple positive reads even when TCP coalesces sends
+        const int  n = socket.read(fragment, std::min(sizeof(fragment), want - data.size()));
         if (n > 0)
             data.append(fragment, static_cast<std::size_t>(n));
+        else if (last)
+            break;
         else
             co_await sleep(1ms);
     }
@@ -189,14 +185,14 @@ TEST_F(TcpConnectorLoopbackTest, ConnectResumesWithOpenSocket) {
     });
     const qb::io::test::thread_joiner server_joiner{server};
 
-    ASSERT_TRUE(pump_until([&] { return server_port.load() > 0; }, 1s)) << "server never bound";
+    ASSERT_TRUE(pump_until([&] { return server_port.load() > 0; })) << "server never bound";
 
     std::atomic<bool> done{false};
     bool              connected = false;
 
     const qb::io::test::coroutine_scope_cleanup cleanup1;
     coro_scheduler().spawn([&]() -> task<void> {
-        auto socket = co_await qb::io::async::tcp::connect(qb::io::uri{tcp_uri(static_cast<unsigned short>(server_port.load()))}, 1s);
+        auto socket = co_await qb::io::async::tcp::connect(qb::io::uri{tcp_uri(static_cast<unsigned short>(server_port.load()))}, 30s);
         connected   = socket.has_value() && socket->is_open();
         if (socket)
             socket->close();
@@ -217,15 +213,12 @@ TEST_F(TcpConnectorLoopbackTest, ConnectResumesWithOpenSocket) {
 // A connect to a port nobody is listening on resumes with a disengaged optional.
 // ---------------------------------------------------------------------------
 TEST_F(TcpConnectorLoopbackTest, ConnectToRefusedPortResumesEmpty) {
-    const unsigned short port = refused_port();
-    ASSERT_GT(port, 0u);
-
     std::atomic<bool> done{false};
     bool              connected = true;
 
     const qb::io::test::coroutine_scope_cleanup cleanup2;
     coro_scheduler().spawn([&]() -> task<void> {
-        auto socket = co_await qb::io::async::tcp::connect(qb::io::uri{tcp_uri(port)}, 500ms);
+        auto socket = co_await qb::io::async::tcp::connect(qb::io::uri{tcp_uri(kRefusedPort)}, 500ms);
         connected   = socket.has_value();
         done.store(true);
         co_return;
@@ -270,7 +263,7 @@ TEST_F(TcpConnectorLoopbackTest, RequestResponseRoundTrip) {
     });
     const qb::io::test::thread_joiner server_joiner{server};
 
-    ASSERT_TRUE(pump_until([&] { return server_port.load() > 0; }, 1s)) << "server never bound";
+    ASSERT_TRUE(pump_until([&] { return server_port.load() > 0; })) << "server never bound";
 
     std::atomic<bool> client_done{false};
     std::string       response;
@@ -280,7 +273,7 @@ TEST_F(TcpConnectorLoopbackTest, RequestResponseRoundTrip) {
 
     const qb::io::test::coroutine_scope_cleanup cleanup3;
     coro_scheduler().spawn([&]() -> task<void> {
-        auto socket = co_await qb::io::async::tcp::connect(qb::io::uri{tcp_uri(static_cast<unsigned short>(server_port.load()))}, 1s);
+        auto socket = co_await qb::io::async::tcp::connect(qb::io::uri{tcp_uri(static_cast<unsigned short>(server_port.load()))}, 30s);
         connected   = socket.has_value();
         if (!socket) {
             client_done.store(true);
@@ -342,14 +335,14 @@ TEST_F(TcpConnectorLoopbackTest, ConnectedSocketWritesToServer) {
     });
     const qb::io::test::thread_joiner server_joiner{server};
 
-    ASSERT_TRUE(pump_until([&] { return server_port.load() > 0; }, 1s)) << "server never bound";
+    ASSERT_TRUE(pump_until([&] { return server_port.load() > 0; })) << "server never bound";
 
     std::atomic<bool> client_done{false};
     bool              write_ok = false;
 
     const qb::io::test::coroutine_scope_cleanup cleanup4;
     coro_scheduler().spawn([&]() -> task<void> {
-        auto socket = co_await qb::io::async::tcp::connect(qb::io::uri{tcp_uri(static_cast<unsigned short>(server_port.load()))}, 1s);
+        auto socket = co_await qb::io::async::tcp::connect(qb::io::uri{tcp_uri(static_cast<unsigned short>(server_port.load()))}, 30s);
         if (socket) {
             const char payload[] = "PING";
             write_ok             = socket->write(payload, std::strlen(payload)) == static_cast<int>(std::strlen(payload));
@@ -384,7 +377,7 @@ TEST_F(TcpConnectorLoopbackTest, ServerRecordsSurvivePartialReads) {
         ASSERT_TRUE(accept_within(listener, sock)) << "no client connected within the accept budget";
         if (sock.is_open()) {
             const char payload[] = "ALPHA\nBETA\nGAMMA\n";
-            ASSERT_EQ(qb::io::socket::send_n(sock.native_handle(), payload, static_cast<int>(std::strlen(payload)), 1s),
+            ASSERT_EQ(qb::io::socket::send_n(sock.native_handle(), payload, static_cast<int>(std::strlen(payload)), 30s),
                       static_cast<int>(std::strlen(payload)));
             sock.close();
         }
@@ -393,7 +386,7 @@ TEST_F(TcpConnectorLoopbackTest, ServerRecordsSurvivePartialReads) {
     });
 
     const qb::io::test::thread_joiner server_joiner{server};
-    ASSERT_TRUE(pump_until([&] { return server_port.load() > 0; }, 1s)) << "server never bound";
+    ASSERT_TRUE(pump_until([&] { return server_port.load() > 0; })) << "server never bound";
 
     std::atomic<bool> done{false};
     std::string       data;
@@ -401,7 +394,7 @@ TEST_F(TcpConnectorLoopbackTest, ServerRecordsSurvivePartialReads) {
 
     const qb::io::test::coroutine_scope_cleanup cleanup;
     coro_scheduler().spawn([&]() -> task<void> {
-        auto socket = co_await qb::io::async::tcp::connect(qb::io::uri{tcp_uri(static_cast<unsigned short>(server_port.load()))}, 1s);
+        auto socket = co_await qb::io::async::tcp::connect(qb::io::uri{tcp_uri(static_cast<unsigned short>(server_port.load()))}, 30s);
         if (!socket) {
             done.store(true);
             co_return;
@@ -426,9 +419,6 @@ TEST_F(TcpConnectorLoopbackTest, ServerRecordsSurvivePartialReads) {
 // the same event loop (each connect attempt is independently torn down).
 // ---------------------------------------------------------------------------
 TEST_F(TcpConnectorLoopbackTest, FailedConnectDoesNotPoisonLaterConnect) {
-    const unsigned short dead_port = refused_port();
-    ASSERT_GT(dead_port, 0u);
-
     std::atomic<int>                  server_port{0};
     std::thread                       server([&] {
         qb::io::tcp::listener listener;
@@ -442,7 +432,7 @@ TEST_F(TcpConnectorLoopbackTest, FailedConnectDoesNotPoisonLaterConnect) {
     });
     const qb::io::test::thread_joiner server_joiner{server};
 
-    ASSERT_TRUE(pump_until([&] { return server_port.load() > 0; }, 1s)) << "server never bound";
+    ASSERT_TRUE(pump_until([&] { return server_port.load() > 0; })) << "server never bound";
 
     std::atomic<bool> done{false};
     bool              first_failed     = false;
@@ -450,10 +440,10 @@ TEST_F(TcpConnectorLoopbackTest, FailedConnectDoesNotPoisonLaterConnect) {
 
     const qb::io::test::coroutine_scope_cleanup cleanup5;
     coro_scheduler().spawn([&]() -> task<void> {
-        auto failed  = co_await qb::io::async::tcp::connect(qb::io::uri{tcp_uri(dead_port)}, 500ms);
+        auto failed  = co_await qb::io::async::tcp::connect(qb::io::uri{tcp_uri(kRefusedPort)}, 500ms);
         first_failed = !failed.has_value();
 
-        auto socket      = co_await qb::io::async::tcp::connect(qb::io::uri{tcp_uri(static_cast<unsigned short>(server_port.load()))}, 1s);
+        auto socket      = co_await qb::io::async::tcp::connect(qb::io::uri{tcp_uri(static_cast<unsigned short>(server_port.load()))}, 30s);
         second_succeeded = socket.has_value() && socket->is_open();
         if (socket)
             socket->close();
@@ -497,7 +487,7 @@ TEST_F(TcpConnectorLoopbackTest, ParallelClientsAllConnect) {
     });
     const qb::io::test::thread_joiner server_joiner{server};
 
-    ASSERT_TRUE(pump_until([&] { return server_port.load() > 0; }, 1s)) << "server never bound";
+    ASSERT_TRUE(pump_until([&] { return server_port.load() > 0; })) << "server never bound";
 
     std::atomic<int> completed{0};
     std::atomic<int> connected{0};
@@ -505,7 +495,7 @@ TEST_F(TcpConnectorLoopbackTest, ParallelClientsAllConnect) {
     const qb::io::test::coroutine_scope_cleanup cleanup6;
     for (int i = 0; i < kClients; ++i) {
         coro_scheduler().spawn([&]() -> task<void> {
-            auto socket = co_await qb::io::async::tcp::connect(qb::io::uri{tcp_uri(static_cast<unsigned short>(server_port.load()))}, 1s);
+            auto socket = co_await qb::io::async::tcp::connect(qb::io::uri{tcp_uri(static_cast<unsigned short>(server_port.load()))}, 30s);
             if (socket) {
                 ++connected;
                 socket->close();
@@ -515,7 +505,7 @@ TEST_F(TcpConnectorLoopbackTest, ParallelClientsAllConnect) {
         });
     }
 
-    EXPECT_TRUE(pump_until([&] { return completed.load() == kClients && accepted.load() == kClients; }, 3s))
+    EXPECT_TRUE(pump_until([&] { return completed.load() == kClients && accepted.load() == kClients; }))
         << "not all parallel clients completed";
     if (server.joinable())
         server.join();
@@ -547,7 +537,7 @@ TEST_F(TcpConnectorLoopbackTest, ConnectWithExistingSocketSucceeds) {
     });
     const qb::io::test::thread_joiner server_joiner{server};
 
-    ASSERT_TRUE(pump_until([&] { return server_port.load() > 0; }, 1s)) << "server never bound";
+    ASSERT_TRUE(pump_until([&] { return server_port.load() > 0; })) << "server never bound";
 
     std::atomic<bool> done{false};
     bool              connected = false;
@@ -563,7 +553,7 @@ TEST_F(TcpConnectorLoopbackTest, ConnectWithExistingSocketSucceeds) {
         }
 
         auto socket = co_await qb::io::async::tcp::connect_with_socket(
-            std::move(existing_socket), qb::io::uri{tcp_uri(static_cast<unsigned short>(server_port.load()))}, 1s);
+            std::move(existing_socket), qb::io::uri{tcp_uri(static_cast<unsigned short>(server_port.load()))}, 30s);
         connected = socket.has_value() && socket->is_open();
         if (socket)
             socket->close();
@@ -605,11 +595,11 @@ TEST_F(TcpConnectorLoopbackTest, SequentialAttemptsReuseScheduler) {
         });
         const qb::io::test::thread_joiner server_joiner{server};
 
-        ASSERT_TRUE(pump_until([&] { return server_port.load() > 0; }, 1s)) << "server never bound";
+        ASSERT_TRUE(pump_until([&] { return server_port.load() > 0; })) << "server never bound";
 
         const qb::io::test::coroutine_scope_cleanup cleanup8;
         coro_scheduler().spawn([&, port = static_cast<unsigned short>(server_port.load())]() -> task<void> {
-            auto socket = co_await qb::io::async::tcp::connect(qb::io::uri{tcp_uri(port)}, 1s);
+            auto socket = co_await qb::io::async::tcp::connect(qb::io::uri{tcp_uri(port)}, 30s);
             if (socket) {
                 ++successes;
                 socket->close();
@@ -662,7 +652,7 @@ TEST_F(TcpConnectorLoopbackTest, ExplicitTransportCoroutineConnectResolvesToTheC
     });
     const qb::io::test::thread_joiner server_joiner{server};
 
-    ASSERT_TRUE(pump_until([&] { return server_port.load() > 0; }, 1s)) << "server never bound";
+    ASSERT_TRUE(pump_until([&] { return server_port.load() > 0; })) << "server never bound";
 
     std::atomic<bool> done{false};
     bool              connected = false;
@@ -671,7 +661,7 @@ TEST_F(TcpConnectorLoopbackTest, ExplicitTransportCoroutineConnectResolvesToTheC
     coro_scheduler().spawn([&]() -> task<void> {
         // Explicit transport + timeout: the ONLY form that used to break.
         auto socket = co_await qb::io::async::tcp::connect<qb::io::transport::tcp>(
-            qb::io::uri{tcp_uri(static_cast<unsigned short>(server_port.load()))}, 1s);
+            qb::io::uri{tcp_uri(static_cast<unsigned short>(server_port.load()))}, 30s);
         static_assert(std::is_same_v<decltype(socket), std::optional<qb::io::tcp::socket>>,
                       "connect<Transport>() must resolve to the coroutine factory, yielding optional<socket>");
         connected = socket.has_value() && socket->is_open();
@@ -707,7 +697,7 @@ struct backlog_listener {
 
 inline task<void>
 connect_once(unsigned short port, std::atomic<bool> *connected) {
-    auto socket = co_await qb::io::async::tcp::connect(qb::io::uri{tcp_uri(port)}, 1s);
+    auto socket = co_await qb::io::async::tcp::connect(qb::io::uri{tcp_uri(port)}, 30s);
     connected->store(socket.has_value() && socket->is_open());
     if (socket)
         socket->close();
@@ -718,7 +708,7 @@ connect_once_with_socket(unsigned short port, std::atomic<bool> *connected) {
     qb::io::tcp::socket existing;
     if (existing.init(AF_INET) != qb::io::SocketStatus::Done)
         co_return;
-    auto socket = co_await qb::io::async::tcp::connect_with_socket(std::move(existing), qb::io::uri{tcp_uri(port)}, 1s);
+    auto socket = co_await qb::io::async::tcp::connect_with_socket(std::move(existing), qb::io::uri{tcp_uri(port)}, 30s);
     connected->store(socket.has_value() && socket->is_open());
     if (socket)
         socket->close();

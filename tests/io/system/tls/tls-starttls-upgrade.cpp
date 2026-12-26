@@ -187,7 +187,7 @@ public:
         _listener.set_nonblocking(true);
         _port   = _listener.local_endpoint().port();
         _thread = std::thread([this, verdict] {
-            const auto to = 2000ms;
+            const auto to = 30000ms;
             while (!_stop.load()) {
                 qb::io::tcp::ssl::socket s;
                 if (_listener.accept(s) != 0) {
@@ -202,7 +202,7 @@ public:
                 const char reply = agree ? 'S' : 'N';
                 qb::io::socket::send_n(s.native_handle(), &reply, 1, to);
                 if (agree) {
-                    const auto deadline = std::chrono::steady_clock::now() + 2s;
+                    const auto deadline = std::chrono::steady_clock::now() + 30s;
                     while (s.do_handshake() == 0 && std::chrono::steady_clock::now() < deadline) {
                         std::this_thread::sleep_for(1ms);
                     }
@@ -262,15 +262,15 @@ TEST(TlsStarttlsUpgrade, OpportunisticUpgradeCompletesViaCallbackAndCoroutine) {
             cb_secure  = sock.is_open() && sock.handshake_complete();
             cb_tlsbind = sock.tls_server_end_point().size();
         },
-        5s, /*verify_peer=*/false);
-    EXPECT_TRUE(pump_until([&] { return cb_done; }, 5s)) << "callback STARTTLS never completed";
+        60s, /*verify_peer=*/false);
+    EXPECT_TRUE(pump_until([&] { return cb_done; })) << "callback STARTTLS never completed";
     EXPECT_TRUE(cb_secure) << "callback STARTTLS did not reach a completed TLS handshake";
     EXPECT_GT(cb_tlsbind, 0u) << "tls_server_end_point() returned no channel-binding hash";
 
     // ---- coroutine (co_await) form ----
     bool coro_done = false, coro_secure = false;
     auto upgrade = [&]() -> qb::io::async::task<void> {
-        auto sock   = co_await qb::io::async::tcp::starttls_connect<qb::io::transport::stcp, test_starttls_negotiator>(remote, 5s, false);
+        auto sock   = co_await qb::io::async::tcp::starttls_connect<qb::io::transport::stcp, test_starttls_negotiator>(remote, 60s, false);
         coro_done   = true;
         coro_secure = sock.has_value() && sock->is_open() && sock->handshake_complete();
         co_return;
@@ -284,7 +284,8 @@ TEST(TlsStarttlsUpgrade, OpportunisticUpgradeCompletesViaCallbackAndCoroutine) {
 
 // The refused path: the server declines the upgrade ('N'), the negotiator returns
 // `fail`, and the connector delivers a non-secure / non-open socket rather than
-// silently "succeeding" on a connection that was never upgraded.
+// silently "succeeding" on a connection that was never upgraded. The connector's own timeout is past the wait: a decline it
+// did not read is a failure here, not an end by that timeout.
 TEST(TlsStarttlsUpgrade, RefusedUpgradeDeliversNonSecureSocket) {
     ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
 
@@ -302,9 +303,9 @@ TEST(TlsStarttlsUpgrade, RefusedUpgradeDeliversNonSecureSocket) {
             cb_done   = true;
             cb_secure = sock.is_open() && sock.handshake_complete();
         },
-        5s, /*verify_peer=*/false);
+        60s, /*verify_peer=*/false);
 
-    EXPECT_TRUE(pump_until([&] { return cb_done; }, 5s)) << "refused STARTTLS callback never fired";
+    EXPECT_TRUE(pump_until([&] { return cb_done; })) << "refused STARTTLS callback never fired";
     EXPECT_FALSE(cb_secure) << "a declined STARTTLS upgrade must not yield a completed TLS handshake";
 
     server.shutdown();
@@ -408,9 +409,9 @@ TEST(TlsStarttlsUpgrade, PendingHandshakeWaitsForTheServerWithoutSpinning) {
             done   = true;
             secure = sock.is_open() && sock.handshake_complete();
         },
-        5s);
+        60s);
 
-    ASSERT_TRUE(pump_until([&] { return *steps > 0; }, 5s)) << "the TLS handshake never started";
+    ASSERT_TRUE(pump_until([&] { return *steps > 0; })) << "the TLS handshake never started";
     for (int pass = 0; pass < 100; ++pass)
         qb::io::async::run(EVRUN_NOWAIT);
     EXPECT_EQ(*steps, 1) << "the handshake waiting for the server's flight was re-run on write readiness";
@@ -419,14 +420,11 @@ TEST(TlsStarttlsUpgrade, PendingHandshakeWaitsForTheServerWithoutSpinning) {
     qb::io::tcp::ssl::socket server;
     ASSERT_EQ(listener.accept(server), 0);
     server.set_nonblocking(true);
-    EXPECT_TRUE(pump_until(
-        [&] {
-            if (!server.handshake_complete())
-                server.handshake_status();
-            return done;
-        },
-        5s))
-        << "the STARTTLS handshake never completed once the server answered";
+    EXPECT_TRUE(pump_until([&] {
+        if (!server.handshake_complete())
+            server.handshake_status();
+        return done;
+    })) << "the STARTTLS handshake never completed once the server answered";
     EXPECT_TRUE(secure) << "the upgraded connection did not complete its TLS handshake";
 
     server.disconnect();
@@ -448,7 +446,7 @@ TEST(TlsStarttlsUpgrade, AHandDrivenStarttlsConnectKeptAcrossTheResetResumesWith
 
     bool       secure = false;
     auto const body   = [&]() -> qb::io::async::task<void> {
-        auto sock = co_await qb::io::async::tcp::starttls_connect<qb::io::transport::stcp, test_starttls_negotiator>(remote, 5s, false);
+        auto sock = co_await qb::io::async::tcp::starttls_connect<qb::io::transport::stcp, test_starttls_negotiator>(remote, 60s, false);
         secure    = sock.has_value() && sock->is_open() && sock->handshake_complete();
     };
     {
@@ -458,7 +456,7 @@ TEST(TlsStarttlsUpgrade, AHandDrivenStarttlsConnectKeptAcrossTheResetResumesWith
         ASSERT_FALSE(parked.handle().done()) << "the connect completed before the reset: nothing to witness";
         qb::io::async::listener::current.reset_coro_scheduler(); // destroys that scheduler, binds none
         ASSERT_EQ(qb::io::async::CoroutineScheduler::current_ptr(), nullptr);
-        EXPECT_TRUE(pump_until([&] { return parked.handle().done(); }, 5s)) << "the connect kept across the reset never resumed";
+        EXPECT_TRUE(pump_until([&] { return parked.handle().done(); })) << "the connect kept across the reset never resumed";
     }
     EXPECT_TRUE(secure) << "the STARTTLS connect kept across the reset did not reach a completed TLS handshake";
     server.shutdown();
@@ -497,17 +495,6 @@ await_twice(Make make, awaited_twice &seen) {
     }(std::move(make), &seen));
 }
 
-/// A loopback port nobody listens on any more: one a listener had, closed -- a connect to it is refused at once.
-std::uint16_t
-a_port_nobody_listens_on() {
-    qb::io::tcp::listener gone;
-    if (gone.listen_v4(0) != qb::io::SocketStatus::Done)
-        return 0;
-    const auto port = gone.local_endpoint().port();
-    gone.disconnect();
-    return port;
-}
-
 } // namespace tls_starttls_upgrade_test
 
 TEST(TlsStarttlsUpgrade, ANamedConnectAwaiterAwaitedTwiceHandsNothing) {
@@ -517,10 +504,8 @@ TEST(TlsStarttlsUpgrade, ANamedConnectAwaiterAwaitedTwiceHandsNothing) {
 
     qb::io::tcp::listener plain; // the kernel completes a TCP connect from its backlog: nothing is accepted
     ASSERT_EQ(plain.listen_v4(0), qb::io::SocketStatus::Done);
-    const qb::io::uri   tcp_remote{"tcp://127.0.0.1:" + std::to_string(plain.local_endpoint().port())};
-    const std::uint16_t refused = t::a_port_nobody_listens_on();
-    ASSERT_NE(refused, 0);
-    const qb::io::uri    nowhere{"tcp://127.0.0.1:" + std::to_string(refused)};
+    const qb::io::uri    tcp_remote{"tcp://127.0.0.1:" + std::to_string(plain.local_endpoint().port())};
+    const qb::io::uri    nowhere{"tcp://127.0.0.1:1"}; // no ephemeral port: a connect to it is refused at once
     std::atomic<bool>    stop{false};
     starttls_mock_server server('S', stop);
     ASSERT_NE(server.port(), 0);
@@ -534,33 +519,34 @@ TEST(TlsStarttlsUpgrade, ANamedConnectAwaiterAwaitedTwiceHandsNothing) {
     const row rows[] = {
         {"connect(), connected", true,
          [&](t::awaited_twice &seen) {
-             t::await_twice([&] { return qb::io::async::tcp::connect<qb::io::transport::tcp>(tcp_remote, 5s); }, seen);
+             t::await_twice([&] { return qb::io::async::tcp::connect<qb::io::transport::tcp>(tcp_remote, 60s); }, seen);
          }},
         {"connect(), failed", false,
          [&](t::awaited_twice &seen) {
-             t::await_twice([&] { return qb::io::async::tcp::connect<qb::io::transport::tcp>(nowhere, 5s); }, seen);
+             t::await_twice([&] { return qb::io::async::tcp::connect<qb::io::transport::tcp>(nowhere, 60s); }, seen);
          }},
         {"connect_with_socket(), connected", true,
          [&](t::awaited_twice &seen) {
              t::await_twice(
-                 [&] { return qb::io::async::tcp::connect_with_socket<qb::io::transport::tcp>(qb::io::tcp::socket{}, tcp_remote, 5s); }, seen);
+                 [&] { return qb::io::async::tcp::connect_with_socket<qb::io::transport::tcp>(qb::io::tcp::socket{}, tcp_remote, 60s); }, seen);
          }},
         {"connect_with_socket(), failed", false,
          [&](t::awaited_twice &seen) {
-             t::await_twice([&] { return qb::io::async::tcp::connect_with_socket<qb::io::transport::tcp>(qb::io::tcp::socket{}, nowhere, 5s); },
-                            seen);
+             t::await_twice(
+                 [&] { return qb::io::async::tcp::connect_with_socket<qb::io::transport::tcp>(qb::io::tcp::socket{}, nowhere, 60s); }, seen);
          }},
         {"starttls_connect(), connected", true,
          [&](t::awaited_twice &seen) {
              t::await_twice(
                  [&] {
-                     return qb::io::async::tcp::starttls_connect<qb::io::transport::stcp, test_starttls_negotiator>(starttls_remote, 5s, false);
+                     return qb::io::async::tcp::starttls_connect<qb::io::transport::stcp, test_starttls_negotiator>(starttls_remote, 60s,
+                                                                                                                    false);
                  },
                  seen);
          }},
         {"starttls_connect(), failed", false, [&](t::awaited_twice &seen) {
              t::await_twice(
-                 [&] { return qb::io::async::tcp::starttls_connect<qb::io::transport::stcp, test_starttls_negotiator>(nowhere, 5s, false); },
+                 [&] { return qb::io::async::tcp::starttls_connect<qb::io::transport::stcp, test_starttls_negotiator>(nowhere, 60s, false); },
                  seen);
          }},
     };

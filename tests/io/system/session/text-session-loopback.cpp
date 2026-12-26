@@ -391,13 +391,13 @@ TYPED_TEST(TextCommandTransport, CommandEchoRoundTrip) {
         for (std::size_t i = 0; i < NB_ITERATION; ++i)
             client << STRING_MESSAGE << '\n';
 
-        const bool ok = pump_until([&] { return Policy::Counters::client.load() == NB_ITERATION; }, std::chrono::seconds(10));
+        const bool ok = pump_until([&] { return Policy::Counters::client.load() == NB_ITERATION; }, std::chrono::seconds(30));
         EXPECT_TRUE(ok) << "client never received all echoes";
         client_thread_ok.store(ok);
     });
 
     EXPECT_TRUE(pump_until([&] { return Policy::Counters::server.load() == NB_ITERATION && Policy::Counters::client.load() == NB_ITERATION; },
-                           std::chrono::seconds(10)))
+                           std::chrono::seconds(30)))
         << "server/client did not converge on NB_ITERATION";
 
     worker.join();
@@ -481,11 +481,11 @@ TEST(TextSessionBinary16, Binary16EchoOverTcp) {
         }
 
         EXPECT_TRUE(
-            pump_until([&] { return bin_server.load() >= BIN_ITERATIONS && bin_client.load() >= BIN_ITERATIONS; }, std::chrono::seconds(10)));
+            pump_until([&] { return bin_server.load() >= BIN_ITERATIONS && bin_client.load() >= BIN_ITERATIONS; }, std::chrono::seconds(30)));
     });
 
     EXPECT_TRUE(
-        pump_until([&] { return bin_server.load() >= BIN_ITERATIONS && bin_client.load() >= BIN_ITERATIONS; }, std::chrono::seconds(10)));
+        pump_until([&] { return bin_server.load() >= BIN_ITERATIONS && bin_client.load() >= BIN_ITERATIONS; }, std::chrono::seconds(30)));
     worker.join();
 
     EXPECT_EQ(bin_server.load(), BIN_ITERATIONS);
@@ -542,7 +542,7 @@ public:
 // the frame back" into a ctest timeout that reads as runner flake.
 std::size_t
 read_exact(qb::io::tcp::socket &sock, char *buf, std::size_t want) {
-    return qb::io::test::read_exact_within(sock, buf, want, std::chrono::seconds(5));
+    return qb::io::test::read_exact_within(sock, buf, want, std::chrono::seconds(30));
 }
 
 } // namespace
@@ -584,7 +584,7 @@ TEST(TextSessionProtocolSwitch, TextToBinary) {
 
         // trigger the protocol switch and wait for it (no wall-clock guess)
         ASSERT_GT(sock.write("SWITCH\n", 7), 0);
-        EXPECT_TRUE(pump_until([&] { return switch_done.load(); }, std::chrono::seconds(5))) << "server never switched to binary16";
+        EXPECT_TRUE(pump_until([&] { return switch_done.load(); })) << "server never switched to binary16";
 
         // one binary frame: 16-bit length + payload
         const std::uint16_t len = htons(static_cast<std::uint16_t>(payload_len));
@@ -603,7 +603,7 @@ TEST(TextSessionProtocolSwitch, TextToBinary) {
         worker_ok.store(true);
     });
 
-    EXPECT_TRUE(pump_until([&] { return worker_ok.load(); }, std::chrono::seconds(8)))
+    EXPECT_TRUE(pump_until([&] { return worker_ok.load(); }, std::chrono::seconds(60)))
         << "client thread did not complete the switch round-trip";
     worker.join();
 
@@ -647,9 +647,9 @@ public:
 /**
  * @test A command-protocol echo round-trips over UDP (datagram loopback)
  * @brief Re-enabled from the dead DISABLED_COMMAND_OVER_UDP: binds an ephemeral UDP server, sends
- *        NB_ITERATION lines from a single client to it, echoes each back. UDP is lossy, so the oracle is
- *        bounded by a deadline and asserts the server received at least one and the client received at
- *        least one echo (no unbounded spin, no hang on loss). Each frame is length-checked in its handler.
+ *        NB_ITERATION lines from a single client to it, echoes each back. The client sends a line once the one
+ *        before it is echoed: no datagram is ever queued behind another, so none is lost to a full socket buffer
+ *        and every line has its echo. Each frame is length-checked in its handler.
  */
 TEST(TextSessionUdp, CommandOverUdp) {
     async::init();
@@ -662,27 +662,30 @@ TEST(TextSessionUdp, CommandOverUdp) {
     ASSERT_NE(port, 0);
     server.start();
 
-    std::thread worker([port] {
+    std::atomic<bool> client_done{false};
+    std::thread       worker([port, &client_done] {
         async::init();
         UdpClient client;
         client.transport().init();
-        ASSERT_TRUE(client.transport().is_open());
+        EXPECT_TRUE(client.transport().is_open());
         client.start();
 
         for (std::size_t i = 0; i < NB_ITERATION; ++i) {
             client.setDestination(endpoint().as_in("127.0.0.1", port));
             client << STRING_MESSAGE << '\n';
+            const bool echoed = pump_until([i] { return udp_client.load() > i; }, std::chrono::seconds(30), std::chrono::milliseconds(1));
+            EXPECT_TRUE(echoed) << "line " << i << " was never echoed";
+            if (!echoed)
+                break;
         }
-
-        // Datagrams can be dropped on loopback under load; require at least one round-trip, bounded.
-        EXPECT_TRUE(pump_until([&] { return udp_client.load() >= 1; }, std::chrono::seconds(5))) << "client never received any UDP echo";
+        client_done.store(true);
     });
 
-    EXPECT_TRUE(pump_until([&] { return udp_server.load() >= 1; }, std::chrono::seconds(5))) << "server never received any UDP datagram";
+    EXPECT_TRUE(pump_until([&] { return client_done.load(); }, std::chrono::seconds(60))) << "the client never ended";
     worker.join();
 
-    EXPECT_GE(udp_server.load(), 1u);
-    EXPECT_GE(udp_client.load(), 1u);
+    EXPECT_EQ(udp_server.load(), NB_ITERATION);
+    EXPECT_EQ(udp_client.load(), NB_ITERATION);
     async::listener::current.clear();
 }
 
@@ -739,25 +742,25 @@ TEST(TextSessionUdp, ADatagramCarriesWholeFramesAndAnIncompleteTailIsDropped) {
 
     // Peer A: an incomplete frame, alone in its datagram. Reported, then dropped.
     ASSERT_EQ(peer_a.write("abc", 3, to), 3);
-    ASSERT_TRUE(pump_until([] { return udp_framing.pending.size() == 1; }, std::chrono::seconds(2))) << "A's datagram never read";
+    ASSERT_TRUE(pump_until([] { return udp_framing.pending.size() == 1; })) << "A's datagram never read";
     EXPECT_EQ(udp_framing.pending[0], 3u);
     EXPECT_TRUE(udp_framing.texts.empty());
 
     // Peer B: a whole frame. It arrives alone -- not glued to A's tail -- and its reply goes to B.
     ASSERT_EQ(peer_b.write("def\n", 4, to), 4);
-    ASSERT_TRUE(pump_until([] { return udp_framing.texts.size() == 1; }, std::chrono::seconds(2))) << "B's frame never delivered";
+    ASSERT_TRUE(pump_until([] { return udp_framing.texts.size() == 1; })) << "B's frame never delivered";
     EXPECT_EQ(udp_framing.texts[0], "def") << "A's incomplete frame became the head of B's";
     EXPECT_EQ(udp_framing.reply_ports[0], peer_b.local_endpoint().port());
 
     // Several whole frames then a tail in ONE datagram: the frames are delivered, the tail reported and dropped,
     // and it does not prefix the next datagram's frame.
     ASSERT_EQ(peer_b.write("x\ny\nzz", 6, to), 6);
-    ASSERT_TRUE(pump_until([] { return udp_framing.texts.size() == 3 && udp_framing.pending.size() == 2; }, std::chrono::seconds(2)));
+    ASSERT_TRUE(pump_until([] { return udp_framing.texts.size() == 3 && udp_framing.pending.size() == 2; }));
     EXPECT_EQ(udp_framing.texts[1], "x");
     EXPECT_EQ(udp_framing.texts[2], "y");
     EXPECT_EQ(udp_framing.pending[1], 2u);
     ASSERT_EQ(peer_a.write("w\n", 2, to), 2);
-    ASSERT_TRUE(pump_until([] { return udp_framing.texts.size() == 4; }, std::chrono::seconds(2)));
+    ASSERT_TRUE(pump_until([] { return udp_framing.texts.size() == 4; }));
     EXPECT_EQ(udp_framing.texts[3], "w") << "the dropped tail 'zz' prefixed the next datagram's frame";
     EXPECT_EQ(udp_framing.reply_ports[3], peer_a.local_endpoint().port());
     async::listener::current.clear();
@@ -860,7 +863,7 @@ udp_reply_of(qb::io::udp::socket &peer) {
                 got.assign(buffer, static_cast<std::size_t>(n));
             return !got.empty();
         },
-        std::chrono::seconds(2)));
+        std::chrono::seconds(30)));
     return got;
 }
 
@@ -894,7 +897,7 @@ TEST(TextSessionUdp, ADatagramWhoseHandlerThrowsIsDroppedAndTheServerGoesOn) {
     // Peer A: a frame whose handler throws, then one more frame in the SAME datagram -- dropped with it, not reported
     // as an incomplete frame, the protocol the handler left part-way reset.
     ASSERT_EQ(peer_a.write("boom\nlost\n", 10, to), 10);
-    ASSERT_TRUE(pump_until([] { return udp_throw.texts.size() == 1; }, std::chrono::seconds(2))) << "A's datagram never read";
+    ASSERT_TRUE(pump_until([] { return udp_throw.texts.size() == 1; })) << "A's datagram never read";
     EXPECT_EQ(udp_throw.resets, 1u) << "the protocol the handler left part-way was not reset";
     EXPECT_EQ(udp_throw.pending, 0u) << "the dropped rest of the datagram was reported as an incomplete frame";
 
@@ -914,12 +917,12 @@ TEST(TextSessionUdp, ADatagramWhoseHandlerThrowsIsDroppedAndTheServerGoesOn) {
     udp_throw.throw_in_eos = true;
     ASSERT_EQ(peer_b.write("more\n", 5, to), 5);
     EXPECT_EQ(udp_reply_of(peer_b), "more\n");
-    ASSERT_TRUE(pump_until([&] { return udp_throw.eos > eos_before; }, std::chrono::seconds(2))) << "on(eos) never came";
+    ASSERT_TRUE(pump_until([&] { return udp_throw.eos > eos_before; })) << "on(eos) never came";
     udp_throw.throw_in_eof          = false;
     udp_throw.throw_in_eos          = false;
     udp_throw.throw_in_pending_read = true;
     ASSERT_EQ(peer_b.write("tail", 4, to), 4);
-    ASSERT_TRUE(pump_until([] { return udp_throw.pending == 1u; }, std::chrono::seconds(2))) << "the incomplete tail never reported";
+    ASSERT_TRUE(pump_until([] { return udp_throw.pending == 1u; })) << "the incomplete tail never reported";
     udp_throw.throw_in_pending_read = false;
     ASSERT_EQ(peer_a.write("last\n", 5, to), 5);
     EXPECT_EQ(udp_reply_of(peer_a), "last\n") << "the datagram server stopped serving after a notification threw";
@@ -933,8 +936,7 @@ TEST(TextSessionUdp, ADatagramWhoseHandlerThrowsIsDroppedAndTheServerGoesOn) {
     const auto resets_before = udp_throw.resets;
     const auto eofs_before   = udp_throw.eofs;
     ASSERT_EQ(peer_a.write("quit\n", 5, to), 5);
-    EXPECT_TRUE(pump_until([] { return !udp_throw.reasons.empty(); }, std::chrono::seconds(2)))
-        << "the server its handler disconnected went on";
+    EXPECT_TRUE(pump_until([] { return !udp_throw.reasons.empty(); })) << "the server its handler disconnected went on";
     EXPECT_EQ(udp_throw.reasons, (std::vector<int>{static_cast<int>(async::event::disconnect_reason::user_initiated)}));
     EXPECT_EQ(udp_throw.resets, resets_before) << "the datagram was dropped as if the server its handler ended went on";
     EXPECT_EQ(udp_throw.eofs, eofs_before) << "the server its handler ended was told on(eof), as one that goes on";
@@ -1105,13 +1107,14 @@ public:
     }
 };
 
-/// A bound, started server with its timer as `before_it_throws` says: its first tick waited for.
+/// A bound, started server with its timer as `before_it_throws` says: its first tick waited for (a server whose timer
+/// goes on may have ticked again by the time this thread looks).
 void
 start_ticking(TickingUdpServer &server, TickingUdpServer::first before_it_throws) {
     server.before_it_throws = before_it_throws;
     ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
     server.start();
-    ASSERT_TRUE(pump_until([&] { return server.ticks == 1u; }, std::chrono::seconds(2))) << "the server's timer never fired";
+    ASSERT_TRUE(pump_until([&] { return server.ticks >= 1u; })) << "the server's timer never fired";
 }
 
 } // namespace text_session_udp_timer_test
@@ -1136,7 +1139,8 @@ TEST(TextSessionUdp, ADatagramServerWhoseTimerThrowsGoesOn) {
     ASSERT_EQ(peer.write("ping\n", 5, to), 5);
     EXPECT_EQ(udp_reply_of(peer), "ping\n") << "the datagram server whose timer threw stopped serving";
     EXPECT_TRUE(server.reasons.empty()) << "the datagram server whose timer threw was ended";
-    EXPECT_TRUE(pump_until([&] { return server.ticks >= 2u; }, std::chrono::seconds(2))) << "the timer of the server that goes on stopped";
+    const auto ticks = server.ticks;
+    EXPECT_TRUE(pump_until([&] { return server.ticks > ticks; })) << "the timer of the server that goes on stopped";
     async::listener::current.clear();
 }
 
@@ -1151,7 +1155,7 @@ TEST(TextSessionUdp, ADatagramServerWhoseTimerEndedItThenThrewIsNotArmedAgain) {
     async::init();
     TickingUdpServer server;
     text_session_udp_timer_test::start_ticking(server, TickingUdpServer::first::disconnects);
-    EXPECT_TRUE(pump_until([&] { return !server.reasons.empty(); }, std::chrono::seconds(2))) << "the server its handler ended went on";
+    EXPECT_TRUE(pump_until([&] { return !server.reasons.empty(); })) << "the server its handler ended went on";
     EXPECT_EQ(server.reasons, (std::vector<int>{static_cast<int>(async::event::disconnect_reason::user_initiated)}));
     EXPECT_FALSE(pump_until([&] { return server.ticks >= 2u; }, std::chrono::milliseconds(200)))
         << "the timer of the ended server was armed again";
@@ -1252,7 +1256,7 @@ connect_local_quic_pair(Server &server, Client &client) {
             return server.current_state() == async::quic::endpoint::state::connected
                    && client.current_state() == async::quic::endpoint::state::connected;
         },
-        std::chrono::seconds(5)))
+        std::chrono::seconds(30)))
         << "QUIC handshake did not complete";
 }
 
@@ -1282,7 +1286,7 @@ TEST(TextSessionQuic, CommandOverQuic) {
             auto *response = client.stream_session(stream.id());
             return response && response->last_message == "hello quic";
         },
-        std::chrono::seconds(5)));
+        std::chrono::seconds(30)));
 
     auto *server_session = server.stream_session(stream.id());
     auto *client_session = client.stream_session(stream.id());
@@ -1328,7 +1332,7 @@ TEST(TextSessionQuic, ManyCommandStreamsOverOneConnection) {
             }
             return true;
         },
-        std::chrono::seconds(8)));
+        std::chrono::seconds(30)));
 
     EXPECT_EQ(server.session_count(), stream_count);
     EXPECT_EQ(client.session_count(), stream_count);

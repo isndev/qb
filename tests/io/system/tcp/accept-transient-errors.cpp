@@ -133,8 +133,9 @@ TEST(AcceptTransientErrors, FdExhaustionRemapsToWouldBlockAndKeepsAcceptorAlive)
     qb::io::tcp::socket client;
     ASSERT_EQ(client.connect_v4("127.0.0.1", port), qb::io::SocketStatus::Done);
 
-    // Give the SYN/ACK time to land in the listener's accept queue.
-    std::this_thread::sleep_for(50ms);
+    // The connection is in the listener's accept queue: over an empty one accept() would-blocks of
+    // its own, and the case would pass with no descriptor refused.
+    ASSERT_GT(qb::io::socket::handle_read_ready(acceptor.transport().native_handle(), 30s), 0) << "the connection was never queued";
 
     // Occupy a handful of descriptors, then clamp RLIMIT_NOFILE to the current
     // open high-water mark so the very next fd allocation (accept's new socket)
@@ -212,7 +213,7 @@ TEST(AcceptTransientErrors, AcceptSucceedsThenSecondReadIsPlainWouldBlock) {
 
     // Bounded poll: the pending connection must be accepted (Done branch).
     std::size_t handle   = static_cast<std::size_t>(-1);
-    const auto  deadline = std::chrono::steady_clock::now() + 2s;
+    const auto  deadline = std::chrono::steady_clock::now() + 30s;
     while (std::chrono::steady_clock::now() < deadline) {
         handle = acceptor.read();
         if (handle != static_cast<std::size_t>(-1))

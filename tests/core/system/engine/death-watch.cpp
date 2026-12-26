@@ -65,6 +65,8 @@
 #include <qb/main.h>
 #include <qb/system/container/unordered_map.h>
 
+#include "../../shared/InitFixtures.h"
+
 namespace death_watch_test {
 
 using namespace std::chrono_literals;
@@ -587,7 +589,7 @@ public:
         if (_release)
             push<Release>(qb::BroadcastId(_target.index())); // behind the watch request: one ordered pipe
         spawn([](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            co_await ctx.sleep(5s);
+            co_await ctx.sleep(30s);
             ctx.push<Go>();
         });
         co_return true;
@@ -619,6 +621,16 @@ TEST(DeathWatch, AWatchReachesATargetStillInItsInitAcrossCores) {
 
 std::atomic<bool> g_active_when_down{false};
 
+// A watcher's onInit() that lasts until the target is destroyed, and a timer more: the answer to its watch, sent when
+// the target is reaped, is received on the next pass, while the watcher is activating.
+qb::io::async::task<void>
+until_the_answer_is_stashed(qb::ScopedCoroContext ctx) {
+    const auto give_up = qb::mono_now() + 30s;
+    while (!g_target_destroyed.load() && qb::mono_now() < give_up)
+        co_await ctx.sleep(1ms);
+    co_await ctx.sleep(1ms);
+}
+
 // Watches a target that dies at once, then stays in its own onInit(): the answer arrives while it
 // is activating, waits in its stash, and is delivered once it is active.
 class SlowWatcher : public qb::Actor {
@@ -633,7 +645,7 @@ public:
         registerEvent<qb::DownEvent>(*this);
         watch(_target);
         push<Die>(_target);
-        co_await context().sleep(20ms);
+        co_await until_the_answer_is_stashed(context());
         _active = true;
         co_return true;
     }
@@ -647,6 +659,7 @@ public:
 };
 
 TEST(DeathWatch, AnAnswerToAnActivatingWatcherWaitsForItsActivation) {
+    const qb::test::ScopedDeadline an_init_may_take_long(600'000'000'000ull); // it waits for a condition, however slow the host
     reset();
     g_active_when_down = false;
     qb::Main   engine;
@@ -775,7 +788,7 @@ public:
         registerEvent<qb::DownEvent>(*this);
         watch(_target);
         push<Die>(_target);
-        co_await context().sleep(20ms);
+        co_await until_the_answer_is_stashed(context());
         co_return false;
     }
     void
@@ -785,6 +798,7 @@ public:
 };
 
 TEST(DeathWatch, AnAnswerToAWatcherWhoseInitFailsDiesWithIt) {
+    const qb::test::ScopedDeadline an_init_may_take_long(600'000'000'000ull); // it waits for a condition, however slow the host
     reset();
     std::atomic<int> letters{0};
     qb::Main         engine;
@@ -842,7 +856,7 @@ public:
         watch(_bomb);
         push<Boom>(_bomb);
         spawn([](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            co_await ctx.sleep(5s);
+            co_await ctx.sleep(30s);
             ctx.push<Go>();
         });
         co_return true;
@@ -1063,6 +1077,7 @@ TEST(DeathWatch, EveryWatchIsAnsweredWhileItsTargetCoreStops) {
 // --- shutdown with watches in place ---------------------------------------------------------------
 
 std::atomic<int> g_mutual_up{0};
+std::atomic<int> g_mutual_wired{0}; // the actors that have opened their watches
 
 class Mutual : public qb::Actor {
     std::vector<qb::ActorId> _peers;
@@ -1100,6 +1115,7 @@ public:
     void
     on(Wire const &w) {
         watch_all(w.peers);
+        ++g_mutual_wired;
     }
 };
 
@@ -1114,8 +1130,10 @@ public:
         for (auto const a : _all)
             push<Wire>(a, _all);
         spawn([](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            co_await ctx.sleep(20ms); // the watches are registered on every core by then
-            (void) ctx;
+            const auto give_up = qb::mono_now() + 30s;
+            while (g_mutual_wired.load() < 8 && qb::mono_now() < give_up)
+                co_await ctx.sleep(1ms);
+            co_await ctx.sleep(20ms); // every watch is open; its request has reached the other core by then
             qb::Main::stop();
         });
         co_return true;
@@ -1123,7 +1141,8 @@ public:
 };
 
 TEST(DeathWatch, TheEngineShutsDownCleanlyWithWatchesInPlace) {
-    g_mutual_up = 0;
+    g_mutual_up    = 0;
+    g_mutual_wired = 0;
     std::atomic<int>         letters{0};
     qb::Main                 engine;
     std::vector<qb::ActorId> all;
@@ -1137,6 +1156,7 @@ TEST(DeathWatch, TheEngineShutsDownCleanlyWithWatchesInPlace) {
     engine.join();
     EXPECT_FALSE(engine.hasError());
     EXPECT_EQ(g_mutual_up.load(), 8);
+    EXPECT_EQ(g_mutual_wired.load(), 8) << "every actor watched its seven peers before the stop";
     EXPECT_EQ(letters.load(), 0) << "the death watch's own traffic is never a letter, and every DownEvent is handled";
 }
 

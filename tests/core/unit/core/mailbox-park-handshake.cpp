@@ -26,11 +26,12 @@
  *     mailbox never parks and never touches the mutex;
  *   - `mpsc::has_data()` sees an item on ANY producer ring and nothing on an empty set;
  *   - two threads bouncing one item between two mailboxes, parking on EVERY hop (the most
- *     adversarial cadence for the race) with a latency far above the cost of a hop, never
- *     observe a wait that lasts the latency: a single lost wakeup would;
+ *     adversarial cadence for the race) with a latency far above the cost of a hop, never leave
+ *     a published item unread for half that latency: a lost wakeup leaves it the whole of it;
  *   - one park lasts a second at most, whatever the latency, on the condition variable and in the io loop (QB-1227).
  */
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -55,6 +56,20 @@ bucket(std::uint32_t const tag) {
     return b;
 }
 
+/// How long `call()` lasts: the shortest of up to three calls, the first one below `bound` being the last. A host that
+/// stops this thread lengthens one call; a call that blocks past `bound` does so every time.
+template <typename Call>
+Clock::duration
+shortest(Clock::duration const bound, Call &&call) {
+    auto best = Clock::duration::max();
+    for (int i = 0; i < 3 && best >= bound; ++i) {
+        const auto t0 = Clock::now();
+        call();
+        best = std::min<Clock::duration>(best, Clock::now() - t0);
+    }
+    return best;
+}
+
 // ---- the two halves, alone ------------------------------------------------------------------
 
 TEST(MailboxParkHandshake, WaitReturnsAtOnceWhenDataIsAlreadyPublished) {
@@ -62,16 +77,12 @@ TEST(MailboxParkHandshake, WaitReturnsAtOnceWhenDataIsAlreadyPublished) {
     const auto b = bucket(1);
     ASSERT_EQ(mb.enqueue(1, &b, 1), 1u);
     EXPECT_TRUE(mb.has_data());
-    const auto t0 = Clock::now();
-    mb.wait();
-    EXPECT_LT(Clock::now() - t0, 100ms) << "a wait with data published must not block";
+    EXPECT_LT(shortest(100ms, [&] { mb.wait(); }), 100ms) << "a wait with data published must not block";
 }
 
 TEST(MailboxParkHandshake, WaitTimesOutAtLatencyWhenNothingArrives) {
     Mailbox    mb(kProducers, 30ms, 0us);
-    const auto t0 = Clock::now();
-    mb.wait();
-    const auto elapsed = Clock::now() - t0;
+    const auto elapsed = shortest(2s, [&] { mb.wait(); });
     EXPECT_GE(elapsed, 25ms) << "the wait is a real park, not a spin"; // MSVC rounds to ms
     EXPECT_LT(elapsed, 2s) << "and the timeout is honoured";
 }
@@ -79,12 +90,13 @@ TEST(MailboxParkHandshake, WaitTimesOutAtLatencyWhenNothingArrives) {
 TEST(MailboxParkHandshake, ZeroLatencyIsSpinModeAndNeverParks) {
     Mailbox mb(kProducers, 0ns, 0us);
     EXPECT_EQ(mb.getLatency(), 0ns);
-    const auto t0 = Clock::now();
-    for (int i = 0; i < 1000; ++i) {
-        mb.wait();
-        mb.notify(); // only the fence: no park was announced, nothing to wake
-    }
-    EXPECT_LT(Clock::now() - t0, 100ms) << "a spin-mode mailbox never parks";
+    const auto elapsed = shortest(100ms, [&] {
+        for (int i = 0; i < 1000; ++i) {
+            mb.wait();
+            mb.notify(); // only the fence: no park was announced, nothing to wake
+        }
+    });
+    EXPECT_LT(elapsed, 100ms) << "a spin-mode mailbox never parks";
 }
 
 TEST(MailboxParkHandshake, ConfigIsCarried) {
@@ -106,50 +118,65 @@ TEST(MailboxParkHandshake, HasDataSeesAnyProducerRing) {
 
 // ---- the race, hammered -----------------------------------------------------------------------
 
-TEST(MailboxParkHandshake, PingPongParkingOnEveryHopNeverLosesAWakeup) {
-    // A lost wakeup costs the whole latency; a hop costs microseconds. Any wait that lasts
-    // `kLatency` is therefore a loss, and the max is asserted, not the mean.
+/// One ping-pong of 40 000 hops each way, both threads parking on every empty poll. Returns how many items stood published
+/// for half the latency or more before their consumer read them. The age is taken from the item's own stamp, so a
+/// producer that is late makes no wait look long.
+int
+late_reads() {
     constexpr auto kLatency = 250ms;
     constexpr int  kHops    = 40000;
 
     Mailbox to_b(kProducers, kLatency, 0us); // A → B
     Mailbox to_a(kProducers, kLatency, 0us); // B → A
 
-    std::atomic<std::int64_t> worst_wait_ns{0};
-    std::atomic<int>          waits{0};
-    auto                      hop = [&](Mailbox &in, Mailbox &out, std::size_t const producer, int const count) {
-        EventBucket out_b[1];
-        for (int i = 0; i < count; ++i) {
-            const auto t0 = Clock::now();
-            while (in.dequeue(out_b, 1) == 0) // park on EVERY empty poll: the adversarial cadence
-                in.wait();
-            const auto waited = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t0).count();
-            ++waits;
-            for (auto cur = worst_wait_ns.load(std::memory_order_relaxed);
-                 waited > cur && !worst_wait_ns.compare_exchange_weak(cur, waited, std::memory_order_relaxed);)
-                ;
-            const auto b = bucket(static_cast<std::uint32_t>(i));
-            ASSERT_EQ(out.enqueue(producer, &b, 1), 1u);
-            out.notify();
+    std::atomic<std::int64_t> sent_to_b{0}, sent_to_a{0}; // when the item in flight was published
+    std::atomic<int>          reads{0}, late{0};
+    auto const                now = [] {
+        return Clock::now().time_since_epoch().count();
+    };
+    auto const send = [&](Mailbox &out, std::atomic<std::int64_t> &sent, std::size_t const producer, std::uint32_t const tag) {
+        const auto b = bucket(tag);
+        sent.store(now(), std::memory_order_relaxed); // the ring's release publishes it with the item
+        ASSERT_EQ(out.enqueue(producer, &b, 1), 1u);
+        out.notify();
+    };
+    auto const read = [&](Mailbox &in, std::atomic<std::int64_t> const &sent) {
+        EventBucket item[1];
+        while (in.dequeue(item, 1) == 0) {
+            if (late.load(std::memory_order_relaxed) < 3)
+                in.wait(); // park on EVERY empty poll: the adversarial cadence
+            else
+                std::this_thread::yield(); // the verdict is in: end without a park a hop
         }
+        ++reads;
+        if (Clock::duration{now() - sent.load(std::memory_order_relaxed)} >= kLatency / 2)
+            ++late;
     };
 
-    std::thread b([&] { hop(to_b, to_a, 1, kHops); });
-    // A serves: it sends first, then answers each reply. Same count, so both threads end together.
-    {
-        const auto first = bucket(0);
-        ASSERT_EQ(to_b.enqueue(0, &first, 1), 1u);
-        to_b.notify();
-        hop(to_a, to_b, 0, kHops - 1);
-        EventBucket last[1];
-        while (to_a.dequeue(last, 1) == 0)
-            to_a.wait();
+    std::thread b([&] {
+        for (int i = 0; i < kHops; ++i) {
+            read(to_b, sent_to_b);
+            send(to_a, sent_to_a, 1, static_cast<std::uint32_t>(i));
+        }
+    });
+    for (int i = 0; i < kHops; ++i) {
+        send(to_b, sent_to_b, 0, static_cast<std::uint32_t>(i));
+        read(to_a, sent_to_a);
     }
     b.join();
 
-    EXPECT_EQ(waits.load(), 2 * kHops - 1);
-    const auto worst = std::chrono::nanoseconds{worst_wait_ns.load()};
-    EXPECT_LT(worst, kLatency / 2) << "a wait that reached the latency is a lost wakeup; worst = " << worst.count() << " ns";
+    EXPECT_EQ(reads.load(), 2 * kHops);
+    return late.load();
+}
+
+TEST(MailboxParkHandshake, PingPongParkingOnEveryHopNeverLosesAWakeup) {
+    // A lost wakeup leaves the item unread for the whole latency; a hop costs microseconds. A thread the host stops with an
+    // item on its way leaves it unread too, once a stop: one late read or two ask for the ping-pong again, and a round
+    // without any is the verdict. A handshake that loses wakeups loses scores of them a round: no round of it is clean.
+    int late = late_reads();
+    for (int again = 0; again < 2 && late > 0 && late < 3; ++again)
+        late = late_reads();
+    EXPECT_EQ(late, 0) << "an item stood published for half the latency with its consumer parked: a lost wakeup";
 }
 
 // ---- one park's ceiling (Huly QB-1227) ----------------------------------------------------------
@@ -158,9 +185,7 @@ TEST(MailboxParkHandshake, PingPongParkingOnEveryHopNeverLosesAWakeup) {
 // second would hold a stop for its whole length, so one park lasts a second at most, whatever the latency.
 TEST(MailboxParkHandshake, AParkLastsASecondAtMostWhateverTheLatency) {
     Mailbox    mb(kProducers, 20s, 0us);
-    const auto t0 = Clock::now();
-    mb.wait();
-    const auto elapsed = Clock::now() - t0;
+    const auto elapsed = shortest(3s, [&] { mb.wait(); });
     EXPECT_GE(elapsed, 900ms) << "the park is a real one, a second long";
     EXPECT_LT(elapsed, 3s) << "a park of a 20 s latency outlasted a second";
 }
@@ -169,9 +194,7 @@ TEST(MailboxParkHandshake, AParkOfTheLongestLatencyLastsASecondInsteadOfReturnin
     // `qb::duration::max()`: the park's end overflowed the clock and it returned at once -- a core given that latency
     // polled, 28 million passes a second on an M4.
     Mailbox    mb(kProducers, qb::duration::max(), 0us);
-    const auto t0 = Clock::now();
-    mb.wait();
-    const auto elapsed = Clock::now() - t0;
+    const auto elapsed = shortest(3s, [&] { mb.wait(); });
     EXPECT_GE(elapsed, 900ms) << "the park returned at once: a core with this latency polls";
     EXPECT_LT(elapsed, 3s);
 }
@@ -179,9 +202,7 @@ TEST(MailboxParkHandshake, AParkOfTheLongestLatencyLastsASecondInsteadOfReturnin
 TEST(MailboxParkHandshake, AParkUnderASecondLastsItsLatency) {
     // The positive control: the ceiling leaves a latency under a second alone.
     Mailbox    mb(kProducers, 300ms, 0us);
-    const auto t0 = Clock::now();
-    mb.wait();
-    const auto elapsed = Clock::now() - t0;
+    const auto elapsed = shortest(900ms, [&] { mb.wait(); });
     EXPECT_GE(elapsed, 250ms) << "a 300 ms park ended early"; // MSVC rounds to ms
     EXPECT_LT(elapsed, 900ms) << "a 300 ms park lasted the ceiling instead";
 }
@@ -190,10 +211,8 @@ TEST(MailboxParkHandshake, ALoopParkLastsASecondAtMostWhateverTheLatency) {
     // The park inside the io loop. libev bounds one blocking poll at 0.743 s of its own, except where it watches for time
     // jumps with a timerfd (Linux, `QB_EV_USE_TIMERFD`): there the poll blocked up to the cap, 20 s here.
     Mailbox    mb(kProducers, 20s, 0us);
-    auto      &loop = qb::io::async::listener::current;
-    const auto t0   = Clock::now();
-    (void) mb.wait(loop);
-    const auto elapsed = Clock::now() - t0;
+    auto      &loop    = qb::io::async::listener::current;
+    const auto elapsed = shortest(3s, [&] { (void) mb.wait(loop); });
     EXPECT_GE(elapsed, 500ms) << "the loop park is a real one: libev's own bound is 0.743 s, the ceiling 1 s";
     EXPECT_LT(elapsed, 3s) << "a loop park of a 20 s latency outlasted a second";
 }

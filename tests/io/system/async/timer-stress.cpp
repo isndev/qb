@@ -212,7 +212,7 @@ TEST_F(TimerStressTest, HighVolumeBurstCompletesInFull) {
         async::callback([&completed]() { completed.fetch_add(1); }, 5ms);
 
     // 1000 short timers on one loop — generous budget, but every one must fire.
-    EXPECT_TRUE(pump_until([&] { return completed.load() == kOperations; }, 10s))
+    EXPECT_TRUE(pump_until([&] { return completed.load() == kOperations; }))
         << "high-volume burst dropped timers: " << completed.load() << "/" << kOperations;
     EXPECT_EQ(completed.load(), kOperations);
 }

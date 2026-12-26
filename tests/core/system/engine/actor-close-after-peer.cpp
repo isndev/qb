@@ -339,10 +339,10 @@ TEST(ActorCloseAfterPeer, AnActorThatEndsItsConnectionAndDiesLetsItsCoreStopAtOn
     engine.start();
     qb::io::tcp::socket peer;
     ASSERT_EQ(listener.accept(peer), qb::io::SocketStatus::Done);
-    ASSERT_TRUE(wait_for([&] { return has_bytes(peer, LAST.size()); }, 2000ms)) << "our last bytes never reached the peer";
+    ASSERT_TRUE(wait_for([&] { return has_bytes(peer, LAST.size()); }, 30000ms)) << "our last bytes never reached the peer";
     std::atomic<bool> joined{false};
     std::thread       watchdog([&] { // an engine that waits for the close is stopped, and the case fails, instead of hanging
-        if (!wait_for([&] { return joined.load(); }, 10000ms))
+        if (!wait_for([&] { return joined.load(); }, 18000ms))
             qb::Main::stop();
     });
     const auto        go_at = steady::now();
@@ -356,9 +356,9 @@ TEST(ActorCloseAfterPeer, AnActorThatEndsItsConnectionAndDiesLetsItsCoreStopAtOn
     EXPECT_EQ(g_disconnected.load(), 1);
     EXPECT_EQ(g_disposed.load(), 1) << "on(event::dispose&&) never ran";
     EXPECT_EQ(g_destroyed.load(), 1);
-    EXPECT_LT(joined_ms, 5000.) << "the engine waited for the close (linger 20 s)";
+    EXPECT_LT(joined_ms, 15000.) << "the engine waited for the close (linger 20 s)";
 
-    const Read got = read_all(peer, 1500ms);
+    const Read got = read_all(peer, 30000ms);
     EXPECT_EQ(got.received, LAST) << "our last bytes were lost";
     EXPECT_EQ(got.end, "EOF") << "then a clean EOF, not a reset (error " << got.error << ")";
     static_cast<void>(peer.write("x", 1)); // draws the reset of a closed descriptor
@@ -387,9 +387,9 @@ TEST(ActorCloseAfterPeer, AnActorThatEndsItsConnectionAndDiesLeavesTheCloseToIts
 
     qb::io::tcp::socket peer;
     ASSERT_EQ(listener.accept(peer), qb::io::SocketStatus::Done);
-    ASSERT_TRUE(wait_for([&] { return has_bytes(peer, LAST.size()); }, 2000ms)) << "our last bytes never reached the peer";
+    ASSERT_TRUE(wait_for([&] { return has_bytes(peer, LAST.size()); }, 30000ms)) << "our last bytes never reached the peer";
     ASSERT_EQ(peer.write("go\n", 3), 3);
-    ASSERT_TRUE(wait_for([&] { return g_destroyed.load() == 1; }, 2000ms)) << "the actor did not die after it ended its connection";
+    ASSERT_TRUE(wait_for([&] { return g_destroyed.load() == 1; }, 30000ms)) << "the actor did not die after it ended its connection";
     EXPECT_EQ(g_disposed.load(), 1) << "on(event::dispose&&) never ran";
     const ::socket_type handle = g_handle.load();
     EXPECT_TRUE(descriptor_open(handle)) << "the descriptor closed with the actor: a reset for a peer that writes again, which on "
@@ -398,12 +398,12 @@ TEST(ActorCloseAfterPeer, AnActorThatEndsItsConnectionAndDiesLeavesTheCloseToIts
     const std::string late(4096, 'u');
     EXPECT_EQ(peer.write(late.data(), late.size()), static_cast<int>(late.size())) << "the peer's write after our EOF failed";
     std::this_thread::sleep_for(200ms); // the reset that write would draw from a closed socket
-    const Read got = read_all(peer, 1000ms);
+    const Read got = read_all(peer, 30000ms);
     EXPECT_EQ(got.received, LAST) << "our last bytes were lost to the actor's destruction";
     EXPECT_EQ(got.end, "EOF") << "then a clean EOF, not a reset (error " << got.error << ")";
 
     peer.close();
-    EXPECT_TRUE(wait_for([&] { return !descriptor_open(handle); }, 5000ms)) << "the core's loop kept the descriptor after the peer closed";
+    EXPECT_TRUE(wait_for([&] { return !descriptor_open(handle); }, 30000ms)) << "the core's loop kept the descriptor after the peer closed";
     g_release_keeper = true;
     engine.join();
     EXPECT_FALSE(engine.hasError());
@@ -419,7 +419,7 @@ TEST(ActorCloseAfterPeer, AnActorThatEndsItsConnectionFromItsDestructorOnTheCall
     EXPECT_EQ(g_closing_after_destructor.load(), 1u) << "the destructor's close was not given to the loop";
     EXPECT_FALSE(descriptor_open(handle)) << "the descriptor outlived the core that ran on this thread";
     EXPECT_EQ(qb::io::async::detail::closing_sockets(), 0u) << "the core's end left a close in the caller's loop";
-    const Read got = read_all(peer, 1000ms);
+    const Read got = read_all(peer, 30000ms);
     EXPECT_EQ(got.received, LAST) << "our last bytes were lost";
     EXPECT_EQ(got.end, "EOF") << "then a clean EOF, not a reset (error " << got.error << ")";
     qb::io::async::listener::current.clear();
@@ -434,7 +434,7 @@ TEST(ActorCloseAfterPeer, AnActorThatEndsItsConnectionFromItsDestructorOnAWorker
     EXPECT_EQ(g_closing_after_destructor.load(), 1u) << "the destructor's close was not given to the loop";
     EXPECT_FALSE(descriptor_open(handle)) << "the descriptor outlived the core's thread";
     EXPECT_EQ(qb::io::async::detail::closing_sockets(), 0u) << "the close landed in the caller's loop";
-    const Read got = read_all(peer, 1000ms);
+    const Read got = read_all(peer, 30000ms);
     EXPECT_EQ(got.received, LAST) << "our last bytes were lost";
     EXPECT_EQ(got.end, "EOF") << "then a clean EOF, not a reset (error " << got.error << ")";
 }

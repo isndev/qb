@@ -46,8 +46,12 @@
 using namespace std::chrono_literals;
 using qb::test::PayloadEvent;
 using qb::test::ScopedDeadline;
+using qb::test::StashBarrier;
 
 namespace {
+
+// An init waits here for a condition, however slow the host: the bound on an init is init-deadline.cpp's subject.
+[[maybe_unused]] const qb::test::ScopedDeadline kInitsMayTakeLong{600'000'000'000ull};
 
 // A burst sender: pushes `_n` PayloadEvents at the target then self-kills.
 class PayloadBurst : public qb::Actor {
@@ -62,6 +66,7 @@ public:
     onInit() override {
         for (int i = 1; i <= _n; ++i)
             push<PayloadEvent>(_target, i);
+        push<StashBarrier>(qb::BroadcastId(_target.index()));
         kill();
         co_return true;
     }
@@ -73,12 +78,22 @@ public:
 std::atomic<int> g_fail_handler_calls{0};
 
 class FailsAfterAwait : public qb::Actor {
+    bool _all_stashed = false;
+
 public:
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<PayloadEvent>(*this); // registers the disposer for PayloadEvent
-        co_await context().sleep(30ms);     // Activating while the burst piles up
-        co_return false;                    // init fails → stash dropped (must be disposed)
+        registerEvent<StashBarrier>(*this);
+        const auto give_up = qb::mono_now() + 30s;
+        while (!_all_stashed && qb::mono_now() < give_up)
+            co_await context().sleep(1ms); // Activating until the whole burst is stashed
+        EXPECT_TRUE(_all_stashed);
+        co_return false; // init fails → stash dropped (must be disposed)
+    }
+    void
+    on(StashBarrier const &) {
+        _all_stashed = true;
     }
     void
     on(PayloadEvent &) {
@@ -155,13 +170,20 @@ TEST(InitStashLifetime, KillDuringInitPassesGateAndDisposesStash) {
 // ===========================================================================
 // 1c. Activation deadline expires: stash dropped + disposed.
 // ===========================================================================
+std::atomic<bool> g_parked_with_the_burst{false}; // the whole burst was stashed before the deadline
+
 class ParksForever : public qb::Actor {
 public:
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<PayloadEvent>(*this);
+        registerEvent<StashBarrier>(*this);
         co_await context().until_cancelled(); // never completes on its own
         co_return true;
+    }
+    void
+    on(StashBarrier const &) {
+        g_parked_with_the_burst.store(true);
     }
     void
     on(PayloadEvent &) {}
@@ -169,14 +191,18 @@ public:
 
 TEST(InitStashLifetime, ActivationDeadlineDisposesStash) {
     PayloadEvent::live.store(0);
+    g_parked_with_the_burst.store(false);
     ScopedDeadline dl(80ull * 1000ull * 1000ull); // 80ms deadline
-    {
+    // A host that stops the core past the deadline before the burst is in leaves nothing to dispose of: the run is made
+    // again, five times at most.
+    for (int i = 0; i < 5 && !g_parked_with_the_burst.load(); ++i) {
         qb::Main   main;
         const auto victim = main.addActor<ParksForever>(0);
         main.addActor<PayloadBurst>(0, victim, 10);
         main.start(false);
         main.join();
     }
+    EXPECT_TRUE(g_parked_with_the_burst.load()) << "no run stashed the burst before its deadline";
     EXPECT_EQ(PayloadEvent::live.load(), 0L) << "stashed payloads leaked when the activation deadline expired";
 }
 
@@ -206,14 +232,23 @@ std::atomic<bool> g_ok_order{true};
 std::atomic<bool> g_ok_all_after_active{true};
 
 class ActivatesAndConsumes : public qb::Actor {
-    int _next = 1;
+    int  _next        = 1;
+    bool _all_stashed = false;
 
 public:
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<PayloadEvent>(*this);
-        co_await context().sleep(30ms);
+        registerEvent<StashBarrier>(*this);
+        const auto give_up = qb::mono_now() + 30s;
+        while (!_all_stashed && qb::mono_now() < give_up)
+            co_await context().sleep(1ms); // Activating until the whole burst is stashed
+        EXPECT_TRUE(_all_stashed);
         co_return true; // success → stash replayed
+    }
+    void
+    on(StashBarrier const &) {
+        _all_stashed = true;
     }
     void
     on(PayloadEvent &e) {

@@ -54,6 +54,8 @@ namespace no_default_events_test {
 
 std::atomic<bool> g_up{false};           ///< the subject reached onInit
 std::atomic<bool> g_subject_gone{false}; ///< the subject was destroyed — i.e. something killed it
+std::atomic<bool> g_witness_gone{false}; ///< `stop()` reached the actor with the default events
+std::atomic<int>  g_passes{0};           ///< the passes of the core, counted by the Rescuer
 std::atomic<bool> g_release{false};      ///< the verdict is in; the Rescuer may tear the core down
 
 /// The shape eleven documentation surfaces used to prescribe: opts out, registers KillEvent only.
@@ -104,6 +106,14 @@ public:
     }
 };
 
+/// Has the default events: `stop()` reaches it, in the pass in which it reaches the subject, if it does.
+class Witness : public qb::Actor {
+public:
+    ~Witness() override {
+        g_witness_gone.store(true, std::memory_order_release);
+    }
+};
+
 /// Survives `stop()` exactly like the subject, then ends the run on request. Its own subscription
 /// set is deliberately identical to `KillOnly`'s so it can never be what made a case pass.
 class Rescuer
@@ -120,6 +130,7 @@ public:
     }
     void
     on(qb::LoopEvent const &) override {
+        g_passes.fetch_add(1, std::memory_order_relaxed);
         if (g_release.load(std::memory_order_acquire))
             broadcast<qb::KillEvent>(); // reaches the subject and this actor alike
     }
@@ -129,13 +140,15 @@ public:
     }
 };
 
-/// Runs `Actor` alongside a `Rescuer`, calls `Main::stop()`, and reports whether the SUBJECT died
-/// within `budget`. Always tears the engine down cleanly afterwards.
+/// Runs `Actor` alongside a `Rescuer` and a `Witness`, calls `Main::stop()`, and reports whether the SUBJECT died: by the
+/// time the core has made a hundred passes since the stop reached the witness, it has or it never will. Always tears the
+/// engine down cleanly afterwards.
 template <typename Actor>
 bool
-stops_within(std::chrono::milliseconds budget) {
+stop_reaches() {
     g_up.store(false, std::memory_order_release);
     g_subject_gone.store(false, std::memory_order_release);
+    g_witness_gone.store(false, std::memory_order_release);
     g_release.store(false, std::memory_order_release);
 
     bool reached_subject = false;
@@ -143,19 +156,25 @@ stops_within(std::chrono::milliseconds budget) {
         qb::Main engine;
         engine.addActor<Actor>(0);
         engine.addActor<Rescuer>(0);
+        engine.addActor<Witness>(0);
 
         std::thread runner([&engine] { engine.start(false); }); // engine on THAT thread
 
         // Signal only once the subject is up, so a pass cannot mean "stop() arrived first".
-        const auto up_by = std::chrono::steady_clock::now() + 5s;
+        const auto up_by = std::chrono::steady_clock::now() + 60s;
         while (!g_up.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < up_by)
             std::this_thread::sleep_for(1ms);
         EXPECT_TRUE(g_up.load(std::memory_order_acquire)) << "the subject never reached onInit";
 
         qb::Main::stop();
 
-        const auto give_up = std::chrono::steady_clock::now() + budget;
-        while (!g_subject_gone.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < give_up)
+        const auto give_up = std::chrono::steady_clock::now() + 60s;
+        while (!g_witness_gone.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < give_up)
+            std::this_thread::sleep_for(1ms);
+        EXPECT_TRUE(g_witness_gone.load(std::memory_order_acquire)) << "stop() reached no actor at all";
+        const int passes = g_passes.load(std::memory_order_relaxed) + 100;
+        while (!g_subject_gone.load(std::memory_order_acquire) && g_passes.load(std::memory_order_relaxed) < passes
+               && std::chrono::steady_clock::now() < give_up)
             std::this_thread::sleep_for(1ms);
         reached_subject = g_subject_gone.load(std::memory_order_acquire);
 
@@ -167,7 +186,7 @@ stops_within(std::chrono::milliseconds budget) {
 }
 
 TEST(NoDefaultEvents, RegisteringSignalEventMakesTheActorStoppable) {
-    EXPECT_TRUE(stops_within<SignalOnly>(5s)) << "a no_default_events actor that registers qb::SignalEvent must honour Main::stop()";
+    EXPECT_TRUE(stop_reaches<SignalOnly>()) << "a no_default_events actor that registers qb::SignalEvent must honour Main::stop()";
 }
 
 TEST(NoDefaultEvents, RegisteringKillEventAloneDoesNotMakeTheActorStoppable) {
@@ -175,7 +194,7 @@ TEST(NoDefaultEvents, RegisteringKillEventAloneDoesNotMakeTheActorStoppable) {
     // returning true the engine has grown a second shutdown channel, and every doc that now says
     // "register SignalEvent" needs revisiting — starting with the @warning on
     // qb::no_default_events_t and the comment in Actor::Actor(no_default_events_t).
-    EXPECT_FALSE(stops_within<KillOnly>(1500ms))
+    EXPECT_FALSE(stop_reaches<KillOnly>())
         << "qb::KillEvent is never synthesised by the engine; if Main::stop() now reaches this actor, the shutdown path changed";
 }
 

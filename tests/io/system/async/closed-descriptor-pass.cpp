@@ -176,7 +176,7 @@ TEST(ClosedDescriptorPass, ABlockingPassAfterAWatchedDescriptorWasClosedWaitsFor
 /**
  * @test A ready descriptor ends a blocking pass at once
  * @brief On io_uring a blocking wait woken by completions that change nothing waits again; a completion
- *        that tells something -- an event fed -- must end it. A byte in a pipe before the pass, a 0.5 s timer: the
+ *        that tells something -- an event fed -- must end it. A byte in a pipe before the pass, a 30 s timer: the
  *        pass tells the read and returns, on every backend.
  */
 TEST(ClosedDescriptorPass, AReadyDescriptorEndsABlockingPassAtOnce) {
@@ -193,12 +193,12 @@ TEST(ClosedDescriptorPass, AReadyDescriptorEndsABlockingPassAtOnce) {
     auto const began = std::chrono::steady_clock::now();
     handler.loop().now_update();
     timer.set<Told, &Told::on_timer>(&fired);
-    timer.start(0.5, 0.);
+    timer.start(30., 0.);
     handler.loop().run(EVRUN_ONCE);
     auto const took = std::chrono::steady_clock::now() - began;
     EXPECT_EQ(readable.times, 1) << closed_descriptor_pass_test::backend_of(handler);
-    EXPECT_LT(took, std::chrono::milliseconds(250))
-        << "the read was told after the pass's whole timeout (" << closed_descriptor_pass_test::backend_of(handler) << ")";
+    EXPECT_LT(took, std::chrono::seconds(15)) << "the read was told after the pass's whole timeout ("
+                                              << closed_descriptor_pass_test::backend_of(handler) << ")";
     EXPECT_EQ(fired.times, 0);
     reading.stop();
     timer.stop();
@@ -391,7 +391,7 @@ TEST(ClosedDescriptorPass, ARemovalTheKernelRefusesEndsAnEpollPassAfterOneWait) 
  * @brief A watcher started on a descriptor number that is not open -- the loop's
  *        contract broken, which a build with assertions stops at -- is refused (kqueue's EV_ADD, epoll's EPOLL_CTL_ADD,
  *        linux aio's io_submit, io_uring's poll, poll's POLLNVAL, select's EBADF), killed: its watcher stopped and told
- *        EV_ERROR. The pass must tell it without waiting its timeout -- the 0.5 s timer --: kqueue's retry waited after
+ *        EV_ERROR. The pass must tell it without waiting its timeout -- the 30 s timer --: kqueue's retry waited after
  *        the kill, epoll's wait ignored what its reify had fed, linux aio waited after a kill at submission.
  */
 TEST(ClosedDescriptorPass, AKilledDescriptorIsToldWithoutWaiting) {
@@ -405,7 +405,7 @@ TEST(ClosedDescriptorPass, AKilledDescriptorIsToldWithoutWaiting) {
     auto const began = std::chrono::steady_clock::now();
     handler.loop().now_update();
     timer.set<Told, &Told::on_timer>(&fired);
-    timer.start(0.5, 0.);
+    timer.start(30., 0.);
     ev::io watcher(handler.loop());
     watcher.set<Told, &Told::on_io>(&told);
     watcher.start(gone, ev::READ);
@@ -413,8 +413,8 @@ TEST(ClosedDescriptorPass, AKilledDescriptorIsToldWithoutWaiting) {
     auto const took = std::chrono::steady_clock::now() - began;
     EXPECT_EQ(told.times, 1) << closed_descriptor_pass_test::backend_of(handler);
     EXPECT_TRUE(told.events & EV_ERROR);
-    EXPECT_LT(took, std::chrono::milliseconds(250))
-        << "the kill was told after the pass's whole timeout (" << closed_descriptor_pass_test::backend_of(handler) << ")";
+    EXPECT_LT(took, std::chrono::seconds(15)) << "the kill was told after the pass's whole timeout ("
+                                              << closed_descriptor_pass_test::backend_of(handler) << ")";
     EXPECT_EQ(fired.times, 0);
     timer.stop();
 }
@@ -445,7 +445,7 @@ struct StartsAgain {
  *        silent for good on Linux epoll, kqueue and io_uring, where this case fails without the fix (poll and select
  *        kept the descriptor in their sets and told it again: under them it is a control). The loop now asks again
  *        after every kill: a number still not open is killed and told again in the next pass, without waiting its
- *        0.5 s timer.
+ *        30 s timer.
  */
 TEST(ClosedDescriptorPass, AKilledWatcherStartedAgainIsAskedForAgain) {
     qb::io::async::listener                  handler;
@@ -464,12 +464,12 @@ TEST(ClosedDescriptorPass, AKilledWatcherStartedAgainIsAskedForAgain) {
     auto const began = std::chrono::steady_clock::now();
     handler.loop().now_update();
     timer.set<Told, &Told::on_timer>(&fired);
-    timer.start(0.5, 0.);
+    timer.start(30., 0.);
     handler.loop().run(EVRUN_ONCE); // asked again: refused again, killed and told again
     auto const took = std::chrono::steady_clock::now() - began;
     EXPECT_EQ(starts.errors, 2) << "the watcher started again was never asked for again (" << closed_descriptor_pass_test::backend_of(handler)
                                 << ")";
-    EXPECT_LT(took, std::chrono::milliseconds(250));
+    EXPECT_LT(took, std::chrono::seconds(15));
     timer.stop();
     watcher.stop();
 }

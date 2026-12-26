@@ -118,12 +118,12 @@ int           g_disposed   = -1;                     ///< the object's dispose e
 bool          g_loop_gone  = false;                  ///< the thread's record when the object's destructor ran
 bool          g_open_after = true;                   ///< whether the object's transport was still open after the call
 
-/// How the raw `peer` reads the end of its stream within two seconds: 0 a clean EOF, 1 a reset, 2 still open.
+/// How the raw `peer` reads the end of its stream within thirty seconds: 0 a clean EOF, 1 a reset, 2 still open.
 int
 peer_end(::socket_type peer) {
     static_cast<void>(qb::io::socket::set_nonblocking(peer, true));
     char       chunk[4096];
-    const auto deadline = steady::now() + 2s;
+    const auto deadline = steady::now() + 30s;
     while (steady::now() < deadline) {
         const int n = qb::io::socket::recv(peer, chunk, static_cast<int>(sizeof(chunk)));
         if (n > 0)
@@ -231,7 +231,7 @@ TEST(CloseAfterPeerTeardownThread, AConnectionAFrameEndsDuringItsListenersTeardo
         << "the close was not handed to the dying loop: the case is no witness of the listener's second pass";
     EXPECT_FALSE(descriptor_open(report.handle.load()))
         << "the descriptor outlived the thread's listener: its teardown left the closing socket registered";
-    EXPECT_EQ(read_all(pair.peer, 2000ms, false).end, "EOF");
+    EXPECT_EQ(read_all(pair.peer, kHangBound, false).end, "EOF");
 }
 
 // A thread that used nothing of qb has no loop (listener::current builds it on first use). A close handed over there
@@ -270,7 +270,7 @@ TEST(CloseAfterPeerTeardownThread, ACloseHandedOverOnAThreadWithNoLoopBuildsItAn
     EXPECT_EQ(closing_after.load(), 1) << "the peer was open and silent: the loop must hold the descriptor";
     EXPECT_EQ(loop_after.load(), 1) << "a close handed over to the loop did not build it";
     EXPECT_FALSE(descriptor_open(handle.load())) << "the thread's descriptor outlived its loop";
-    EXPECT_EQ(read_all(pair.peer, 2000ms, false).end, "EOF");
+    EXPECT_EQ(read_all(pair.peer, kHangBound, false).end, "EOF");
 }
 
 // clear() destroys the loop-owned nodes it finds, within a budget: a loop that holds as many closing sockets as it may
@@ -306,7 +306,7 @@ TEST_F(CloseAfterPeerTeardown, ClearClosesEverySocketOfALoopThatHoldsAsManyAsItM
     EXPECT_EQ(still_open, 0u) << "descriptors the cleared loop was closing are still open";
     std::size_t at_eof = 0;
     for (auto &peer : peers)
-        at_eof += read_all(peer, 2000ms, false).end == "EOF" ? 1u : 0u;
+        at_eof += read_all(peer, kHangBound, false).end == "EOF" ? 1u : 0u;
     EXPECT_EQ(at_eof, cap) << "a peer of a cleared closing socket did not read EOF";
 }
 

@@ -104,8 +104,10 @@ probe_operation(bool *entered) {
 }
 
 task<void>
-slow_operation() {
-    co_await sleep(5s);
+slow_operation(bool *entered = nullptr) {
+    if (entered)
+        *entered = true;
+    co_await sleep(1h);
 }
 
 task<int>
@@ -128,7 +130,7 @@ static_assert(std::is_same_v<decltype(&with_deadline<int>), deadline_int_signatu
 
 TEST_F(DeadlineCombinator, StoredWrapperOwnsTemporaryBeforeFirstResume) {
     const long baseline = detail::CoroutineFrameAllocator::live_frames;
-    auto       wrapped  = deadline_lifetime_test::make_deferred_value(std::chrono::steady_clock::now() + 5s);
+    auto       wrapped  = deadline_lifetime_test::make_deferred_value(std::chrono::steady_clock::now() + 1h);
 
     ASSERT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline + 2)
         << "the lazy wrapper and its temporary operation must both be alive before co_await";
@@ -137,7 +139,7 @@ TEST_F(DeadlineCombinator, StoredWrapperOwnsTemporaryBeforeFirstResume) {
 
 TEST_F(DeadlineCombinator, StoredWrapperPropagatesOperationException) {
     const long baseline = detail::CoroutineFrameAllocator::live_frames;
-    auto       wrapped  = with_deadline(deadline_lifetime_test::throwing_operation(), std::chrono::steady_clock::now() + 5s);
+    auto       wrapped  = with_deadline(deadline_lifetime_test::throwing_operation(), std::chrono::steady_clock::now() + 1h);
 
     ASSERT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline + 2);
     try {
@@ -159,20 +161,28 @@ TEST_F(DeadlineCombinator, StoredWrapperChecksAbsoluteDeadlineOnResume) {
 }
 
 TEST_F(DeadlineCombinator, StoredVoidWrapperTimesOutAndReclaimsOperation) {
-    const long baseline = detail::CoroutineFrameAllocator::live_frames;
-    auto       wrapped  = with_deadline(deadline_lifetime_test::slow_operation(), std::chrono::steady_clock::now() + 20ms);
+    // An operation the host kept from starting before its deadline, this thread stopped, is the case above: the wrapper
+    // refuses to start it. That attempt is replayed.
+    bool entered = false;
+    for (int attempt = 0; attempt < 10 && !entered; ++attempt) {
+        const long baseline = detail::CoroutineFrameAllocator::live_frames;
+        auto       wrapped  = with_deadline(deadline_lifetime_test::slow_operation(&entered), std::chrono::steady_clock::now() + 20ms);
 
-    ASSERT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline + 2);
-    EXPECT_THROW(run_sync(wrapped), timeout_error);
-    coro_scheduler().run_ready();
-    EXPECT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline + 1)
-        << "the timed-out operation must be reclaimed while the wrapper remains stored";
+        ASSERT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline + 2);
+        EXPECT_THROW(run_sync(wrapped), timeout_error);
+        coro_scheduler().run_ready();
+        if (entered) {
+            EXPECT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline + 1)
+                << "the timed-out operation must be reclaimed while the wrapper remains stored";
+        }
+    }
+    EXPECT_TRUE(entered) << "no attempt started its operation before the deadline";
 }
 
 TEST_F(DeadlineCombinator, StoredVoidWrapperCancelsThroughOriginalToken) {
     const long         baseline = detail::CoroutineFrameAllocator::live_frames;
     cancellation_token token;
-    auto               wrapped = with_deadline(deadline_lifetime_test::slow_operation(), std::chrono::steady_clock::now() + 5s, token);
+    auto               wrapped = with_deadline(deadline_lifetime_test::slow_operation(), std::chrono::steady_clock::now() + 1h, token);
 
     ASSERT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline + 2);
     coro_scheduler().spawn(cancel_token_after(token, 10ms));
@@ -184,7 +194,7 @@ TEST_F(DeadlineCombinator, StoredVoidWrapperCancelsThroughOriginalToken) {
 TEST_F(DeadlineCombinator, NamedOperationMovesIntoStoredWrapperImmediately) {
     const long baseline  = detail::CoroutineFrameAllocator::live_frames;
     auto       operation = deadline_lifetime_test::value_operation();
-    auto       wrapped   = with_deadline(std::move(operation), std::chrono::steady_clock::now() + 5s);
+    auto       wrapped   = with_deadline(std::move(operation), std::chrono::steady_clock::now() + 1h);
 
     ASSERT_FALSE(operation.handle()) << "the wrapper must take ownership before its first resume";
     ASSERT_EQ(detail::CoroutineFrameAllocator::live_frames, baseline + 2);
@@ -194,7 +204,7 @@ TEST_F(DeadlineCombinator, NamedOperationMovesIntoStoredWrapperImmediately) {
 TEST_F(DeadlineCombinator, OperationCompletesBeforeDeadlineReturnsValue) {
     std::atomic<int>  result{0};
     std::atomic<bool> done{false};
-    const auto        deadline = std::chrono::steady_clock::now() + 2000ms;
+    const auto        deadline = std::chrono::steady_clock::now() + 1h;
 
     coro_scheduler().spawn([deadline, &result, &done]() -> task<void> {
         result = co_await with_deadline(
@@ -244,7 +254,7 @@ TEST_F(DeadlineCombinator, DeadlineFiresBeforeOperationThrowsTimeout) {
         try {
             (void) co_await with_deadline(
                 []() -> task<int> {
-                    co_await sleep(5000ms); // far longer than the deadline
+                    co_await sleep(1h); // far longer than the deadline
                     co_return 1;
                 }(),
                 deadline);
@@ -266,7 +276,7 @@ TEST_F(DeadlineCombinator, AlreadyCancelledTokenThrowsCancelled) {
     coro_scheduler().spawn([&]() -> task<void> {
         cancellation_token token;
         token.cancel();
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        const auto deadline = std::chrono::steady_clock::now() + 1h;
         try {
             co_await with_deadline(
                 []() -> task<int> {
@@ -289,7 +299,7 @@ TEST_F(DeadlineCombinator, OperationExceptionPropagatesNotMaskedAsTimeout) {
     std::atomic<bool> caught_runtime{false};
     std::atomic<bool> caught_timeout{false};
     std::atomic<bool> done{false};
-    const auto        deadline = std::chrono::steady_clock::now() + 2000ms; // generous: op wins the race
+    const auto        deadline = std::chrono::steady_clock::now() + 1h; // generous: op wins the race
 
     coro_scheduler().spawn([deadline, &caught_runtime, &caught_timeout, &done]() -> task<void> {
         try {
@@ -326,10 +336,10 @@ TEST_F(DeadlineCombinator, RepeatedSuccessAndTimeoutInterleave) {
     coro_scheduler().spawn([&]() -> task<void> {
         for (int i = 0; i < 6; ++i) {
             const bool should_timeout = (i % 2 != 0);
-            const auto dl             = std::chrono::steady_clock::now() + (should_timeout ? 10ms : 2000ms);
+            const auto dl             = std::chrono::steady_clock::now() + (should_timeout ? 10ms : std::chrono::milliseconds(1h));
             auto       op             = [should_timeout]() -> task<int> {
                 if (should_timeout)
-                    co_await sleep(5000ms);
+                    co_await sleep(1h);
                 co_return 1;
             };
             try {
@@ -342,7 +352,7 @@ TEST_F(DeadlineCombinator, RepeatedSuccessAndTimeoutInterleave) {
         done = true;
     });
 
-    EXPECT_TRUE(qb::io::test::pump_until([&] { return done.load(); }, 5000ms)) << "repeated with_deadline stalled";
+    EXPECT_TRUE(qb::io::test::pump_until([&] { return done.load(); })) << "repeated with_deadline stalled";
     EXPECT_EQ(successes.load(), 3);
     EXPECT_EQ(timeouts.load(), 3);
 }
@@ -354,7 +364,7 @@ TEST_F(DeadlineCombinator, RepeatedSuccessAndTimeoutInterleave) {
 TEST_F(DeadlineCombinator, OperationWinsReclaimsDetachedTimerNoLeak) {
     const long        baseline = detail::CoroutineFrameAllocator::live_frames;
     std::atomic<bool> done{false};
-    const auto        deadline = std::chrono::steady_clock::now() + 5000ms; // far off
+    const auto        deadline = std::chrono::steady_clock::now() + 1h; // far off
 
     coro_scheduler().spawn([deadline, &done]() -> task<void> {
         int result = co_await with_deadline(
@@ -383,7 +393,7 @@ TEST_F(DeadlineCombinator, DeadlineWinsReclaimsRunningOperationNoLeak) {
         try {
             (void) co_await with_deadline(
                 []() -> task<int> {
-                    co_await sleep(5000ms); // must be torn down well before this elapses
+                    co_await sleep(1h); // must be torn down well before this elapses
                     co_return 1;
                 }(),
                 deadline);
@@ -404,13 +414,13 @@ TEST_F(DeadlineCombinator, TokenCancelReclaimsTimerAndOperationNoLeak) {
     const long         baseline = detail::CoroutineFrameAllocator::live_frames;
     std::atomic<bool>  cancelled{false};
     cancellation_token token;
-    const auto         deadline = std::chrono::steady_clock::now() + 5000ms; // far off
+    const auto         deadline = std::chrono::steady_clock::now() + 1h; // far off
 
     coro_scheduler().spawn([deadline, token, &cancelled]() -> task<void> {
         try {
             (void) co_await with_deadline(
                 []() -> task<int> {
-                    co_await sleep(5000ms);
+                    co_await sleep(1h);
                     co_return 1;
                 }(),
                 deadline, token);

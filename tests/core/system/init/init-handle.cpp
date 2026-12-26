@@ -45,6 +45,9 @@ using qb::test::Tick;
 
 namespace {
 
+// An init waits here for a condition, however slow the host: the bound on an init is init-deadline.cpp's subject.
+[[maybe_unused]] const qb::test::ScopedDeadline kInitsMayTakeLong{600'000'000'000ull};
+
 // ===========================================================================
 // 1. Async child: valid-but-not-ready while Activating, id()-stash, ready_async.
 // ===========================================================================
@@ -76,7 +79,7 @@ public:
         g_h_unready_seen.store(child.valid() && !child.ready());
         push<Tick>(child.id(), 1); // safe: stashed until the child activates
         // Block until the child is active (poll-based, cancellation-aware).
-        const bool ok = co_await child.ready_async(context(), 2s);
+        const bool ok = co_await child.ready_async(context(), 60s);
         g_h_ready_seen.store(ok && child.ready());
         if (child.ready())
             child->kill(); // deref-when-ready is now safe
@@ -162,7 +165,7 @@ public:
     qb::io::async::task<bool>
     onInit() override {
         g_shut_started.store(true);
-        co_await context().sleep(5s); // cancelled by the broadcast shutdown (the window, see above)
+        co_await context().sleep(1h); // cancelled by the broadcast shutdown (the window, see above)
         g_shut_completed.store(true); // must NOT happen
         co_return true;
     }

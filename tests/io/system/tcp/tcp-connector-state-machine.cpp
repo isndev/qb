@@ -111,19 +111,15 @@ protected:
 };
 
 // ---------------------------------------------------------------------------
-// Bind an ephemeral v4 loopback listener, close it, and return its now-refusing
-// port. Used by the two tests that need a *real* refusal (the connector's
-// synchronous-vs-deferred failure delivery is a real-fd behaviour worth proving
-// against the kernel, not a mock).
+// A loopback port nobody listens on: a reserved one, which the system hands to no
+// socket that asks for any — a port bound, read and released is another process's
+// as soon as it asks. Used by the two tests that need a *real* refusal (the
+// connector's synchronous-vs-deferred failure delivery is a real-fd behaviour worth
+// proving against the kernel, not a mock).
 // ---------------------------------------------------------------------------
-unsigned short
+constexpr unsigned short
 refused_port() {
-    qb::io::tcp::listener listener;
-    EXPECT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
-    const auto port = listener.local_endpoint().port();
-    listener.disconnect();
-    listener.close();
-    return port;
+    return 1;
 }
 
 std::string
@@ -578,7 +574,7 @@ TEST_F(TcpConnectorStateMachineTest, IoEventCompletesPendingHandshake) {
             connected = socket.is_open();
             ++completions;
         },
-        500ms);
+        60s); // a deadline that comes first would deliver without a look at the socket
 
     EXPECT_TRUE(pump_until([&] { return completions.load() > 0; })) << "pending handshake never finalized";
 
@@ -696,7 +692,7 @@ TEST_F(TcpConnectorStateMachineTest, IoEventFailsPendingHandshake) {
             connected = socket.is_open();
             ++completions;
         },
-        500ms);
+        60s); // a deadline that comes first would deliver without a look at the socket
 
     EXPECT_TRUE(pump_until([&] { return completions.load() > 0; })) << "pending handshake never failed";
 
@@ -782,7 +778,7 @@ TEST_F(TcpConnectorStateMachineTest, ParallelAwaitersAllCompleteOnRefused) {
         });
     }
 
-    EXPECT_TRUE(pump_until([&] { return completions.load() == kConnectors; }, 3s)) << "not all refused awaiters completed";
+    EXPECT_TRUE(pump_until([&] { return completions.load() == kConnectors; })) << "not all refused awaiters completed";
 
     EXPECT_EQ(completions.load(), kConnectors);
     EXPECT_EQ(successes.load(), 0);

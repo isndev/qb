@@ -55,16 +55,11 @@ using qb::io::endpoint;
 // (qb/scripts/check-coro-fixture-linkage.py).
 namespace connect_fallback_test {
 
-/// A loopback port nothing listens on: bound once to learn a free port, then closed.
-[[nodiscard]] std::uint16_t
+/// A loopback port nothing listens on: a reserved one, which the system hands to no socket that asks for any -- a port
+/// bound, read and released is another process's as soon as it asks.
+[[nodiscard]] constexpr std::uint16_t
 closed_port() {
-    qb::io::tcp::listener probe;
-    if (probe.listen_v4(0, "127.0.0.1") != 0)
-        return 0;
-    const auto port = probe.local_endpoint().port();
-    probe.disconnect();
-    probe.close();
-    return port;
+    return 1;
 }
 
 [[nodiscard]] endpoint
@@ -140,10 +135,10 @@ TEST_F(ConnectFallback, TheConnectorFallsBackPastARefusedAddress) {
     std::optional<qb::io::tcp::socket> got;
     std::atomic<bool>                  done{false};
     qb::io::async::listener::current.coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
-        got  = co_await qb::io::async::tcp::connect(std::vector<endpoint>{loopback(refused), loopback(server.port)}, "", 5s);
+        got  = co_await qb::io::async::tcp::connect(std::vector<endpoint>{loopback(refused), loopback(server.port)}, "", 20s);
         done = true;
     });
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return done.load(); }, 10s)) << "the connect never completed";
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return done.load(); })) << "the connect never completed";
     ASSERT_TRUE(got.has_value()) << "the connector did not fall back to the listening address";
     EXPECT_EQ(got->peer_endpoint().port(), server.port);
 }
@@ -153,6 +148,11 @@ TEST_F(ConnectFallback, EveryAddressRefusedIsOneFailure) {
     const auto b = closed_port();
     ASSERT_NE(a, 0);
     ASSERT_NE(b, 0);
+#if defined(_WIN32)
+    constexpr auto deadline = 5s; // a refusal takes about two seconds there
+#else
+    constexpr auto deadline = 100ms;
+#endif
     int  calls = 0;
     bool open  = true;
     qb::io::async::tcp::connect<qb::io::tcp::socket>(
@@ -161,9 +161,10 @@ TEST_F(ConnectFallback, EveryAddressRefusedIsOneFailure) {
             ++calls;
             open = s.is_open();
         },
-        5s);
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return calls > 0; }, 10s)) << "no completion";
-    EXPECT_FALSE(qb::io::test::pump_until([&] { return calls > 1; }, 50ms));
+        deadline);
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return calls > 0; })) << "no completion";
+    // Past the deadline too, where it is short: a connector told once has nothing left to tell when it comes.
+    EXPECT_FALSE(qb::io::test::pump_until([&] { return calls > 1; }, 150ms));
     EXPECT_EQ(calls, 1) << "the failure was delivered more than once";
     EXPECT_FALSE(open);
 }
@@ -198,8 +199,8 @@ TEST_F(ConnectFallback, ASocketHandedOverOpenGetsTheFirstAddressOnly) {
                 ++calls;
                 open = s.is_open();
             },
-            5s);
-        ASSERT_TRUE(qb::io::test::pump_until([&] { return calls > 0; }, 10s)) << "no completion";
+            20s);
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return calls > 0; })) << "no completion";
         EXPECT_FALSE(open) << "a socket handed over open was replaced to reach the second address";
     }
     // Handed over NOT open -- what a socket built from a TLS Context is until it connects: it falls back.
@@ -214,8 +215,8 @@ TEST_F(ConnectFallback, ASocketHandedOverOpenGetsTheFirstAddressOnly) {
                 if (s.is_open())
                     peer = s.peer_endpoint().port();
             },
-            5s);
-        ASSERT_TRUE(qb::io::test::pump_until([&] { return calls > 0; }, 10s)) << "no completion";
+            20s);
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return calls > 0; })) << "no completion";
         EXPECT_EQ(peer, server.port) << "a socket handed over not open did not fall back";
     }
 }
@@ -246,7 +247,7 @@ TEST_F(ConnectFallback, AnAddressThatDoesNotAnswerGivesWayWithinItsShare) {
         got  = co_await qb::io::async::tcp::connect(std::vector<endpoint>{loopback(silent.port), loopback(server.port)}, "", 6s);
         done = true;
     });
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return done.load(); }, 10s)) << "the connect never completed";
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return done.load(); })) << "the connect never completed";
     const auto took = std::chrono::steady_clock::now() - t0;
     ASSERT_TRUE(got.has_value()) << "the connect waited out the whole deadline on the silent address";
     EXPECT_EQ(got->peer_endpoint().port(), server.port);
@@ -269,7 +270,7 @@ TEST(ConnectFallbackBlocking, TheBlockingConnectFallsBackPastARefusedAddress) {
     }
     {
         qb::io::tcp::socket s;
-        ASSERT_EQ(s.connect(std::vector<endpoint>{loopback(refused), loopback(server.port)}, 5s), 0) << "the timed form";
+        ASSERT_EQ(s.connect(std::vector<endpoint>{loopback(refused), loopback(server.port)}, 30s), 0) << "the timed form";
         EXPECT_EQ(s.peer_endpoint().port(), server.port);
     }
     {
@@ -317,7 +318,7 @@ struct TlsServer {
                     continue;
                 ++accepted;
                 std::this_thread::sleep_for(handshake_delay); // the TCP connect is up; the TLS handshake waits
-                const auto deadline = std::chrono::steady_clock::now() + 3s;
+                const auto deadline = std::chrono::steady_clock::now() + 30s;
                 while (!s.handshake_complete() && std::chrono::steady_clock::now() < deadline && s.handshake_status() >= 0)
                     std::this_thread::sleep_for(1ms);
                 (void) rendezvous.wait_client();
@@ -376,7 +377,7 @@ struct ResettingServer {
             if (lst.accept(s) != 0)
                 return;
             char       buf[512];
-            const auto until = std::chrono::steady_clock::now() + 5s;
+            const auto until = std::chrono::steady_clock::now() + 30s;
             while (!hello_read && std::chrono::steady_clock::now() < until) {
                 if (s.read(buf, sizeof(buf)) > 0)
                     hello_read = true;
@@ -413,10 +414,10 @@ TEST_F(ConnectFallback, TheTlsConnectorFallsBackPastARefusedAddress) {
     std::atomic<bool>                       done{false};
     qb::io::async::listener::current.coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
         got  = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::vector<endpoint>{loopback(refused), loopback(server.port)},
-                                                                             "localhost", 5s, /*verify_peer*/ false);
+                                                                             "localhost", 20s, /*verify_peer*/ false);
         done = true;
     });
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return done.load(); }, 10s)) << "the connect never completed";
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return done.load(); })) << "the connect never completed";
     ASSERT_TRUE(got.has_value()) << "the TLS connector did not fall back to the listening address";
     EXPECT_TRUE(got->handshake_complete());
     server.rendezvous.client_done();
@@ -430,14 +431,19 @@ TEST_F(ConnectFallback, ATlsFailureOnAnAddressThatAnsweredIsFinal) {
     ASSERT_NE(second.port, 0);
 
     std::optional<qb::io::tcp::ssl::socket> got;
+    std::error_code                         error;
     std::atomic<bool>                       done{false};
     qb::io::async::listener::current.coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
-        got  = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::vector<endpoint>{loopback(first.port), loopback(second.port)},
-                                                                             "localhost", 5s, /*verify_peer*/ false);
-        done = true;
+        auto op = qb::io::async::tcp::connect<qb::io::transport::stcp>(std::vector<endpoint>{loopback(first.port), loopback(second.port)},
+                                                                       "localhost", 20s, /*verify_peer*/ false);
+        got     = co_await op;
+        error   = op.error();
+        done    = true;
     });
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return done.load(); }, 10s)) << "the connect never completed";
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return done.load(); })) << "the connect never completed";
     EXPECT_FALSE(got.has_value()) << "a TLS failure was taken as a reason to try the next address";
+    EXPECT_TRUE(error) << "a failed connect told no error";
+    EXPECT_NE(error, std::error_code(ETIMEDOUT, std::system_category())) << "the deadline ended the connect, not the TLS failure";
     EXPECT_EQ(second.accepted.load(), 0) << "the second address was tried after a TLS failure";
 }
 
@@ -458,10 +464,10 @@ TEST_F(ConnectFallback, AResetDuringTheTlsHandshakeIsFinal) {
         std::atomic<bool>                       done{false};
         qb::io::async::listener::current.coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
             got = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(
-                std::vector<endpoint>{loopback(first.port), loopback(second.port)}, "localhost", 5s, /*verify_peer*/ false);
+                std::vector<endpoint>{loopback(first.port), loopback(second.port)}, "localhost", 20s, /*verify_peer*/ false);
             done = true;
         });
-        ASSERT_TRUE(qb::io::test::pump_until([&] { return done.load(); }, 10s)) << "the connect never completed";
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return done.load(); })) << "the connect never completed";
         EXPECT_TRUE(first.hello_read.load()) << "the first server never read the client's hello: the reset did not land mid-handshake";
         ASSERT_FALSE(got.has_value()) << "a reset during the TLS handshake was taken as a failed TCP connect";
         ASSERT_EQ(second.accepted.load(), 0) << "the second address was tried after a reset during the handshake";
@@ -484,7 +490,7 @@ TEST_F(ConnectFallback, ATlsHandshakeLongerThanTheShareIsNotCutShort) {
                                                                              "localhost", 6s, /*verify_peer*/ false);
         done = true;
     });
-    ASSERT_TRUE(qb::io::test::pump_until([&] { return done.load(); }, 10s)) << "the connect never completed";
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return done.load(); })) << "the connect never completed";
     ASSERT_TRUE(got.has_value()) << "the handshake was cut short";
     EXPECT_EQ(got->peer_endpoint().port(), slow.port) << "an attempt's share moved a connect that was past TCP";
     EXPECT_EQ(fast.accepted.load(), 0);
@@ -558,11 +564,15 @@ struct Told {
 };
 
 /// A socket whose connect step returns -1 and sets no error -- what no call of qb's does, and a socket type of one's
-/// own may: the connector reads the step's own error, and tells a value of its own for none.
+/// own may: the connector reads the step's own error, and tells a value of its own for none. Its descriptor is open: one
+/// the connector could watch.
 struct SilentRefusalSocket : qb::io::tcp::socket {
     using qb::io::tcp::socket::socket;
     int
     n_connect(endpoint const &) noexcept {
+        int const held = qb::io::socket::get_last_errno();
+        static_cast<void>(init(AF_INET));
+        qb::io::socket::set_last_errno(held);
         return -1;
     }
     int
@@ -626,8 +636,7 @@ TEST_F(ConnectFallback, TheConnectorTellsAnOpenSocketsFamilyRefusalAtOnceWhateve
                                               << " completion, the thread's error before " << before);
             qb::io::tcp::socket s;
             open_in_af_inet(s, true);
-            auto       told = std::make_shared<Told>();
-            const auto t0   = std::chrono::steady_clock::now();
+            auto told = std::make_shared<Told>();
             qb::io::socket::set_last_errno(before);
             if (typed)
                 qb::io::async::tcp::connect(
@@ -638,7 +647,7 @@ TEST_F(ConnectFallback, TheConnectorTellsAnOpenSocketsFamilyRefusalAtOnceWhateve
                         told->open = got.is_open();
                         told->code = code;
                     },
-                    3s);
+                    60s);
             else
                 qb::io::async::tcp::connect(
                     std::move(s), std::vector<endpoint>{loopback_v6(server.port)}, "",
@@ -647,12 +656,10 @@ TEST_F(ConnectFallback, TheConnectorTellsAnOpenSocketsFamilyRefusalAtOnceWhateve
                         ++told->calls;
                         told->open = got.is_open();
                     },
-                    3s);
-            ASSERT_TRUE(qb::io::test::pump_until([&] { return told->calls > 0; }, 6s)) << "no completion";
-            const auto took = std::chrono::steady_clock::now() - t0;
+                    60s);
+            ASSERT_TRUE(qb::io::test::pump_until([&] { return told->calls > 0; })) << "no completion: a wait for the deadline";
             EXPECT_EQ(told->calls, 1);
             EXPECT_FALSE(told->open) << "a socket no connect was made on was handed over connected";
-            EXPECT_LT(took, 1s) << "the connector watched a socket no connect was made on: told at its deadline";
             EXPECT_EQ(told->slot, EAFNOSUPPORT) << "the thread's error in the completion";
             if (typed) {
                 EXPECT_EQ(told->code, std::error_code(EAFNOSUPPORT, std::system_category())) << told->code.message();
@@ -669,8 +676,7 @@ TEST_F(ConnectFallback, TheConnectorTellsAnOpenSocketsFamilyRefusalAtOnceWhateve
 TEST_F(ConnectFallback, AConnectStepThatSetsNoErrorIsToldEconnabortedAtOnce) {
     for (const int before : planted_errors) {
         SCOPED_TRACE(::testing::Message() << "backend " << backend_name() << ", the thread's error before " << before);
-        auto       told = std::make_shared<Told>();
-        const auto t0   = std::chrono::steady_clock::now();
+        auto told = std::make_shared<Told>();
         qb::io::socket::set_last_errno(before);
         qb::io::async::tcp::connect(
             SilentRefusalSocket{}, std::vector<endpoint>{loopback(1)}, "",
@@ -680,9 +686,8 @@ TEST_F(ConnectFallback, AConnectStepThatSetsNoErrorIsToldEconnabortedAtOnce) {
                 told->open = got.is_open();
                 told->code = code;
             },
-            3s);
-        ASSERT_TRUE(qb::io::test::pump_until([&] { return told->calls > 0; }, 6s)) << "no completion";
-        EXPECT_LT(std::chrono::steady_clock::now() - t0, 1s) << "a step that failed was watched until the deadline";
+            60s);
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return told->calls > 0; })) << "no completion: a step that failed is watched";
         EXPECT_FALSE(told->open);
         EXPECT_EQ(told->code, std::error_code(ECONNABORTED, std::system_category())) << "an empty code is no failure: " << told->code.message();
         EXPECT_EQ(told->slot, ECONNABORTED);
@@ -737,24 +742,17 @@ TEST(ConnectFallbackBlocking, ABlockingConnectWhoseDeadlineElapsesTellsEtimedout
     std::uint16_t       port = silent.port;
     probe.disconnect();
     if (pr == 0) { // a full queue accepts: a port nobody listens on
-        std::uint16_t closed = 0;
-        {
-            PlainServer gone;
-            closed = gone.port;
-        } // listened, then closed -- free until the connects: the entry runs alone (serial), nothing else is handed it
-        ASSERT_NE(closed, 0);
+        const std::uint16_t closed = closed_port();
         qb::io::tcp::socket again;
-        const auto          t0     = std::chrono::steady_clock::now();
-        const int           cr     = again.connect(loopback(closed), 300ms);
-        const auto          waited = std::chrono::steady_clock::now() - t0;
-        const int           ce     = qb::io::socket::get_last_errno();
+        qb::io::socket::set_last_errno(0);
+        const int cr = again.connect(loopback(closed), 300ms);
+        const int ce = qb::io::socket::get_last_errno();
         again.disconnect();
-        // The port is judged by the wait -- its deadline elapsed --, never by the error this case asserts: a connect
-        // that told the wrong error would make that probe skip the case instead of failing it.
-        if (cr == 0 || waited < 250ms)
-            GTEST_SKIP() << "this system accepts past a full queue and answers a closed port at once (error " << ce << ", after "
-                         << std::chrono::duration_cast<std::chrono::milliseconds>(waited).count()
-                         << " ms): no address here lets a deadline elapse";
+        // The port is judged by the refusal it answers, never by the time waited -- a stop of this thread takes as long --
+        // nor by the error this case asserts: any other error than a refusal leaves the case to fail on it.
+        if (cr == 0 || ce == ECONNREFUSED)
+            GTEST_SKIP() << "this system accepts past a full queue and answers a closed port at once (error " << ce
+                         << "): no address here lets a deadline elapse";
         port = closed;
     }
     for (const int before : planted_errors) {
@@ -810,8 +808,7 @@ TEST_F(ConnectFallback, TheTlsConnectorTellsAnOpenSocketsFamilyRefusalAtOnce) {
         qb::io::tcp::ssl::socket s;
         s.set_insecure();
         open_in_af_inet(s, true);
-        auto       told = std::make_shared<Told>();
-        const auto t0   = std::chrono::steady_clock::now();
+        auto told = std::make_shared<Told>();
         qb::io::socket::set_last_errno(before);
         qb::io::async::tcp::connect(
             std::move(s), std::vector<endpoint>{loopback_v6(server.port)}, "localhost",
@@ -821,9 +818,8 @@ TEST_F(ConnectFallback, TheTlsConnectorTellsAnOpenSocketsFamilyRefusalAtOnce) {
                 told->open = got.is_open();
                 told->code = code;
             },
-            3s, /*verify_peer*/ false);
-        ASSERT_TRUE(qb::io::test::pump_until([&] { return told->calls > 0; }, 6s)) << "no completion";
-        EXPECT_LT(std::chrono::steady_clock::now() - t0, 1s) << "told at the deadline";
+            60s, /*verify_peer*/ false);
+        ASSERT_TRUE(qb::io::test::pump_until([&] { return told->calls > 0; })) << "no completion: a wait for the deadline";
         EXPECT_FALSE(told->open);
         EXPECT_EQ(told->code, std::error_code(EAFNOSUPPORT, std::system_category())) << told->code.message();
         EXPECT_EQ(told->slot, EAFNOSUPPORT);

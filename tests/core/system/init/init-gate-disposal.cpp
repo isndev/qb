@@ -46,9 +46,14 @@
 #include <qb/core/patterns/request.h>
 #include <qb/main.h>
 
+#include "../../shared/InitFixtures.h"
+
 using namespace std::chrono_literals;
 
 namespace {
+
+// An init waits here for a condition, however slow the host: the bound on an init is init-deadline.cpp's subject.
+[[maybe_unused]] const qb::test::ScopedDeadline kInitsMayTakeLong{600'000'000'000ull};
 
 // ---------------------------------------------------------------------------
 // A payload that owns heap and counts live instances. Copy ctor is user-declared, which
@@ -125,7 +130,7 @@ public:
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<Exchange>(*this);
-        auto reply = co_await qb::ask(context(), _peer, Exchange{}, 2s);
+        auto reply = co_await qb::ask(context(), _peer, Exchange{}, 60s);
         g_ask_answer.store(reply.answer, std::memory_order_relaxed);
         g_ask_ok.store(true, std::memory_order_relaxed);
         kill();
@@ -170,7 +175,7 @@ public:
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<Exchange>(*this);
-        auto r = co_await qb::ask(context(), _peer, Exchange{}, 5s);
+        auto r = co_await qb::ask(context(), _peer, Exchange{}, 60s);
         if (r.answer == 4242)
             g_fanout_done.fetch_add(1, std::memory_order_relaxed);
         kill();
@@ -237,7 +242,7 @@ public:
     onInit() override {
         registerEvent<Exchange>(*this);
         registerEvent<EarlyEvent>(*this);
-        static_cast<void>(co_await qb::ask(context(), _peer, Exchange{}, 2s));
+        static_cast<void>(co_await qb::ask(context(), _peer, Exchange{}, 60s));
         co_return true;
     }
     void

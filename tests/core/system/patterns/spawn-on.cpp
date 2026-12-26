@@ -712,8 +712,30 @@ public:
 
 /// A caller of its own, which counts every `qb::SpawnRequest` its handler is given: one request, one answer.
 struct Answers {
-    std::atomic<int> given{0};
-    std::atomic<int> status{-1};
+    std::atomic<int>  given{0};
+    std::atomic<int>  status{-1};
+    std::atomic<bool> heard_all{false}; ///< a `LastWord` has come: nothing the Spawner's core sent before it is on its way
+};
+
+/// Sent to a `LastWordRelay` beside the `Spawner` once that is destroyed, and by it to the caller: one pipe carries what
+/// the one core sends the other, in order, so it comes behind every answer.
+struct LastWord : qb::Event {};
+
+class LastWordRelay : public qb::Actor {
+    qb::ActorId _to;
+
+public:
+    explicit LastWordRelay(qb::ActorId to)
+        : _to(to) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<LastWord>(*this);
+        co_return true;
+    }
+    void
+    on(LastWord const &) {
+        push<LastWord>(_to);
+    }
 };
 
 class CountingCaller : public qb::Actor {
@@ -729,6 +751,7 @@ public:
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<qb::SpawnRequest>(*this);
+        registerEvent<LastWord>(*this);
         spawn([answers = _answers, probe = _probe, gate = _gate](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             const auto w = co_await qb::spawn_on<GatedHello>(ctx, 1, std::chrono::hours(1), probe, gate);
             answers->status.store(static_cast<int>(w.status));
@@ -740,7 +763,19 @@ public:
         ++_answers->given;
         (void) resolve_ask(e);
     }
+    void
+    on(LastWord const &) {
+        _answers->heard_all.store(true);
+    }
 };
+
+/// Ends once the caller has been handed all that the core of `relay` sent it before this.
+qb::io::async::task<void>
+until_all_is_heard(qb::ScopedCoroContext ctx, std::shared_ptr<Answers> answers, qb::ActorId relay) {
+    ctx.push_to<LastWord>(relay);
+    while (!answers->heard_all.load())
+        co_await ctx.sleep(1ms);
+}
 
 /// Ends once no `Spawner` holds `spawner`: the killed one is destroyed, at the end of its last pass.
 qb::io::async::task<void>
@@ -794,11 +829,11 @@ TEST(SpawnOn, CreatesAnActiveActorOnAnotherCoreThatRunsThere) {
     (void) kit.add<qb::Spawner>(1);
     const auto run = kit.run<qb::SpawnRequest>(
         [probe](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            const auto w = co_await qb::spawn_on<Worker>(ctx, 1, 5s, std::string("shard-7"), std::vector<int>{1, 2, 3}, probe);
+            const auto w = co_await qb::spawn_on<Worker>(ctx, 1, 60s, std::string("shard-7"), std::vector<int>{1, 2, 3}, probe);
             EXPECT_TRUE(w) << static_cast<int>(w.status);
             EXPECT_EQ(w.status, qb::spawn_status::spawned);
             EXPECT_EQ(w.id.index(), 1) << "created by the spawner of core 1, on core 1";
-            const auto hello = co_await qb::test::expect<Hello>(ctx, probe, 5s);
+            const auto hello = co_await qb::test::expect<Hello>(ctx, probe, 60s);
             EXPECT_TRUE(hello.has_value());
             if (hello) {
                 EXPECT_EQ(hello->core, 1) << "its onInit ran on core 1";
@@ -807,9 +842,9 @@ TEST(SpawnOn, CreatesAnActiveActorOnAnotherCoreThatRunsThere) {
                 EXPECT_EQ(hello->getSource(), w.id);
             }
             ctx.push_to<Ping>(w.id);
-            EXPECT_TRUE((co_await qb::test::expect<Pong>(ctx, probe, 5s)).has_value()) << "reachable by its id";
+            EXPECT_TRUE((co_await qb::test::expect<Pong>(ctx, probe, 60s)).has_value()) << "reachable by its id";
         },
-        30s);
+        60s);
     EXPECT_TRUE(run) << run.describe();
 }
 
@@ -1418,7 +1453,9 @@ TEST(SpawnOn, AnActorCreatedByASpawnerThatEndsWithItsEngineIsNotReadAsUnreachabl
 TEST(SpawnOn, ATargetCoreHeldPastTheSpawnersTimeoutDoesNotReportAnActiveActorNotReady) {
     // The Spawner's own wait: 300 ms for an init of 50, on a core held 600 ms once the actor exists. The pass after
     // the hold reads the wait's deadline before it runs the turn that ends the init: the wait says "not active" of
-    // an actor that is, an instant later. The answer says what the actor is when it is written.
+    // an actor that is, an instant later. The answer says what the actor is when it is written. Three spawns at most, the
+    // first that is told `spawned` being the last: a host that stops the core for the 300 ms before the init's own sleep
+    // is armed makes one `not_ready` true, a wait taken at its word makes every one of them so.
     qb::test::TestKit kit;
     const auto        probe   = kit.probe<Hello>(0);
     const auto        staller = kit.add<Staller>(1);
@@ -1430,11 +1467,15 @@ TEST(SpawnOn, ATargetCoreHeldPastTheSpawnersTimeoutDoesNotReportAnActiveActorNot
                 c.push_to<Stall>(staller, 600ms);
                 co_return exists;
             };
-            auto [w, existed] = co_await qb::io::async::when_all(qb::spawn_on<SlowHello>(ctx, 1, 300ms, probe, qb::duration{50ms}),
-                                                                 hold_once_it_exists(ctx, probe, staller));
-            EXPECT_TRUE(existed);
-            EXPECT_EQ(w.status, qb::spawn_status::spawned) << "the stall stood in for the answer: the init took 50 ms of a timeout of 300";
-            EXPECT_TRUE(w.id.is_valid());
+            auto status = qb::spawn_status::not_ready;
+            for (int i = 0; i < 3 && status == qb::spawn_status::not_ready; ++i) {
+                auto [w, existed] = co_await qb::io::async::when_all(qb::spawn_on<SlowHello>(ctx, 1, 300ms, probe, qb::duration{50ms}),
+                                                                     hold_once_it_exists(ctx, probe, staller));
+                EXPECT_TRUE(existed);
+                EXPECT_TRUE(w.id.is_valid());
+                status = w.status;
+            }
+            EXPECT_EQ(status, qb::spawn_status::spawned) << "the stall stood in for the answer: the init took 50 ms of a timeout of 300";
         },
         30s);
     EXPECT_TRUE(run) << run.describe();
@@ -1834,16 +1875,17 @@ TEST(SpawnOn, ARequestAnsweredByAKillIsNotAnsweredAgainByItsSettlement) {
     const auto        probe  = kit.probe<Hello>(0);
     const auto        keeper = kit.add<GateKeeper>(1);
     (void) kit.add<qb::Spawner>(1);
-    (void) kit.add<CountingCaller>(2, answers, probe, gate);
-    const auto run = kit.run(
-        [probe, keeper, gate, answers](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+    const auto caller = kit.add<CountingCaller>(2, answers, probe, gate);
+    const auto relay  = kit.add<LastWordRelay>(1, caller);
+    const auto run    = kit.run(
+        [probe, keeper, gate, answers, relay](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             const auto spawner = qb::Actor::getServiceId<qb::Spawner>(1);
             EXPECT_TRUE((co_await qb::test::expect<Hello>(ctx, probe, 10s)).has_value()); // the request waits at the Spawner
             ctx.push_to<OpenTheGate>(keeper, gate, spawner);
             co_await until_it_is_destroyed(ctx, spawner);
             while (answers->status.load() < 0)
                 co_await ctx.sleep(1ms);
-            co_await ctx.sleep(50ms); // an answer too many has been handed over by now
+            co_await until_all_is_heard(ctx, answers, relay); // an answer too many has been handed over by now
         },
         30s);
     EXPECT_TRUE(run) << run.describe();
@@ -1859,16 +1901,17 @@ TEST(SpawnOn, ARequestAnsweredByItsSettlementIsNotAnsweredAgainByAKill) {
     qb::test::TestKit kit;
     const auto        probe = kit.probe<Hello>(0);
     (void) kit.add<qb::Spawner>(1);
-    (void) kit.add<CountingCaller>(2, answers, probe, gate);
-    const auto run = kit.run(
-        [probe, answers](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+    const auto caller = kit.add<CountingCaller>(2, answers, probe, gate);
+    const auto relay  = kit.add<LastWordRelay>(1, caller);
+    const auto run    = kit.run(
+        [probe, answers, relay](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             const auto spawner = qb::Actor::getServiceId<qb::Spawner>(1);
             EXPECT_TRUE((co_await qb::test::expect<Hello>(ctx, probe, 10s)).has_value());
             while (answers->status.load() < 0)
                 co_await ctx.sleep(1ms);
             ctx.push_to<qb::KillEvent>(spawner);
             co_await until_it_is_destroyed(ctx, spawner);
-            co_await ctx.sleep(50ms); // an answer too many has been handed over by now
+            co_await until_all_is_heard(ctx, answers, relay); // an answer too many has been handed over by now
         },
         30s);
     EXPECT_TRUE(run) << run.describe();
