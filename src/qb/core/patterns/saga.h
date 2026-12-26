@@ -45,6 +45,9 @@ namespace qb {
 class SagaScope {
     std::vector<std::function<qb::io::async::task<void>()>> _compensations;
 
+    template <typename Body>
+    friend qb::io::async::task<void> run_saga(qb::ScopedCoroContext ctx, Body body);
+
 public:
     /**
      * @brief Register a compensation to undo the step that just succeeded.
@@ -66,8 +69,8 @@ public:
     /**
      * @brief Run all registered compensations in reverse order, then clear them.
      * @details Best-effort: an exception from one compensation is contained -- logged at WARN with its `what()`
-     *          (until 3.4: dropped without a word) -- so the remaining rollbacks still run. Invoked automatically by
-     *          `run_saga` on failure.
+     *          (until 3.4: dropped without a word) -- so the remaining rollbacks still run. `run_saga` does the same by
+     *          itself on failure.
      * @note Cancellation-aware: if a compensation throws `cancelled_error` (the actor is being
      *       killed), the rollback **stops** rather than spinning through the remaining
      *       compensations — every subsequent one would immediately re-throw `cancelled_error`
@@ -78,8 +81,7 @@ public:
     qb::io::async::task<void>
     compensate() {
         while (!_compensations.empty()) {
-            auto comp = std::move(_compensations.back());
-            _compensations.pop_back();
+            auto comp = take_last();
             try {
                 co_await comp();
             } catch (const qb::io::async::cancelled_error &) {
@@ -93,6 +95,14 @@ public:
     }
 
 private:
+    /// The compensation registered last, off the stack: it runs once. There is one.
+    [[nodiscard]] std::function<qb::io::async::task<void>()>
+    take_last() noexcept {
+        auto comp = std::move(_compensations.back());
+        _compensations.pop_back();
+        return comp;
+    }
+
     /// The line a compensation that threw leaves, with its `what()`; called from a `catch` only. Such a line
     /// throws nothing (Huly QB-1283): nothing leaves the rollback.
     static void
@@ -146,8 +156,18 @@ run_saga(qb::ScopedCoroContext ctx, Body body) {
         // `co_await` is illegal inside a catch handler, so capture and leave it.
         failure = std::current_exception();
     }
-    // Non-cancellation failure: roll back the registered steps, then propagate.
-    co_await saga.compensate();
+    // Non-cancellation failure: roll back the registered steps, then propagate. What compensate() does, in this frame:
+    // refused the memory of its own, the caller heard of that and not of the step, and nothing was undone (Huly QB-1284).
+    while (!saga._compensations.empty()) {
+        auto comp = saga.take_last();
+        try {
+            co_await comp();
+        } catch (const qb::io::async::cancelled_error &) {
+            break;
+        } catch (...) {
+            SagaScope::log_failed_compensation();
+        }
+    }
     std::rethrow_exception(failure);
 }
 

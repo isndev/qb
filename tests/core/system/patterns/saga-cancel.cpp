@@ -40,13 +40,18 @@
 #include <qb/core/patterns.h>
 #include <qb/main.h>
 #include <qb/io/async.h>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <coroutine>
+#include <cstddef>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <thread>
 
 #include "../../../io/shared/own_log.h"
+#include "qb_test_global_allocation.h"
 
 using namespace qb;
 using namespace std::chrono_literals;
@@ -212,4 +217,92 @@ TEST(SagaCompensation, ACompensationThatThrowsIsLoggedAndTheRollbackGoesOn) {
     auto const text = log.drained();
     EXPECT_NE(text.find("[qb-core] a saga's compensation threw: qb1283-saga-tag -- the rollback goes on"), std::string::npos) << text;
 #endif
+}
+
+// ===========================================================================
+// The rollback asks for no memory of its own before it undoes the first step: refused it, the caller heard std::bad_alloc
+// in place of the step's failure, and nothing was undone (Huly QB-1284).
+// ===========================================================================
+namespace saga_cancel_test {
+thread_local bool refuse = false; ///< this thread's next allocation is refused, once
+struct StepFailed {};
+/// A suspension that resumes at once: what is alive across it is in the frame.
+struct crossed {
+    [[nodiscard]] bool
+    await_ready() const noexcept {
+        return false;
+    }
+    bool
+    await_suspend(std::coroutine_handle<>) const noexcept {
+        return false;
+    }
+    void
+    await_resume() const noexcept {}
+};
+/// Larger than any coroutine frame that is kept for the next one (4 KiB): the frame that holds one goes back to the allocator.
+struct room {
+    std::array<unsigned char, 8192> bytes{};
+};
+} // namespace saga_cancel_test
+
+bool
+qb::test::global_allocation::admit(std::size_t) noexcept {
+    return !std::exchange(saga_cancel_test::refuse, false);
+}
+
+class SagasRolledBack : public qb::Actor {
+public:
+    static constexpr int count   = 64; ///< each rollback held on its first undo: its frames are given back to no other
+    static inline int    undone  = 0;
+    static inline int    refused = 0;
+    static inline int    told    = 0; ///< the step's own failure heard
+
+    qb::io::async::task<bool>
+    onInit() override {
+        for (int i = 0; i < count; ++i)
+            spawn([](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+                try {
+                    co_await qb::run_saga(ctx, [](qb::ScopedCoroContext c, qb::SagaScope &saga) -> qb::io::async::task<void> {
+                        saga.on_compensate([c]() mutable {
+                            refused += !std::exchange(saga_cancel_test::refuse, false);
+                            ++undone;
+                            return c.sleep(60s); // until the kill
+                        });
+                        saga_cancel_test::room held;
+                        held.bytes[static_cast<std::size_t>(undone)] = 1;
+                        co_await saga_cancel_test::crossed{};
+                        if (held.bytes[static_cast<std::size_t>(undone)] == 1) {
+                            saga_cancel_test::refuse = true;
+                            throw saga_cancel_test::StepFailed{};
+                        }
+                    });
+                } catch (saga_cancel_test::StepFailed const &) {
+                    ++told;
+                } catch (...) {
+                    saga_cancel_test::refuse = false;
+                }
+            });
+        spawn([this](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+            co_await ctx.sleep(5ms);
+            kill();
+        });
+        co_return true;
+    }
+};
+
+TEST(SagaCompensation, TheRollbackAsksForNoMemoryBeforeItUndoes) {
+    if (!qb::test::global_allocation::replaced)
+        GTEST_SKIP() << "this sanitizer's runtime defines every global allocation form: none is replaced, none refused";
+#if defined(_MSC_VER) && defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+    GTEST_SKIP() << "MSVC's debug standard library: an injected failure terminates inside it";
+#endif
+    SagasRolledBack::undone = SagasRolledBack::refused = SagasRolledBack::told = 0;
+    qb::Main main;
+    main.addActor<SagasRolledBack>(0);
+    main.start(false);
+    main.join();
+    EXPECT_FALSE(main.hasError());
+    EXPECT_EQ(SagasRolledBack::undone, SagasRolledBack::count);
+    EXPECT_EQ(SagasRolledBack::refused, 0) << "an allocation between the step's failure and its undo";
+    EXPECT_EQ(SagasRolledBack::told, SagasRolledBack::count) << "another failure was told in place of the step's";
 }
