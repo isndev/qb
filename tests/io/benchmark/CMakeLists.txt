@@ -55,6 +55,7 @@ qbio_bench(transport    tcp-loopback-echo)
 qbio_bench(crypto       crypto-extras              ssl)
 qbio_bench(session      session-json               ssl)
 qbio_bench(transport    async-bases-framing)
+qbio_bench(transport    udp-loopback-answer)
 
 # These two benchmarks reuse the gtest-based shared fixtures (shared/loopback_fixture.h,
 # shared/scripted_stream_transport.h), so they need GoogleTest's headers on the include path.

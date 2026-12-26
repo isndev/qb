@@ -1753,7 +1753,10 @@ policy.
   Nor does `publish(ptr, n)`: write `publish() << text << n`, or `qb::io::transport::udp::publish(ptr, n)`. A class over
   an async base and the transport adds `using io<_Derived>::publish;`. Keep `co_await` and a nested `run()` out of it.
   On the raw `out()`, `write()`, a read that delivers, another destination, a `publish_to()` that queues and `close()`
-  end the datagram; `dropped_writes()` counts a refused build. See `readme/3_qb_io/transports.md`.
+  end the datagram; `dropped_writes()` counts a refused build. See `readme/3_qb_io/transports.md`. Reading a request and
+  answering it with one `*this << x` costs 921 instructions against 1 042 in 3.3.0 (g++ 14, x86-64), 52 of them the two
+  reads of `std::uncaught_exceptions()` that tell how the expression ends; in two statements, 1 322 against 1 197, for
+  two datagrams. `publish_to()` then `ready_to_write()` reads none of it and costs 823 (Huly QB-1345).
 
 - **The pace of a datagram object: its queue no longer grows with its requests, and its last answers leave (Huly
   QB-1284).** A write pass now sends up to 64 of the queued datagrams, where 3.3.0 sent one: what a handler queues
