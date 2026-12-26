@@ -4,7 +4,7 @@ framework template must have LINKAGE. Anonymous namespace is not it.
 
 WHY THIS EXISTS
 ---------------
-`qbm::http::ws::coro_session<Self, Server>` spawns its receive loop by handing a lambda to
+Until 3.4 `qbm::http::ws::coro_session<Self, Server>` spawned its receive loop by handing a lambda to
 `qb::io::async::CoroutineScheduler::spawn()`. The scheduler moves that callable into the
 frame of `invoke_owned_<F>` (qb/src/qb/io/async/coroutine/scheduler.h), so a class DEFINED
 IN A QB HEADER ends up with a field whose type is the closure. When `Self`/`Server` are
@@ -80,10 +80,16 @@ qbm/http/src`, that found THREE — `async_stream` (qb/src/qb/io/async/coroutine
 38ea6392) made `async_stream::debounce()`'s producer the named coroutine
 `debounce_produce_task` instead of a lambda spawned in place, so `async_stream` spawns no
 lambda and left the derived set — exactly what deriving the set is for; the negative
-control keeps that shape ALLOWED. One carrier is still qb's own (`batcher`), which is why
-the qb tree is scanned and not only the module that owns the diagnosed file. The run PRINTS
-what it found — a carrier set that silently empties is the vacuity this guard would
-otherwise die of, so an empty set is a hard failure.
+control keeps that shape ALLOWED. Since 3.4 it finds NONE: `batcher` and `coro_session` spawn
+a named coroutine too (`end_of_window()`, `run_to_its_end()`), whose frame is made in the call.
+The rule stays for the next class template that spawns a lambda in place, and for a fixture
+that outlives a change of its carrier.
+
+An empty set is therefore an answer, and a scan that broke gives the same one. Two things tell
+them apart, on every run: the derivation is first held to SELF_CHECK, a source with one carrier
+among three shapes that are none, and each framework root has a floor of class templates READ
+(`--framework <dir>:MIN`, 1 without it). A run that fails either is a hard stop. The run PRINTS
+what it found and how many it read.
 
 WHAT IT DELIBERATELY DOES NOT CATCH
 -----------------------------------
@@ -105,7 +111,7 @@ region scanner reports as itself rather than as "no findings".
 USAGE
 -----
     ./scripts/check-coro-fixture-linkage.py                       # qb alone, from the qb root
-    ./scripts/check-coro-fixture-linkage.py --framework qb/src --framework qbm/http/src \
+    ./scripts/check-coro-fixture-linkage.py --framework qb/src:220 --framework qbm/http/src:75 \
         qb/tests:240 qbm/http/tests:125 qbm/pgsql/tests:41 qbm/redis/tests:48 examples:138
 
 Exit status: 0 clean, 1 findings, 2 usage/IO error.
@@ -248,34 +254,53 @@ def walk(root: str, suffixes: tuple[str, ...]):
                 yield os.path.join(dirpath, fn)
 
 
-def find_carriers(framework_roots: list[str]) -> dict[str, str]:
-    """Class templates whose body spawns a lambda. name -> where it was found."""
+# One carrier, and three shapes that are none: a named coroutine, a comment, a class that is no template.
+SELF_CHECK = """
+template <typename Self, typename Server>
+class spawns_a_lambda : public base<Self> {
+    void start() { scheduler().spawn([self = self_ptr()]() -> task<void> { co_await self->run(); }); }
+};
+template <typename Self>
+class spawns_a_named_coroutine {
+    void start() { scheduler().spawn(run_to_its_end(self_ptr())); }
+};
+// template <typename T> class named_in_a_comment { void start() { spawn([] {}); } };
+class is_no_template {
+    void start() { scheduler().spawn([]() -> task<void> { co_return; }); }
+};
+"""
+
+
+def class_templates(src: str):
+    """(name, line, whether its body spawns a lambda) of every class template @p src defines, comments blanked."""
+    for m in CLASS_TEMPLATE_RE.finditer(src):
+        end_params = match_angle(src, m.end() - 1)
+        if end_params < 0:
+            continue
+        head = CLASS_HEAD_RE.match(src, end_params) or CLASS_HEAD_RE.search(src, end_params, end_params + 200)
+        if not head:
+            continue
+        body = src.find("{", head.end() - 1)
+        if body < 0:
+            continue
+        close = match_brace(src, body)
+        yield head.group(1), src.count("\n", 0, head.start()) + 1, bool(SPAWN_LAMBDA_RE.search(src, body, close))
+
+
+def find_carriers(root: str) -> tuple[dict[str, str], int]:
+    """The class templates under @p root whose body spawns a lambda, name -> where, and how many class templates were read."""
     carriers: dict[str, str] = {}
-    for root in framework_roots:
-        for path in walk(root, FRAMEWORK_SUFFIXES):
-            try:
-                src = strip_comments(open(path, encoding="utf-8", errors="replace").read())
-            except OSError:
-                continue
-            if not SPAWN_LAMBDA_RE.search(src):
-                continue
-            for m in CLASS_TEMPLATE_RE.finditer(src):
-                end_params = match_angle(src, m.end() - 1)
-                if end_params < 0:
-                    continue
-                head = CLASS_HEAD_RE.match(src, end_params) or CLASS_HEAD_RE.search(
-                    src, end_params, end_params + 200
-                )
-                if not head:
-                    continue
-                body = src.find("{", head.end() - 1)
-                if body < 0:
-                    continue
-                close = match_brace(src, body)
-                if SPAWN_LAMBDA_RE.search(src, body, close):
-                    line = src.count("\n", 0, head.start()) + 1
-                    carriers.setdefault(head.group(1), f"{path}:{line}")
-    return carriers
+    read = 0
+    for path in walk(root, FRAMEWORK_SUFFIXES):
+        try:
+            src = strip_comments(open(path, encoding="utf-8", errors="replace").read())
+        except OSError:
+            continue
+        for name, line, spawns in class_templates(src):
+            read += 1
+            if spawns:
+                carriers.setdefault(name, f"{path}:{line}")
+    return carriers, read
 
 
 def anon_regions(src: str) -> list[tuple[int, int]]:
@@ -327,12 +352,12 @@ def check_file(path: str, carriers: dict[str, str]) -> tuple[list[str], int]:
 
 def default_args() -> list[str]:
     qb_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return ["--framework", os.path.join(qb_root, "src"), f"{os.path.join(qb_root, 'tests')}:240"]
+    return ["--framework", f"{os.path.join(qb_root, 'src')}:220", f"{os.path.join(qb_root, 'tests')}:240"]
 
 
 def main() -> int:
     argv = sys.argv[1:] or default_args()
-    framework_roots: list[str] = []
+    framework_roots: list[tuple[str, int]] = []
     specs: list[str] = []
     min_anon = 1
     i = 0
@@ -343,7 +368,8 @@ def main() -> int:
             if i >= len(argv):
                 print("usage error: --framework needs a directory", file=sys.stderr)
                 return 2
-            framework_roots.append(argv[i])
+            floor_of = re.fullmatch(r"(.+):(\d+)", argv[i])
+            framework_roots.append((floor_of.group(1), int(floor_of.group(2))) if floor_of else (argv[i], 1))
         elif a.startswith("--min-anon="):
             min_anon = int(a.split("=", 1)[1])
         elif a.startswith("--"):
@@ -356,23 +382,31 @@ def main() -> int:
     if not framework_roots:
         print("usage error: at least one --framework <dir> is required", file=sys.stderr)
         return 2
-    for r in framework_roots + [s.rsplit(":", 1)[0] for s in specs]:
+    for r in [root for root, _ in framework_roots] + [s.rsplit(":", 1)[0] for s in specs]:
         if not os.path.isdir(r):
             print(f"::error::no such root: {r}", file=sys.stderr)
             return 2
 
-    carriers = find_carriers(framework_roots)
-    if not carriers:
+    known = {name for name, _, spawns in class_templates(strip_comments(SELF_CHECK)) if spawns}
+    if known != {"spawns_a_lambda"}:
         print(
-            "::error::no coroutine-spawning class template found in "
-            f"{', '.join(framework_roots)} — this guard would pass vacuously. Either the "
-            "framework changed shape or the scan broke; refusing to report a green.",
+            f"::error::the derivation finds {sorted(known)} in its own sample, which holds one coroutine-spawning class "
+            "template: the scan broke, so what it says of the framework would be vacuous.",
             file=sys.stderr,
         )
         return 2
+    carriers: dict[str, str] = {}
     print("carriers (class templates that spawn a lambda into a coroutine frame):")
-    for name in sorted(carriers):
-        print(f"  {name}  <- {carriers[name]}")
+    for root, floor in framework_roots:
+        found, read = find_carriers(root)
+        for name in sorted(found):
+            print(f"  {name}  <- {found[name]}")
+            carriers.setdefault(name, found[name])
+        print(f"  {root}: {read} class templates read (floor {floor}), {len(found)} of them a carrier")
+        if read < floor:
+            print(f"::error::{root}: {read} class templates read, below its floor of {floor}: the scan does not read this "
+                  "framework, and an empty carrier set would be vacuous.", file=sys.stderr)
+            return 2
 
     findings: list[str] = []
     total_visited = 0
