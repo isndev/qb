@@ -27,6 +27,8 @@
  *     no-op (no double-flush).
  *   - ENDED by its own flush: an `on_flush` that destroys its batcher (one per key, erased as it
  *     flushes) runs to its end, its captures whole, by the count trigger and by flush().
+ *   - REFUSED: an `add()` that throws, for want of memory, buffers nothing and arms nothing: the next one is flushed by
+ *     the window.
  *
  * De-flaked vs the monolith: each run's shutdown is event-driven — the count/window/manual cases
  * stop the engine from inside the flush callback (the observable completion), and the kill cases
@@ -42,11 +44,15 @@
 #include <qb/core/patterns.h>
 #include <qb/main.h>
 #include <qb/io/async.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <new>
 #include <optional>
+#include <utility>
 #include <vector>
+#include "qb_test_global_allocation.h"
 
 using namespace qb;
 using namespace std::chrono_literals;
@@ -63,6 +69,15 @@ reset_batch() {
     g_batch_pending.store(-1);
 }
 } // namespace
+
+namespace aggregate_batcher_test {
+thread_local std::size_t refuse = 0; ///< n: this thread's n-th allocation from now is refused; 0: none is, or it was
+} // namespace aggregate_batcher_test
+
+bool
+qb::test::global_allocation::admit(std::size_t) noexcept {
+    return aggregate_batcher_test::refuse == 0 || --aggregate_batcher_test::refuse != 0;
+}
 
 // ===========================================================================
 // Count trigger: flushes synchronously every `max` items.
@@ -254,4 +269,81 @@ TEST(Batcher, AFlushMayEndItsBatcher) {
         EXPECT_EQ(BatchEndedByItsFlushActor::items, by_count ? 2 : 1);
         EXPECT_TRUE(BatchEndedByItsFlushActor::whole) << "the captures of the callable ended while it was running";
     }
+}
+
+// ===========================================================================
+// An add() refused its memory throws, the batcher as it was: nothing buffered, no window counted as running. The next
+// add() is the first of its batch, and the window flushes it (Huly QB-1284).
+// ===========================================================================
+class BatchRefusedActor : public qb::Actor {
+    struct one {
+        std::vector<int>                  flushed;
+        std::unique_ptr<qb::batcher<int>> batch;
+        int                               expected = 1; ///< the item the window flushes: the second add()'s, once the first threw
+    };
+    std::vector<std::unique_ptr<one>> _tried;
+
+public:
+    static inline int refused = 0;
+
+    qb::io::async::task<bool>
+    onInit() override {
+        // The item's own allocation, then the window's: its coroutine takes a frame kept from an earlier one while there
+        // is any, so batchers are made, each with its window running, until one has to allocate.
+        try_refused(1);
+        for (int made = 0; made < 4096 && refused < 2; ++made)
+            try_refused(2);
+        spawn([this](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+            for (int turn = 0; turn < 400 && !all_flushed(); ++turn)
+                co_await ctx.sleep(5ms);
+            for (std::size_t i = 0; i < _tried.size(); ++i)
+                EXPECT_EQ(_tried[i]->flushed, std::vector<int>{_tried[i]->expected}) << "batcher " << i;
+            kill();
+        });
+        co_return true;
+    }
+
+private:
+    /// One batcher whose first add() has its @p nth allocation refused, if it makes that many; a second add() after a refusal.
+    void
+    try_refused(std::size_t const nth) {
+        SCOPED_TRACE(::testing::Message() << "batcher " << _tried.size() << ", allocation " << nth);
+        auto &tried = *_tried.emplace_back(std::make_unique<one>());
+        tried.batch = std::make_unique<qb::batcher<int>>(100u, 5ms, [&tried](std::vector<int> &&b) { tried.flushed = std::move(b); });
+        bool threw  = false;
+        aggregate_batcher_test::refuse = nth;
+        try {
+            tried.batch->add(context(), 1);
+        } catch (std::bad_alloc const &) {
+            threw = true;
+        }
+        bool const reached = std::exchange(aggregate_batcher_test::refuse, 0) == 0;
+        EXPECT_EQ(threw, reached);
+        EXPECT_EQ(tried.batch->pending(), threw ? 0u : 1u);
+        if (!threw)
+            return;
+        ++refused;
+        tried.expected = 2;
+        tried.batch->add(context(), 2);
+    }
+
+    [[nodiscard]] bool
+    all_flushed() const {
+        return std::all_of(_tried.begin(), _tried.end(), [](auto const &tried) { return !tried->flushed.empty(); });
+    }
+};
+
+TEST(Batcher, AnAddThatThrowsBuffersNothingAndTheWindowOfTheNextRuns) {
+    if (!qb::test::global_allocation::replaced)
+        GTEST_SKIP() << "this sanitizer's runtime defines every global allocation form: none is replaced, none refused";
+#if defined(_MSC_VER) && defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+    GTEST_SKIP() << "MSVC's debug standard library: an injected failure terminates inside it";
+#endif
+    BatchRefusedActor::refused = 0;
+    qb::Main main;
+    main.addActor<BatchRefusedActor>(0);
+    main.start(false);
+    main.join();
+    EXPECT_FALSE(main.hasError());
+    EXPECT_EQ(BatchRefusedActor::refused, 2) << "the item's allocation, and one of the window's";
 }

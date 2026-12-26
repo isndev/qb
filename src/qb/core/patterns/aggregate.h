@@ -102,6 +102,7 @@ public:
      * @brief Buffer one item; flush if the count trigger is hit, else arm the window timer.
      * @param ctx The actor's context (scopes the window timer to the actor's lifetime).
      * @param item The item to buffer (moved).
+     * @throws std::bad_alloc without the memory for the item or for its batch's window: the item is not buffered.
      */
     void
     add(qb::ScopedCoroContext ctx, T item) {
@@ -110,8 +111,14 @@ public:
             flush();
             return;
         }
-        if (!_s->timer_armed && _s->window > qb::duration::zero())
-            arm_timer(ctx);
+        if (!_s->timer_armed && _s->window > qb::duration::zero()) {
+            try {
+                arm_timer(ctx);
+            } catch (...) {
+                _s->buf.pop_back(); // the first of its batch: kept without a window, it waited for the count (Huly QB-1284)
+                throw;
+            }
+        }
     }
 
     /** @brief Flush the current buffer now (no-op if empty); invalidates the pending window timer. */
@@ -130,7 +137,6 @@ public:
 private:
     void
     arm_timer(qb::ScopedCoroContext ctx) {
-        _s->timer_armed       = true;
         auto                s = _s;      // keep state alive while the timer is pending
         const std::uint64_t g = _s->gen; // the batch this timer guards
         // lambda-safe spawn (closure owned, no trailing `()`); ctx.sleep is cancel-on-kill.
@@ -144,6 +150,7 @@ private:
                 co_return; // already flushed (count trigger or manual) → this timer is stale
             s->do_flush();
         });
+        _s->timer_armed = true; // once it runs: the spawn may throw
     }
 
     std::shared_ptr<state> _s;

@@ -846,14 +846,15 @@ amortize a costly per-item action.
 
 | Symbol | Signature | Source |
 |---|---|---|
-| `qb::batcher<T>` | `class { batcher(std::size_t max, qb::duration window, std::function<void(std::vector<T>&&)> on_flush); void add(ScopedCoroContext ctx, T item); void flush(); std::size_t pending() const; }` | `aggregate.h:65-150` |
+| `qb::batcher<T>` | `class { batcher(std::size_t max, qb::duration window, std::function<void(std::vector<T>&&)> on_flush); void add(ScopedCoroContext ctx, T item); void flush(); std::size_t pending() const; }` | `aggregate.h:65-157` |
 
 `batcher` flushes the whole buffered vector (running `on_flush(std::vector<T>&&)` once) as soon as
 either `max` items are buffered or `window` elapses since the first item of the batch — whichever
 comes first (`window <= 0` ⇒ size-only, no timer). The window timer is a cancellation-aware coroutine
 bound to the actor scope (`ctx`), so a killed actor **drops** the pending flush (buffered items are
-not flushed — call `flush()` from a shutdown handler to drain). Core-local, no locking
-(`aggregate.h:40-115`).
+not flushed — call `flush()` from a shutdown handler to drain). An `add()` that throws, for want of
+memory, has buffered nothing. Core-local, no locking
+(`aggregate.h:40-122`).
 
 Hold it as an **actor member**. Unlike the resilience helpers (captured by value into a coroutine), a
 `batcher` is used synchronously from handlers and `on_flush` **may safely reference the actor**

@@ -1957,6 +1957,10 @@ policy.
   `make_compressor("gzip")` null, and HTTP compression options made there kept an empty list and never compressed. One that
   compressed in a destructor at exit read a table already destroyed. 3.3.0 does the same. The tables are built on first use
   now, and last until the process ends.
+- **A `qb::batcher` whose `add()` threw still flushes on its window (Huly QB-1284).** The first `add()` of a batch starts the
+  window's timer. Refused the memory for it, `add()` threw `std::bad_alloc` with the item buffered and the timer noted as
+  running: what was added next waited for the count, or for ever, in 3.3.0 too. An `add()` that throws now leaves the
+  batcher as it was: the item is not buffered, and the next one starts the window.
 - **An `on_flush` may end its `qb::batcher` (Huly QB-1284).** A batcher per key, erased from its map as it flushes, freed
   the callable while it ran when the flush came from `add()` or `flush()`: what it read of its captures after that was
   freed memory, in 3.3.0 too. The batcher's state now lasts until the callable has returned, as it did for a flush of the
