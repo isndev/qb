@@ -760,10 +760,12 @@ Then read the two tables. The first holds what stops your build, with the edit t
 | `auto &r = *this << x;` on an async UDP object | the expression is the datagram, sent when it ends | `auto &&r = *this << x;`, or no name at all |
 | a session with a public `inactivity_timer_t` that names a timer none of its public bases is, given to `extractSession()` | `extractSession()` stops the session's timer, and finds it by that name first | name the base that is the timer, or rename the member |
 | a second `extern "C"` declaration of `ev_run` or another function of the loop, in a unit that includes qb | the embedded loop links its names as `qb_ev_run`, so another libev may live in the program | remove the declaration, and include `<qb/ev/ev.h>` |
-| `task<void>::promise_type::scheduler_` assigned, or read with `auto *` | it converts to the scheduler, and is no pointer any more | `CoroutineScheduler *s = promise.scheduler_;` |
+| `task<void>::promise_type::scheduler_` assigned, or read with `auto *`; `cancellable_sleep_awaiter::state` | the first converts to the scheduler, and is no pointer any more; the second is gone | `CoroutineScheduler *s = promise.scheduler_;` |
+| a session, client, server or file class of yours with a `pendingWrite()` or an `out()` and no `write()`, a `pendingRead()` and no `read()`, or a `has_server` of another value | qb calls the member of your class that has the name of one of its operations, and these would answer for half of one | rename the member, or give the one it goes with |
+| the same of a QUIC session named `id()`, `connection_id()`, `append()`, `process()` or `dispose()` | qb answers these itself | rename the member |
 | `ch.register_select_waiter(state, idx)` on a `qb::io::async::channel`, in an awaiter of yours | the node and the state are the caller's: the channel keeps no share of them | a `channel<T>::select_entry entry` beside the state, `ch.register_select_waiter(entry, *state, idx)`, and `ch.unregister_select_waiter(entry)` before either goes away |
 | OpenSSL older than 3.0, LibreSSL, BoringSSL or AWS-LC | qb never compiled with them; the configure now says so | OpenSSL 3.0 or later |
-| Windows, Debug: a static C++ library of yours, built with the default settings (`LNK2038`), or a build that does not use qb's CMake targets (`#error`) | qb turns the iterator checks of Microsoft's library off, which changes the size of every container | compile it with `_ITERATOR_DEBUG_LEVEL=0`: see [Microsoft's iterator checks](../7_reference/building.md#microsofts-iterator-checks) |
+| `find_package(qb)` beside an OpenSSL of another major than qb's, or a libngtcp2 older than the one qb was built with | the program failed at its link or when it ran; qb now reports itself not found, with the reason | the command that the message gives, or build qb again |
 
 ### 6.2 Functions that may now throw
 
@@ -774,6 +776,7 @@ In 3.3 these were `noexcept` and ended the process when an allocation was refuse
 - `qb::io::uri::decode()` and `encode()`. A `uri` that could not be read for want of memory has `is_valid() == false`.
 - `pipe<char>::put(data, size)`, `write(data, size)` and `str()`.
 - `CoroutineScheduler()`, `awaiter_base::register_suspended()`, `ActorBuilder::idList()`, the constructors of `async::tcp::acceptor` and of a TCP client that names its `Protocol`.
+- `qb::dedup_map::contains()`, for another reason: it throws what the hash or the equality of your key throws.
 
 Four functions that judge something no longer answer "refused" when they could not judge. `qb::jwt::verify()`, `crypto::verify_token()` and `crypto::decrypt_with_metadata()` throw `std::bad_alloc`, and `crypto::verify_password()` throws `std::runtime_error`, as `hash_password()` does. Catch it where you answer a login: a full host is not a wrong password.
 
@@ -785,6 +788,9 @@ Four functions that judge something no longer answer "refused" when they could n
 | a program your process launches | inherited the sockets of qb and the files of `sys::file` | inherits none | to hand one over: `fcntl(s.native_handle(), F_SETFD, 0)`, or `SetHandleInformation()` on Windows |
 | `Context::client().trust("ca.pem")` on Windows | trusted that file alone | trusts the file and what Windows trusts, as on Linux and macOS | for the file alone: `Context::adopt(SSL_CTX_new(TLS_client_method()))`, then `trust()` and `verify()` |
 | `md5()`, `sha1()`, `sha256()`, `sha512()` of a string that OpenSSL refuses to digest | returned zeros, or an earlier iteration | an empty string | refuse an empty digest before you compare two |
+| `event::disconnected` of a TLS connection that failed, or that the peer cut without `close_notify` | read as a clean end, or carried another error | `error_code` and `message` tell the failure | expect such an error where a health check or plain HTTP reaches a TLS port; `SSL_OP_IGNORE_UNEXPECTED_EOF` reads a cut as a clean end |
+| a critical line of a build with `QB_STDOUT_LOGGING` | on the standard output | on the error stream | collect both |
+| `std::exit()` called from a coroutine | destroyed every coroutine of the thread | destroys none, and says so on a `WARNING` line | leave the coroutine first, if a destructor must run |
 | `on(event::dispose&&)` of a standalone stream object that ended its own connection | `transport()` was half closed | `transport()` is closed: the loop keeps the descriptor until the peer closes, 2 s by default | read the peer in `on(event::disconnected&&)`; `set_linger()` sets that time |
 | `*this << x;` twice on an async UDP object, one destination | could leave in one datagram | two datagrams | build one datagram in one expression |
 | a datagram to a Unix socket whose queue is full | held back every other datagram until that peer read | dropped and counted, `transport::udp::dropped_writes()` | read more often, or answer from the peer |
