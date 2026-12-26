@@ -1066,7 +1066,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   still reads -- and the session is disconnected with `buffer_overflow` only by a read that finds its input buffer
   already at the cap, whether more octets or the peer's end of stream brings that read. Size it to the largest
   message the protocol frames, not to a multiple of 64 KiB; 0 reads nothing more, and ends a lingering close at the
-  peer's next octet. _(src/qb/io/async/tcp/client.h:93-97; src/qb/io/stream.h:238-243)_
+  peer's next octet. _(src/qb/io/async/tcp/client.h:93-97; src/qb/io/stream.h:237-242)_
 - **TLS is secure-by-default; prefer the value-semantic `qb::io::ssl::Context`.** `Context::client()` /
   `Context::server(cert,key).alpn({...})` — copy = share one `SSL_CTX`, **no user `SSL_CTX_free`**,
   fail-closed (`ok()`/`error()`). Hand it to `ssl::socket{ctx}` / `ssl::listener{ctx}` (or `connect()`

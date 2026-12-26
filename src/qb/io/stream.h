@@ -49,23 +49,22 @@ class socket;
 
 namespace qb::detail {
 
+/// Whether a transport's `close()` and `disconnect()` are the members these types name.
+template <typename Transport, typename Close, typename Disconnect>
+concept ends_by = requires {
+    { &Transport::close } -> std::same_as<Close>;
+    { &Transport::disconnect } -> std::same_as<Disconnect>;
+};
+
 /// Whether a transport ends as qb's own sockets do: its `disconnect()` is theirs, a `shutdown()` of both directions, and
 /// its `close()` theirs too, which makes that shutdown again before it lets the descriptor go. The members' own types
-/// say it: a transport of the application's that derives from a socket and replaces either is not one. That each of the
-/// three sockets is one is asserted where its transport is defined (`transport/tcp.h`, `stcp.h`, `udp.h`): here they are
-/// declared alone.
+/// say it: a transport of the application's that derives from a socket and replaces either is not one. The TLS socket has
+/// a `disconnect()` of its own and the `close()` of the TCP one. That each of the three sockets is one is asserted where
+/// its transport is defined (`transport/tcp.h`, `stcp.h`, `udp.h`): here they are declared alone.
 template <typename Transport>
-concept ends_as_a_socket =
-    requires {
-        { &Transport::close } -> std::same_as<void (qb::io::socket::*)(int)>;
-    } && (
-        requires {
-            { &Transport::disconnect } -> std::same_as<int (qb::io::tcp::socket::*)() const noexcept>;
-        } || requires {
-            { &Transport::disconnect } -> std::same_as<int (qb::io::tcp::ssl::socket::*)() noexcept>;
-        } || requires {
-            { &Transport::disconnect } -> std::same_as<int (qb::io::udp::socket::*)() const noexcept>;
-        });
+concept ends_as_a_socket = ends_by<Transport, void (qb::io::tcp::socket::*)(int), int (qb::io::tcp::socket::*)() const noexcept>
+                           || ends_by<Transport, void (qb::io::tcp::socket::*)(int), int (qb::io::tcp::ssl::socket::*)() noexcept>
+                           || ends_by<Transport, void (qb::io::udp::socket::*)(int), int (qb::io::udp::socket::*)() const noexcept>;
 
 /// Disconnects @p transport, where it can be, and closes it: the end of a stream, and of a connection its peer ended.
 /// A socket is asked for one shutdown, which disconnect() makes: both directions, on every system whatever the peer did
