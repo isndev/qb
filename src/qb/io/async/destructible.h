@@ -689,10 +689,15 @@ struct registry_key {
             return server.session(part.id());
     }
 
-    /// The key its server is told the session's end by (`io_handler::disconnected()`).
+    /// The key its server is told the session's end by (`io_handler::disconnected()`). A server on several registries has
+    /// none: the name is ambiguous there. It is asked only of a server on one: MSVC, asked an ambiguous name in a
+    /// requires-expression, first compiles the function of one of the bases for its deduced return type, and stops at
+    /// the session of the other (C2664, C3169).
     template <typename Server, typename Session>
-    [[nodiscard]] QB_GNU_ALWAYS_INLINE static auto
-    at_its_end(Server &server, Session &session) -> decltype(server.__key_at_its_end__(session)) {
+    requires(!std::is_void_v<qb::detail::found_part<Server, io_handler>>)
+            && requires(Server &server, Session &session) { server.__key_at_its_end__(session); }
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE static decltype(auto)
+    at_its_end(Server &server, Session &session) {
         return server.__key_at_its_end__(session);
     }
 
