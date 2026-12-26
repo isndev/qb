@@ -158,8 +158,8 @@ TEST_F(ChannelRefusal, BufferedReturnNeedsNoStorage) {
     auto first  = ch.try_recv();
     auto second = ch.try_recv();
     ASSERT_TRUE(first && second);
-    EXPECT_EQ(first->text, Value(3).text);
-    EXPECT_EQ(second->text, Value(2).text);
+    EXPECT_EQ(first->text, Value(2).text);
+    EXPECT_EQ(second->text, Value(3).text);
     EXPECT_FALSE(ch.try_recv());
 }
 
@@ -195,7 +195,7 @@ TEST_F(ChannelRefusal, ReturnsKeepTheirSlotsWhenOtherSendsFillTheBuffer) {
     for (int i = 0; i < 25; ++i) {
         auto value = ch.try_recv();
         ASSERT_TRUE(value);
-        EXPECT_EQ(value->text, Value((i + 17) % 25).text);
+        EXPECT_EQ(value->text, Value(i).text);
     }
     EXPECT_FALSE(ch.try_recv());
 }
@@ -607,6 +607,47 @@ TEST_F(ChannelRefusal, UnreadChoiceReturnsWithoutAllocating) {
 }
 TEST_F(ChannelRefusal, UnreadChoiceOfAVectorReturnsWithoutAllocating) {
     unread_choice_returns(of_a_vector);
+}
+
+/// What receives gave back is read in the order it was sent, before what was sent after it (Huly QB-1343).
+template <typename Wait>
+void
+comes_back_in_order(Wait make) {
+    auto &scheduler = coro_scheduler();
+    for (int used = 0; used <= 16; ++used) // wherever the channel's first slot stands
+        for (int const receives : {1, 2, 5})
+            for (int const later : {0, 1, 3, 6}) {
+                SCOPED_TRACE("slot " + std::to_string(used) + ", " + std::to_string(receives) + " receives, " + std::to_string(later)
+                             + " values after theirs");
+                channel<Value> ch(8);
+                for (int i = 0; i < used; ++i)
+                    ASSERT_TRUE(ch.try_send(Value(i)) && ch.try_recv());
+                std::vector<decltype(make(ch))> waits;
+                for (int i = 0; i < receives; ++i)
+                    waits.push_back(make(ch)), waits.back().handle().resume();
+                for (int i = 1; i <= receives + later; ++i)
+                    ASSERT_TRUE(ch.try_send(Value(i)));
+                {
+                    arm all(-1);
+                    for (auto &wait : waits)
+                        auto const gone = std::move(wait);
+                }
+                while (scheduler.has_ready())
+                    scheduler.run_ready();
+                for (int i = 1; i <= receives + later; ++i) {
+                    auto const next = ch.try_recv();
+                    ASSERT_TRUE(next);
+                    EXPECT_EQ(next->text, Value(i).text);
+                }
+                EXPECT_TRUE(ch.empty());
+            }
+}
+
+TEST_F(ChannelRefusal, ValuesGivenBackAreReadInOrderBeforeThoseSentAfterThem) {
+    comes_back_in_order([](auto &ch) { return receive(ch); });
+    comes_back_in_order([](auto &ch) { return ch.recv_for(1h); });
+    comes_back_in_order([](auto &ch) { return choose(of_channels, ch); });
+    comes_back_in_order([](auto &ch) { return choose(of_a_vector, ch); });
 }
 
 // A value that came back waits in the channel for the select it woke. Another reader builds that select's result on its way

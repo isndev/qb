@@ -135,6 +135,37 @@ class growable_ring {
         ++_size;
         return *p;
     }
+    /// `value` becomes the i-th element, one slot being free: the shorter side moves over by one. A `T` whose move may
+    /// throw is never moved over: its value goes last when it is last, first otherwise.
+    void
+    insert(std::size_t i, T &&value) noexcept(std::is_nothrow_move_constructible_v<T>) {
+        if (i == _size) {
+            place(std::move_if_noexcept(value));
+            return;
+        }
+        T *const before = (_head == _buf ? _end : _head) - 1;
+        if constexpr (std::is_nothrow_move_constructible_v<T>) {
+            const auto move_over = [this](std::size_t from, std::size_t to) {
+                std::construct_at(at(to), std::move(*at(from)));
+                std::destroy_at(at(from));
+            };
+            if (i <= _size / 2) {
+                _head = before;
+                for (std::size_t j = 0; j < i; ++j)
+                    move_over(j + 1, j);
+            } else {
+                for (std::size_t j = _size; j > i; --j)
+                    move_over(j - 1, j);
+                if (++_tail == _end)
+                    _tail = _buf;
+            }
+            std::construct_at(at(i), std::move(value));
+        } else {
+            std::construct_at(before, std::move_if_noexcept(value));
+            _head = before;
+        }
+        ++_size;
+    }
     void
     pop_back() noexcept {
         if (_tail == _buf)

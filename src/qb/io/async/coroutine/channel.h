@@ -132,10 +132,14 @@ struct channel_waiter_census {
  *
  * A receive that parks reserves first the slot its value would come back to: reclaimed before it reads the value, it
  * hands it to the next receive, or puts it back in that slot, for a `select()` to build its `std::any` from when it
- * resumes (Huly QB-1306). A `select()` gives back its value the same way (Huly QB-1343); its slot is reserved on the
- * one channel that hands it a value, as it does, so a refusal is the sender's. Giving back a `T` that moves without
- * throwing asks for no memory and cannot fail; one whose move may throw is copied where it can be, and if that throws
- * too the value ends there, alone.
+ * resumes (Huly QB-1306). It comes back before the values sent after it, and behind those that came back already (Huly
+ * QB-1343) -- before these too, for a `T` whose move may throw. A `select()` gives back its value the same way; its slot
+ * is reserved on the one channel that hands it a value, as it does, so a refusal is the sender's. Giving back a `T` that
+ * moves without throwing asks for no memory and cannot fail; one whose move may throw is copied where it can be, and if
+ * that throws too the value ends there, alone.
+ *
+ * A copy, a move or a destruction of a `T` does not use the channel that holds it: the hand-off it would run inside is
+ * not finished.
  *
  * Channels enable communication between coroutines without explicit locks.
  * Multiple producers can send values; a single consumer receives them.
@@ -415,7 +419,7 @@ public:
             if (ch._send_head)
                 ch.ensure_room();
             _result.emplace(std::move(ch.front()));
-            ch._buffer.pop_front();
+            ch.pop_front();
             --ch._free_slots;
             _reserved = true;
             ch.wake_one_sender();
@@ -1249,7 +1253,7 @@ private:
     std::optional<T>
     take() {
         std::optional<T> value(std::in_place, std::move(front()));
-        _buffer.pop_front();
+        pop_front();
         wake_one_sender_if_any();
         return value;
     }
@@ -1261,7 +1265,7 @@ private:
         if (empty())
             return false;
         state.value.template emplace<T>(std::move(front())); // refused, it leaves the value first in line
-        _buffer.pop_front();
+        pop_front();
         wake_one_sender_if_any();
         state.resolved_by(index);
         return true;
@@ -1273,6 +1277,7 @@ private:
     // another order of resumption change nothing.
     select_entry *_last_claim = nullptr;
     size_t        _claimed    = 0;
+    size_t        _returned   = 0; // the values behind the claimed ones that came back too: before every value sent
 
     // A `select()` about to be handed a value: the slot it comes back to, should it never be read. Refused, its sender is told.
     void
@@ -1319,6 +1324,7 @@ private:
         }
         _last_claim = &entry;
         ++_claimed;
+        --_returned; // the value it claims: the only one no claim held
         if (entry.state->outer)
             prepare_return_wake();
         entry.state->resolve(entry.index, {});
@@ -1339,6 +1345,7 @@ private:
     void
     release_claim(select_entry &entry) noexcept {
         unlink_claim(entry);
+        ++_returned;
         if (auto *receiver = _recv_head) {
             // A receiver was parked, so every value was claimed: the one that no longer is comes last.
             assert(size() == 1);
@@ -1351,6 +1358,7 @@ private:
                 // `T`'s own construction, as in restore().
             }
             _buffer.pop_back();
+            --_returned;
             return;
         }
         while (_select_head && _select_head->state->resolved)
@@ -1377,9 +1385,17 @@ private:
     T &
     front() {
         if constexpr (std::is_copy_constructible_v<T>)
-            if (_last_claim) [[unlikely]]
+            if (_claimed) [[unlikely]] // what empty() has just read
                 finish_claims(*_last_claim);
         return _buffer.front();
+    }
+
+    // The value front() gave, once it is read.
+    void
+    pop_front() noexcept {
+        _buffer.pop_front();
+        if (_returned) [[unlikely]]
+            --_returned;
     }
 
     void
@@ -1393,7 +1409,9 @@ private:
                 return;
             }
             assert(_buffer.size() < _buffer.capacity());
-            _buffer.place(std::move_if_noexcept(value));
+            // Before the values sent after it, behind those that came back already: their slots move over at most.
+            _buffer.insert(_claimed + _returned, std::move(value));
+            ++_returned;
             if constexpr (std::is_copy_constructible_v<T>) {
                 while (_select_head && _select_head->state->resolved)
                     unlink_select(*_select_head);
@@ -2047,6 +2065,7 @@ channel<T>::link_receiver(recv_awaiter &receiver) noexcept {
 template <typename T>
 void
 channel<T>::unlink_receiver(recv_awaiter &receiver) noexcept {
+    assert(receiver._parked); // not so when a copy or a move of `T` used this channel: see the class
     (receiver._prev ? receiver._prev->_next : _recv_head) = receiver._next;
     (receiver._next ? receiver._next->_prev : _recv_tail) = receiver._prev;
     receiver._prev = receiver._next = nullptr;
