@@ -349,8 +349,25 @@ public:
     }
 };
 
+/// Answers at once, and counts what they were asked, both of them together.
+class FastCounter : public qb::Actor {
+public:
+    static inline int asked = 0;
+
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Probe>(*this);
+        co_return true;
+    }
+    void
+    on(Probe &p) {
+        ++asked;
+        qb::answer(*this, p, [](Probe const &r) { return r.seq + 1; });
+    }
+};
+
 class QuorumRefused : public qb::Actor {
-    qb::ActorId _silent, _fast;
+    qb::ActorId _silent, _fast, _other;
 
     static qb::io::async::task<void>
     arm(std::size_t nth) {
@@ -394,9 +411,10 @@ public:
     static inline int         ended = 0, without_one = 0;
     static inline bool        left_waiting = true;
 
-    QuorumRefused(qb::ActorId silent, qb::ActorId fast)
+    QuorumRefused(qb::ActorId silent, qb::ActorId fast, qb::ActorId other)
         : _silent(silent)
-        , _fast(fast) {}
+        , _fast(fast)
+        , _other(other) {}
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<Probe>(*this);
@@ -410,15 +428,16 @@ public:
             for (int turn = 0; turn < 200 && ended == 0 && SilentCounter::asked <= waiting; ++turn)
                 co_await ctx.sleep(5ms);
             left_waiting = ended == 0 && SilentCounter::asked <= waiting;
-            // Each allocation of a quorum in turn, two targets asked and one answer enough.
+            // Each allocation of a quorum in turn, two targets asked and one answer enough. Both answer: whichever is the one
+            // not asked, the other ends the quorum. With a silent one left alone, it would wait, as it should.
             for (std::size_t nth = 1; nth <= 16; ++nth) {
-                auto const before = ended;
-                answers           = 0;
-                ask({_silent, _fast}, refused::while_asking, nth);
+                auto const before = ended, asked = FastCounter::asked;
+                answers = 0;
+                ask({_fast, _other}, refused::while_asking, nth);
                 for (int turn = 0; turn < 200 && ended == before; ++turn)
                     co_await ctx.sleep(5ms);
                 EXPECT_EQ(ended, before + 1) << "allocation " << nth << ": the quorum waits";
-                without_one += reached && answers == 1;
+                without_one += reached && answers == 1 && FastCounter::asked == asked + 1;
             }
             qb::Main::stop();
         });
@@ -436,12 +455,13 @@ TEST(AskQuorum, ATargetThatCannotBeAskedIsOneThatWillNotAnswer) {
 #if defined(_MSC_VER) && defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
     GTEST_SKIP() << "MSVC's debug standard library: an injected failure terminates inside it";
 #endif
-    QuorumRefused::ended = QuorumRefused::without_one = SilentCounter::asked = 0;
-    QuorumRefused::left_waiting                                              = true;
+    QuorumRefused::ended = QuorumRefused::without_one = SilentCounter::asked = FastCounter::asked = 0;
+    QuorumRefused::left_waiting                                                                   = true;
     qb::Main   main;
     auto const silent = main.addActor<SilentCounter>(0);
-    auto const fast   = main.addActor<FastResponder>(0);
-    main.addActor<QuorumRefused>(0, silent, fast);
+    auto const fast   = main.addActor<FastCounter>(0);
+    auto const other  = main.addActor<FastCounter>(0);
+    main.addActor<QuorumRefused>(0, silent, fast, other);
     main.start(false);
     main.join();
     EXPECT_FALSE(main.hasError());
