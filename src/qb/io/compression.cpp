@@ -27,6 +27,8 @@
 
 #include <cstring> // For std::memset
 #include <functional>
+#include <new>     // std::launder
+#include <utility> // std::forward
 
 #if defined(QB_HAS_COMPRESSION)
 #include <zlib.h>
@@ -56,17 +58,48 @@ iequals(const std::string &a, const std::string &b) {
 namespace qb {
 namespace compression {
 namespace builtin {
+namespace {
+/// A `T` built on first use, as a function's static, and never destroyed: the tables and the names below serve an object of
+/// static storage of the program, made before `main` or ended after this library's own statics (Huly QB-1284).
+template <typename T>
+class kept {
+    alignas(T) unsigned char _storage[sizeof(T)];
+
+public:
+    template <typename... Args>
+    explicit kept(Args &&...args) {
+        new (_storage) T(std::forward<Args>(args)...);
+    }
+    kept(kept const &)            = delete;
+    kept &operator=(kept const &) = delete;
+
+    T const &
+    operator*() const noexcept {
+        return *std::launder(reinterpret_cast<T const *>(_storage));
+    }
+};
+} // namespace
+
 #if defined(QB_HAS_COMPRESSION)
+static const std::string &
+gzip_name() {
+    static const kept<std::string> name(algorithm::GZIP);
+    return *name;
+}
+
+static const std::string &
+deflate_name() {
+    static const kept<std::string> name(algorithm::DEFLATE);
+    return *name;
+}
+
 // A shared base class for the gzip and deflate compressors
 class zlib_compressor_base : public compress_provider {
 public:
-    static const std::string GZIP;
-    static const std::string DEFLATE;
-
     zlib_compressor_base(int windowBits, int compressionLevel = Z_DEFAULT_COMPRESSION, int method = Z_DEFLATED,
                          int strategy = Z_DEFAULT_STRATEGY, int memLevel = MAX_MEM_LEVEL)
         : m_state{Z_STREAM_ERROR} // Initialize to invalid state
-        , m_algorithm(windowBits >= 16 ? GZIP : DEFLATE)
+        , m_algorithm(windowBits >= 16 ? gzip_name() : deflate_name())
         , m_initialized{false} {
         // Initialize the z_stream structure to zero before use
         std::memset(&m_stream, 0, sizeof(m_stream));
@@ -158,15 +191,12 @@ private:
     bool               m_flushing = false; ///< a flush filled the output buffer and may still hold output
 };
 
-const std::string zlib_compressor_base::GZIP(algorithm::GZIP);
-const std::string zlib_compressor_base::DEFLATE(algorithm::DEFLATE);
-
 // A shared base class for the gzip and deflate decompressors
 class zlib_decompressor_base : public decompress_provider {
 public:
     zlib_decompressor_base(int windowBits)
         : m_state{Z_STREAM_ERROR}
-        , m_algorithm(windowBits >= 16 ? zlib_compressor_base::GZIP : zlib_compressor_base::DEFLATE)
+        , m_algorithm(windowBits >= 16 ? gzip_name() : deflate_name())
         , m_initialized{false} {
         // Initialize the z_stream structure to zero before use
         std::memset(&m_stream, 0, sizeof(m_stream));
@@ -289,7 +319,11 @@ public:
 // the stream and is repeated until `done`; a call without `is_last` flushes what the input produced; a decompress
 // call with no input still hands back output an earlier call had no room for; a finished stream returns at once.
 #if defined(QB_HAS_ZSTD)
-static const std::string g_zstd_name(algorithm::ZSTD);
+static const std::string &
+zstd_name() {
+    static const kept<std::string> name(algorithm::ZSTD);
+    return *name;
+}
 
 class zstd_compressor final : public compress_provider {
 public:
@@ -313,7 +347,7 @@ public:
 
     const std::string &
     algorithm() const override {
-        return g_zstd_name;
+        return zstd_name();
     }
 
     std::size_t
@@ -368,7 +402,7 @@ public:
 
     const std::string &
     algorithm() const override {
-        return g_zstd_name;
+        return zstd_name();
     }
 
     std::size_t
@@ -403,7 +437,11 @@ private:
 #endif // QB_HAS_ZSTD
 
 #if defined(QB_HAS_BROTLI)
-static const std::string g_brotli_name(algorithm::BROTLI);
+static const std::string &
+brotli_name() {
+    static const kept<std::string> name(algorithm::BROTLI);
+    return *name;
+}
 
 class brotli_compressor final : public compress_provider {
 public:
@@ -422,7 +460,7 @@ public:
 
     const std::string &
     algorithm() const override {
-        return g_brotli_name;
+        return brotli_name();
     }
 
     std::size_t
@@ -535,7 +573,7 @@ public:
 
     const std::string &
     algorithm() const override {
-        return g_brotli_name;
+        return brotli_name();
     }
 
     std::size_t
@@ -640,8 +678,12 @@ private:
 // "Private" algorithm-to-factory tables for namespace static helpers. The order is the server's preference where a
 // client leaves the choice to it (qbm-http answers `Accept-Encoding: *` with the first): gzip and deflate first, so a
 // build with the opt-in codecs (Huly QB-79) negotiates exactly what it did before unless a client asks for them.
-static const std::vector<std::shared_ptr<compress_factory>> g_compress_factories = [] {
-    std::vector<std::shared_ptr<compress_factory>> factories;
+using compress_factories_t   = std::vector<std::shared_ptr<compress_factory>>;
+using decompress_factories_t = std::vector<std::shared_ptr<decompress_factory>>;
+
+static compress_factories_t
+make_compress_factories() {
+    compress_factories_t factories;
 #if defined(QB_HAS_COMPRESSION)
     factories.push_back(std::make_shared<generic_compress_factory>(
         algorithm::GZIP, []() -> std::unique_ptr<compress_provider> { return std::make_unique<gzip_compressor>(); }));
@@ -657,10 +699,11 @@ static const std::vector<std::shared_ptr<compress_factory>> g_compress_factories
 #endif
 #endif // QB_HAS_COMPRESSION
     return factories;
-}();
+}
 
-static const std::vector<std::shared_ptr<decompress_factory>> g_decompress_factories = [] {
-    std::vector<std::shared_ptr<decompress_factory>> factories;
+static decompress_factories_t
+make_decompress_factories() {
+    decompress_factories_t factories;
 #if defined(QB_HAS_COMPRESSION)
     factories.push_back(std::make_shared<generic_decompress_factory>(
         algorithm::GZIP, 500, []() -> std::unique_ptr<decompress_provider> { return std::make_unique<gzip_decompressor>(); }));
@@ -676,16 +719,28 @@ static const std::vector<std::shared_ptr<decompress_factory>> g_decompress_facto
 #endif
 #endif // QB_HAS_COMPRESSION
     return factories;
-}();
+}
+
+static const compress_factories_t &
+compress_factories() {
+    static const kept<compress_factories_t> factories(make_compress_factories());
+    return *factories;
+}
+
+static const decompress_factories_t &
+decompress_factories() {
+    static const kept<decompress_factories_t> factories(make_decompress_factories());
+    return *factories;
+}
 
 bool
 supported() {
-    return !g_compress_factories.empty();
+    return !compress_factories().empty();
 }
 
 bool
 algorithm::supported(const std::string &algorithm) {
-    for (auto &factory : g_compress_factories) {
+    for (auto &factory : compress_factories()) {
         if (iequals(algorithm, factory->algorithm())) {
             return true;
         }
@@ -707,7 +762,7 @@ _make_compressor(const std::vector<std::shared_ptr<compress_factory>> &factories
 
 std::unique_ptr<compress_provider>
 make_compressor(const std::string &algorithm) {
-    return _make_compressor(g_compress_factories, algorithm);
+    return _make_compressor(compress_factories(), algorithm);
 }
 
 static std::unique_ptr<decompress_provider>
@@ -723,17 +778,17 @@ _make_decompressor(const std::vector<std::shared_ptr<decompress_factory>> &facto
 
 std::unique_ptr<decompress_provider>
 make_decompressor(const std::string &algorithm) {
-    return _make_decompressor(g_decompress_factories, algorithm);
+    return _make_decompressor(decompress_factories(), algorithm);
 }
 
 const std::vector<std::shared_ptr<compress_factory>>
 get_compress_factories() {
-    return qb::compression::builtin::g_compress_factories;
+    return compress_factories();
 }
 
 std::shared_ptr<compress_factory>
 get_compress_factory(const std::string &algorithm) {
-    for (auto &factory : g_compress_factories) {
+    for (auto &factory : compress_factories()) {
         if (iequals(algorithm, factory->algorithm())) {
             return factory;
         }
@@ -744,12 +799,12 @@ get_compress_factory(const std::string &algorithm) {
 
 const std::vector<std::shared_ptr<decompress_factory>>
 get_decompress_factories() {
-    return qb::compression::builtin::g_decompress_factories;
+    return decompress_factories();
 }
 
 std::shared_ptr<decompress_factory>
 get_decompress_factory(const std::string &algorithm) {
-    for (auto &factory : g_decompress_factories) {
+    for (auto &factory : decompress_factories()) {
         if (iequals(algorithm, factory->algorithm())) {
             return factory;
         }
