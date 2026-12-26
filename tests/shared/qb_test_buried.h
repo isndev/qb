@@ -14,8 +14,8 @@
  * A case that ends a server from one of its sessions' handlers or destructors holds that qb reads nothing of the
  * server afterwards. Freed with the global `operator delete`, the block keeps what the allocator leaves in it: a read
  * of it then finds the bytes of the dead object, mostly as they were, and the case passes in every build that has no
- * sanitizer -- it could not fail there. A class a case destroys gives its block to bury() instead, from a
- * `static void operator delete(void *, std::size_t)` of its own:
+ * sanitizer -- it could not fail there. A class a case destroys derives from `qb::test::buried` instead, whose
+ * `operator delete` gives the block to bury():
  *  - under AddressSanitizer the block is freed, and the read is reported where it is made;
  *  - in any other build its bytes are overwritten and the block kept until the process ends: what reads the object
  *    after its end finds no pointer it can follow and no count that is one -- 0xA5 in every byte is no address a
@@ -95,6 +95,19 @@ buried_intact() noexcept {
 #endif
     return true;
 }
+
+/// The base of a class whose objects a case destroys. Both functions, for the pair is what g++ checks: a class that has
+/// the `operator delete` alone is refused where nothing is inlined (-Wmismatched-new-delete, -O0).
+struct buried {
+    static void *
+    operator new(std::size_t size) {
+        return ::operator new(size);
+    }
+    static void
+    operator delete(void *block, std::size_t size) noexcept {
+        bury(block, size);
+    }
+};
 
 } // namespace qb::test
 

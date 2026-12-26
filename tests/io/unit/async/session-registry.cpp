@@ -242,13 +242,10 @@ private:
     [[nodiscard]] std::size_t received_by_the_others() const;
 };
 
-struct ending_server : public ending_handler {
-    /// A server a case destroys with `delete`: its block is buried (tests/shared/qb_test_buried.h).
-    static void
-    operator delete(void *block, std::size_t size) noexcept {
-        qb::test::bury(block, size);
-    }
-};
+/// A server a case destroys with `delete`: its block is buried (tests/shared/qb_test_buried.h).
+struct ending_server
+    : public ending_handler
+    , public qb::test::buried {};
 
 inline ending_session::ending_session(ending_server &server, ledger &book, qb::uuid id, bool is_late)
     : late(is_late)
@@ -509,7 +506,9 @@ private:
 };
 
 /// A registry whose registration hook, or the constructor of the session it makes, runs what a case asks, once.
-struct hooked_server : public qb::io::async::io_handler<hooked_server, hooked_session> {
+struct hooked_server
+    : public qb::io::async::io_handler<hooked_server, hooked_session>
+    , public qb::test::buried {
     std::function<void()> hook;
     std::function<void()> on_made;
 
@@ -517,11 +516,6 @@ struct hooked_server : public qb::io::async::io_handler<hooked_server, hooked_se
     on(hooked_session &) {
         if (auto act = std::exchange(hook, {}))
             act();
-    }
-
-    static void
-    operator delete(void *block, std::size_t size) noexcept {
-        qb::test::bury(block, size);
     }
 };
 

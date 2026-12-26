@@ -153,7 +153,9 @@ public:
     }
 };
 
-class Server : public qb::io::use<Server>::tcp::server<Session> {
+class Server
+    : public qb::io::use<Server>::tcp::server<Session>
+    , public qb::test::buried {
 public:
     void
     on(IOSession &session) {
@@ -164,12 +166,6 @@ public:
         g_state->id     = session.id();
         if (g_state->on_registered)
             g_state->on_registered();
-    }
-
-    /// A server a case releases from one of its sessions' handlers: its block is buried (qb_test_buried.h).
-    static void
-    operator delete(void *block, std::size_t size) noexcept {
-        qb::test::bury(block, size);
     }
 };
 
@@ -477,13 +473,10 @@ using OutputSession = OutputSessionOn<Registry, int>;
 /// A registry of qb's that owns sessions of one of the two classes above, on no acceptor: what a program that builds
 /// its session class on `input<>` or `output<>` alone registers it in.
 template <template <typename, typename> class SessionOn>
-struct RegistryOf : public qb::io::async::io_handler<RegistryOf<SessionOn>, SessionOn<RegistryOf<SessionOn>, qb::uuid>> {
+struct RegistryOf
+    : public qb::io::async::io_handler<RegistryOf<SessionOn>, SessionOn<RegistryOf<SessionOn>, qb::uuid>>
+    , public qb::test::buried {
     using session_t = SessionOn<RegistryOf, qb::uuid>;
-
-    static void
-    operator delete(void *block, std::size_t size) noexcept {
-        qb::test::bury(block, size);
-    }
 };
 
 /// A loopback pair: `accepted` for a session to own, `peer` for the test.
@@ -542,26 +535,20 @@ template <typename ServerOf>
 using ServerBaseOf = qb::io::async::tcp::server<ServerOf, SessionOf<ServerOf>, qb::io::transport::accept>;
 
 /// A server that keeps a count of its own under a name qb's registry had given a member function.
-class ServerWithACountNamedAsTheRegistry : public ServerBaseOf<ServerWithACountNamedAsTheRegistry> {
+class ServerWithACountNamedAsTheRegistry
+    : public ServerBaseOf<ServerWithACountNamedAsTheRegistry>
+    , public qb::test::buried {
 public:
     int session_registry = 0;
-
-    static void
-    operator delete(void *block, std::size_t size) noexcept {
-        qb::test::bury(block, size);
-    }
 };
 
 /// A server with a member function of its own under that name.
-class ServerWithAFunctionNamedAsTheRegistry : public ServerBaseOf<ServerWithAFunctionNamedAsTheRegistry> {
+class ServerWithAFunctionNamedAsTheRegistry
+    : public ServerBaseOf<ServerWithAFunctionNamedAsTheRegistry>
+    , public qb::test::buried {
 public:
     void
     session_registry() noexcept {}
-
-    static void
-    operator delete(void *block, std::size_t size) noexcept {
-        qb::test::bury(block, size);
-    }
 };
 
 /// A base of the program's own whose members bear the names the lifetime of qb's registry and acceptor bore.
@@ -579,7 +566,8 @@ struct GameLoop {
 /// A server on that base, which uses each of the three names: found in qb's bases too, each was ambiguous there.
 class ServerOnAGameLoop
     : public GameLoop
-    , public ServerBaseOf<ServerOnAGameLoop> {
+    , public ServerBaseOf<ServerOnAGameLoop>
+    , public qb::test::buried {
 public:
     void
     on(IOSession &) {
@@ -587,18 +575,14 @@ public:
         mark_destroyed();
         ++session_registry;
     }
-
-    static void
-    operator delete(void *block, std::size_t size) noexcept {
-        qb::test::bury(block, size);
-    }
 };
 
 /// One server on two registries, each session class naming it. Where both registries declare a name the server says
 /// which it means, as a program on 3.3.0 does: one disconnected() that tells both.
 class ServerOnTwoRegistries
     : public qb::io::async::io_handler<ServerOnTwoRegistries, SessionOf<ServerOnTwoRegistries, as_player>>
-    , public qb::io::async::io_handler<ServerOnTwoRegistries, SessionOf<ServerOnTwoRegistries, as_admin>> {
+    , public qb::io::async::io_handler<ServerOnTwoRegistries, SessionOf<ServerOnTwoRegistries, as_admin>>
+    , public qb::test::buried {
 public:
     using players = qb::io::async::io_handler<ServerOnTwoRegistries, SessionOf<ServerOnTwoRegistries, as_player>>;
     using admins  = qb::io::async::io_handler<ServerOnTwoRegistries, SessionOf<ServerOnTwoRegistries, as_admin>>;
@@ -613,11 +597,6 @@ public:
     disconnected(qb::uuid const &id) {
         players::disconnected(id);
         admins::disconnected(id);
-    }
-
-    static void
-    operator delete(void *block, std::size_t size) noexcept {
-        qb::test::bury(block, size);
     }
 };
 
@@ -1374,16 +1353,14 @@ public:
     }
 };
 
-class EndingServer : public qb::io::async::tcp::server<EndingServer, EndingSession<EndingServer>, qb::io::transport::accept> {
+class EndingServer
+    : public qb::io::async::tcp::server<EndingServer, EndingSession<EndingServer>, qb::io::transport::accept>
+    , public qb::test::buried {
 public:
     void
     on(qb::io::async::event::disconnected &&) { // its listening socket ended
         ++g_end->told;
         g_end->at("end");
-    }
-    static void
-    operator delete(void *block, std::size_t size) noexcept {
-        qb::test::bury(block, size);
     }
 };
 
@@ -1416,13 +1393,9 @@ public:
         disconnect();
     }
 };
-class TimedEndingServer : public qb::io::use<TimedEndingServer>::tcp::server<TimedEndingSession> {
-public:
-    static void
-    operator delete(void *block, std::size_t size) noexcept {
-        qb::test::bury(block, size);
-    }
-};
+class TimedEndingServer
+    : public qb::io::use<TimedEndingServer>::tcp::server<TimedEndingSession>
+    , public qb::test::buried {};
 
 /// A session that does in its constructor what one may do there -- an inactivity timer, a greeting queued before it has
 /// a socket --, then runs the case's act, or its protocol's constructor does before it. The destructor of the second
@@ -1467,24 +1440,17 @@ public:
         ++g_end->timeouts;
     }
 };
-class BeginningServer : public qb::io::async::tcp::server<BeginningServer, BeginningSession<BeginningServer>, qb::io::transport::accept> {
-public:
-    static void
-    operator delete(void *block, std::size_t size) noexcept {
-        qb::test::bury(block, size);
-    }
-};
+class BeginningServer
+    : public qb::io::async::tcp::server<BeginningServer, BeginningSession<BeginningServer>, qb::io::transport::accept>
+    , public qb::test::buried {};
 /// The same with the registration hook.
 class HookedBeginningServer
-    : public qb::io::async::tcp::server<HookedBeginningServer, BeginningSession<HookedBeginningServer>, qb::io::transport::accept> {
+    : public qb::io::async::tcp::server<HookedBeginningServer, BeginningSession<HookedBeginningServer>, qb::io::transport::accept>
+    , public qb::test::buried {
 public:
     void
     on(BeginningSession<HookedBeginningServer> &) {
         ++g_end->registered;
-    }
-    static void
-    operator delete(void *block, std::size_t size) noexcept {
-        qb::test::bury(block, size);
     }
 };
 
@@ -1502,7 +1468,8 @@ public:
 };
 class ServerOfTwoLeaves
     : public qb::io::async::io_handler<ServerOfTwoLeaves, PlayerLeaf>
-    , public qb::io::async::io_handler<ServerOfTwoLeaves, AdminLeaf> {
+    , public qb::io::async::io_handler<ServerOfTwoLeaves, AdminLeaf>
+    , public qb::test::buried {
 public:
     using players = qb::io::async::io_handler<ServerOfTwoLeaves, PlayerLeaf>;
     using admins  = qb::io::async::io_handler<ServerOfTwoLeaves, AdminLeaf>;
@@ -1518,22 +1485,14 @@ public:
         players::disconnected(id);
         admins::disconnected(id);
     }
-    static void
-    operator delete(void *block, std::size_t size) noexcept {
-        qb::test::bury(block, size);
-    }
 };
 
 /// A bare registry, which a program may copy: the copy holds the sessions of its source.
 class CopiedRegistry;
 using CopiedSession = EndingSession<CopiedRegistry>;
-class CopiedRegistry : public qb::io::async::io_handler<CopiedRegistry, CopiedSession> {
-public:
-    static void
-    operator delete(void *block, std::size_t size) noexcept {
-        qb::test::bury(block, size);
-    }
-};
+class CopiedRegistry
+    : public qb::io::async::io_handler<CopiedRegistry, CopiedSession>
+    , public qb::test::buried {};
 
 class ASessionEndsWithItsServer : public LoopCensus {
 protected:
@@ -1683,13 +1642,9 @@ public:
         ++g_end->disconnected;
     }
 };
-class HookedRegistry : public qb::io::async::io_handler<HookedRegistry, HookedSession> {
-public:
-    static void
-    operator delete(void *block, std::size_t size) noexcept {
-        qb::test::bury(block, size);
-    }
-};
+class HookedRegistry
+    : public qb::io::async::io_handler<HookedRegistry, HookedSession>
+    , public qb::test::buried {};
 inline std::size_t g_found_by_the_late = 0;
 inline HookedSession::HookedSession(HookedRegistry &registry)
     : client(registry)
@@ -1719,13 +1674,9 @@ public:
     void
     on(Protocol::message &&) {}
 };
-class CountingServer : public qb::io::use<CountingServer>::tcp::server<CountingSession> {
-public:
-    static void
-    operator delete(void *block, std::size_t size) noexcept {
-        qb::test::bury(block, size);
-    }
-};
+class CountingServer
+    : public qb::io::use<CountingServer>::tcp::server<CountingSession>
+    , public qb::test::buried {};
 inline CountingSession::CountingSession(CountingServer &server)
     : client(server)
     , _registry(server) {}
