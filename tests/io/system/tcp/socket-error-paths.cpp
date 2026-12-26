@@ -602,6 +602,31 @@ TEST(SocketErrorPaths, ATimedTransferThatEndsShortSaysWhy) {
     EXPECT_FALSE(qb::io::socket::not_send_error(gone)) << gone;
 }
 
+/**
+ * @test A timed receive that ends at the peer's end of stream answers a short count and no error, whatever the wait
+ * before it met
+ */
+TEST(SocketErrorPaths, ATimedReceiveThatMeetsThePeersEndTellsNoError) {
+    qb::io::socket server, client;
+    ASSERT_EQ(server.pserve("127.0.0.1", 0), 0);
+    ASSERT_TRUE(client.open(AF_INET, SOCK_STREAM, 0));
+    ASSERT_EQ(client.connect(server.local_endpoint()), 0);
+    qb::io::socket peer = server.accept();
+    ASSERT_TRUE(peer.is_open());
+    std::thread ends([&peer] {
+        std::this_thread::sleep_for(50ms); // the call waits by then: its first read found nothing
+        EXPECT_EQ(peer.send("45", 2), 2);
+        EXPECT_EQ(peer.shutdown(QB_SD_SEND), 0);
+    });
+    char        room[10] = {};
+    EXPECT_EQ(client.recv_n(room, 10, 5s), 2);
+    EXPECT_EQ(qb::io::socket::get_last_errno(), 0);
+    ends.join();
+    qb::io::socket::set_last_errno(EAGAIN); // of another call
+    EXPECT_EQ(client.recv_n(room, 10, 5s), 0);
+    EXPECT_EQ(qb::io::socket::get_last_errno(), 0);
+}
+
 #if !defined(_WIN32)
 // A thread held past the bound of a timed transfer, what it waits for having come meanwhile. Windows runs the same code; it
 // has no way to hold one thread from outside that leaves the locks it may hold free, so the cases are POSIX's.

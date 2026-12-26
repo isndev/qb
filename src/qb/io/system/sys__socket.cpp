@@ -1152,7 +1152,7 @@ socket::recv_n(socket_type s, void *buf, int len, qb::duration wtimeout, int fla
             continue;
         }
 
-        error = socket::get_last_errno();
+        error = n == 0 ? 0 : socket::get_last_errno(); // the peer's end is no error: a wait before it left its EAGAIN there
         if (n == -1 && socket::not_recv_error(error)) {
             if (wtimeout.count() > 0) {
                 const auto start = std::chrono::steady_clock::now();

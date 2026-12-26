@@ -1182,9 +1182,9 @@ public:
      *          wait. In 3.3.0 a thread that was held past it answered a short count with room to write (Huly QB-1284).
      *
      * @returns:
-     *         If no error occurs, retval == len,
-     *         Oterwise, If retval < len && not_recv_error(get_last_errno()), should
-     *close socket.
+     *         `len` octets, or fewer when the call ended first. get_last_errno() then says why:
+     *         ETIMEDOUT, the bound has passed, and the call may be made again for the rest;
+     *         any other error, close the socket.
      * @remark: `flags` defaults to MSG_NOSIGNAL exactly like send()/sendto(), which
      *          this forwards to. Defaulting it to 0 instead OVERRODE send()'s own
      *          default on the way through, so a write to a peer that had closed
@@ -1204,9 +1204,9 @@ public:
      * @details The bound limits the waits, not the work: once it has passed, what is there is read, with no more wait. In
      *          3.3.0 a thread that was held past it answered a short count with octets there to read (Huly QB-1284).
      * @returns:
-     *         If no error occurs, retval == len,
-     *         Oterwise, If retval < len && not_recv_error(get_last_errno()), should
-     *close socket.
+     *         `len` octets, or fewer when the call ended first. get_last_errno() then says why:
+     *         ETIMEDOUT, the bound has passed, and the call may be made again for the rest;
+     *         0, the peer has ended its stream; any other error, close the socket.
      * @remark: `flags` defaults to MSG_NOSIGNAL to match recv()/recvfrom(), which this
      *          forwards to. See send_n() for why the default has to agree.
      */

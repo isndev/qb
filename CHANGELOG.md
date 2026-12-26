@@ -2697,6 +2697,12 @@ policy.
   a session's, a UDP client's and a file's do. A class whose own constructor is `noexcept` still ends the process
   there. Witnessed in `qb-io-test-system-connector-alloc` (`ClientAlloc`).
 
+- **`recv_n()` tells the peer's end of stream (Huly QB-1284).** When the peer ends its stream, a timed receive answers
+  the octets that came before and leaves `get_last_errno()` at 0. In 3.3.0 it left the last error of the thread there,
+  often the `EAGAIN` of its own wait: a program that calls again on that error never learned of the end. A bound that
+  has passed is told `ETIMEDOUT`, and any other error means that the connection is gone. A program that already reads a
+  short count as the end changes nothing.
+
 ### Documentation
 
 - **A protocol's constructor keeps its component and touches nothing of it: `AProtocol` and the protocols page say
