@@ -997,7 +997,7 @@ qb::io::async::task<bool> onInit() override {
 
 | Goal | Pattern | Entry point |
 |---|---|---|
-| One typed round-trip to one actor | request/reply | `qb::ask` + `qb::answer` (`request.h:337,477`) |
+| One typed round-trip to one actor | request/reply | `qb::ask` + `qb::answer` (`request.h:337,490`) |
 | Bound the total latency of a request chain | request/reply | `qb::ask_by` + `qb::deadline` (`request.h:442,382`) |
 | Ask many, need every reply | scatter-gather | `qb::ask_all` (`scatter.h:59`) |
 | Ask many, fan out without overwhelming a downstream | scatter-gather | `qb::ask_all(…, max_in_flight)` (`scatter.h:113`) |

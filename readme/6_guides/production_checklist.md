@@ -204,7 +204,7 @@ For a busy server every active core at zero latency pins a CPU; on a shared or o
 
 Logging is gated by `QB_WITH_LOGGING` (default **`ON`**), which defines `QB_WITH_LOGGING=1` and compiles in the nanolog-backed `qb::io::log` API. When the option is off, the `qb::io::log` namespace (init/setLevel/Level) is not available. The `LOG_*` macros remain defined — as a `qb::io::cout()` fallback when `QB_STDOUT_LOGGING` is set, otherwise as no-ops.
 
-<!-- src: qb/cmake/qbConfig.cmake:161 (QB_WITH_LOGGING option), qb/cmake/qbConfig.cmake:509-511 (QB_WITH_LOGGING=1 compile def), qb/src/qb/io.h:40-87 (the QB_WITH_LOGGING-guarded qb::io::log namespace) -->
+<!-- src: qb/cmake/qbConfig.cmake:159 (QB_WITH_LOGGING option), qb/cmake/qbConfig.cmake:506-508 (QB_WITH_LOGGING=1 compile def), qb/src/qb/io.h:40-87 (the QB_WITH_LOGGING-guarded qb::io::log namespace) -->
 
 Initialize logging once at startup, before any logging call. `init` takes the log-file path and a roll size in megabytes (default 128):
 
@@ -227,7 +227,7 @@ int main() {
 
 Two related options affect diagnostics rather than the file logger: `QB_STDOUT_LOGGING` (default **OFF**) enables a stdout fallback, and `QB_DEBUG_ACTOR` (default **OFF**) enables actor debugging output. Leave both off in production unless you are actively debugging.
 
-<!-- src: qb/cmake/qbConfig.cmake:199-200 (QB_DEBUG_ACTOR / QB_STDOUT_LOGGING options), :518-523 (compile defs) -->
+<!-- src: qb/cmake/qbConfig.cmake:198-199 (QB_DEBUG_ACTOR / QB_STDOUT_LOGGING options), :518-523 (compile defs) -->
 
 `qb::io::cout()` is a thread-safe console wrapper, but the header itself notes that production code should prefer the logging system over direct console output.
 
@@ -308,7 +308,7 @@ ctest --test-dir build/dev --output-on-failure
 
 Before shipping, also run the suite under sanitizers — this is where memory-safety and data-race regressions surface. The `sanitize` preset configures AddressSanitizer + UndefinedBehaviorSanitizer; `sanitize-thread` configures ThreadSanitizer. Both instrument every qb / qbm / test target and their link step (the `QB_SANITIZE` flags apply regardless of `CMAKE_BUILD_TYPE`, though these presets configure a Debug build).
 
-<!-- src: qb/CMakePresets.json:104-120 (sanitize, sanitize-thread), qb/cmake/qbCompiler.cmake:470-479 (QB_SANITIZE applied to every qb/qbm/test target, regardless of build type) -->
+<!-- src: qb/CMakePresets.json:104-121 (sanitize, sanitize-thread), qb/cmake/qbCompiler.cmake:470-479 (QB_SANITIZE applied to every qb/qbm/test target, regardless of build type) -->
 
 ```bash
 cmake --preset sanitize          # ASan + UBSan

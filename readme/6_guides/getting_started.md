@@ -140,7 +140,7 @@ What each call does:
 
 After `join()` (or after `start(false)` in a single-core engine), check `engine.hasError()` to detect a core that terminated on an error.
 
-<!-- src: qb/src/qb/core/Main.h:1012-1026,1036-1042,1053-1059 -->
+<!-- src: qb/src/qb/core/Main.h:1017-1034,1036-1042,1053-1059 -->
 
 ## 4. A two-actor program: ping/pong
 
@@ -346,7 +346,7 @@ A non-zero exit code means `engine.hasError()` reported a core that terminated o
 - **Do not block in a handler or callback.** `on(...)` handlers and `qb::io::async::callback` bodies run on the core's event-loop thread; a blocking call stalls every actor on that core. Use the async surface in [Asynchronous operations inside actors](../5_core_io_integration/async_in_actors.md) instead.
 - **Subscribe with `registerEvent<T>` in `onInit()`, not your constructor.** `onInit()` is the documented initialization hook: it runs once the actor is fully appended to its core, and `co_return false` from it aborts creation cleanly. A constructor cannot signal initialization failure that way.
 
-<!-- src: qb/src/qb/core/Main.cpp:965-967 (Main::core throws while running), :705-707 (Error::NoActor for a 0-actor core), qb/src/qb/core/Actor.cpp:668-675 (ctor asserts the worker thread), qb/src/qb/core/Actor.h:476-478 (onInit is where registerEvent belongs) -->
+<!-- src: qb/src/qb/core/Main.cpp:965-967 (Main::core throws while running), :705-707 (Error::NoActor for a 0-actor core), qb/src/qb/core/Actor.cpp:668-675 (ctor asserts the worker thread), qb/src/qb/core/Actor.h:473-475 (onInit is where registerEvent belongs) -->
 
 ## Where to go next
 

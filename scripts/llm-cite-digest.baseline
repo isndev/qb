@@ -12,71 +12,71 @@
 # excerpt rather than as an opaque hash.  Fields: doc <TAB> cited-spec <TAB>
 # digest <TAB> excerpt.  Keyed WITHOUT the doc's own line number, so
 # re-flowing a paragraph does not re-key the file.
-llm/qb.llm.api.md	Actor.h:1425-1435	84fc8982e239	* @brief `addRefActor<T>()` marked `[[nodiscard]]` — same call, same ...
-llm/qb.llm.api.md	Actor.h:1444-1502	348256583ed8	/**
-llm/qb.llm.api.md	Actor.h:1504-1539	ebacec412d5d	/**
-llm/qb.llm.api.md	Actor.h:1549-1549	b86d140aa14a	void spawn(std::string_view name, Func &&func) const;
-llm/qb.llm.api.md	Actor.h:1553-1553	f39703789923	void spawn_detached(std::string_view name, Func &&func) const;
-llm/qb.llm.api.md	Actor.h:1555-1571	fdcc13b19f97	/**
-llm/qb.llm.api.md	Actor.h:1720-1729	dadd4620b634	class CoroContext {
-llm/qb.llm.api.md	Actor.h:2209-2320	d5fe9c1e0f9d	struct activation_awaiter {
-llm/qb.llm.api.md	Actor.h:2339-2450	4b7f179a5d2d	class ScopedCoroContext : public CoroContext {
-llm/qb.llm.api.md	Actor.h:2370-2374	1ad81f0d146b	[[nodiscard]] qb::io::async::cancellation_token
-llm/qb.llm.api.md	Actor.h:2446-2449	4ce144bc7795	offload(F &&fn, Args &&...args) const {
-llm/qb.llm.api.md	Actor.h:2458-2461	d1b41f340749	inline ScopedCoroContext
-llm/qb.llm.api.md	Actor.h:2535-2557	8d29a0518d5a	static qb::io::async::task<bool>
-llm/qb.llm.api.md	Actor.h:2576-2596	512fb3c0c4ce	[[nodiscard]] ActorId
-llm/qb.llm.api.md	Actor.h:2587-2593	fa70d7763fca	/**
-llm/qb.llm.api.md	Actor.h:2595-2599	c554c7d881fd	/** @brief True iff the actor is resolved and active (== `get() != nu...
-llm/qb.llm.api.md	Actor.h:2625-2629	3581b76cd645	ready_async(ScopedCoroContext ctx, qb::duration timeout = std::chrono...
-llm/qb.llm.api.md	Actor.h:2630-2635	c49cb9aa9d68	/** @brief `get()` asserted ready in debug builds (deref-when-ready). */
-llm/qb.llm.api.md	Actor.h:2659-2660	7a029450b670	template <typename _Actor>
-llm/qb.llm.api.md	Actor.h:2980-2980	a0e051d59cc7	using coro_context = CoroContext;
-llm/qb.llm.api.md	Actor.h:2988-2988	bd93422ca84b	using scoped_coro_context = ScopedCoroContext;
-llm/qb.llm.api.md	Actor.h:517-533	3a24e13e66c4	/**
-llm/qb.llm.api.md	Actor.h:563-584	c0770292de14	static void *
-llm/qb.llm.api.md	Actor.h:782-802	6d433ed7aa37	/**
-llm/qb.llm.api.md	Actor.h:842-859	11edeff824dc	/**
-llm/qb.llm.api.md	Actor.h:875-919	925431a07bbb	/**
+llm/qb.llm.api.md	Actor.h:1435-1445	84fc8982e239	* @brief `addRefActor<T>()` marked `[[nodiscard]]` — same call, same ...
+llm/qb.llm.api.md	Actor.h:1454-1512	348256583ed8	/**
+llm/qb.llm.api.md	Actor.h:1514-1549	ebacec412d5d	/**
+llm/qb.llm.api.md	Actor.h:1559-1559	b86d140aa14a	void spawn(std::string_view name, Func &&func) const;
+llm/qb.llm.api.md	Actor.h:1563-1563	f39703789923	void spawn_detached(std::string_view name, Func &&func) const;
+llm/qb.llm.api.md	Actor.h:1565-1581	fdcc13b19f97	/**
+llm/qb.llm.api.md	Actor.h:1730-1739	dadd4620b634	class CoroContext {
+llm/qb.llm.api.md	Actor.h:2237-2348	d5fe9c1e0f9d	struct activation_awaiter {
+llm/qb.llm.api.md	Actor.h:2367-2478	4b7f179a5d2d	class ScopedCoroContext : public CoroContext {
+llm/qb.llm.api.md	Actor.h:2398-2402	1ad81f0d146b	[[nodiscard]] qb::io::async::cancellation_token
+llm/qb.llm.api.md	Actor.h:2474-2477	4ce144bc7795	offload(F &&fn, Args &&...args) const {
+llm/qb.llm.api.md	Actor.h:2486-2490	9cc0b5b30044	inline ScopedCoroContext
+llm/qb.llm.api.md	Actor.h:2563-2585	8d29a0518d5a	static qb::io::async::task<bool>
+llm/qb.llm.api.md	Actor.h:2604-2627	140099a9edcc	[[nodiscard]] ActorId
+llm/qb.llm.api.md	Actor.h:2615-2621	fa70d7763fca	/**
+llm/qb.llm.api.md	Actor.h:2623-2627	c554c7d881fd	/** @brief True iff the actor is resolved and active (== `get() != nu...
+llm/qb.llm.api.md	Actor.h:2653-2657	3581b76cd645	ready_async(ScopedCoroContext ctx, qb::duration timeout = std::chrono...
+llm/qb.llm.api.md	Actor.h:2658-2664	62d8666d9e6f	/** @brief `get()` asserted ready in debug builds (deref-when-ready). */
+llm/qb.llm.api.md	Actor.h:2687-2688	7a029450b670	template <typename _Actor>
+llm/qb.llm.api.md	Actor.h:3008-3008	a0e051d59cc7	using coro_context = CoroContext;
+llm/qb.llm.api.md	Actor.h:3016-3016	bd93422ca84b	using scoped_coro_context = ScopedCoroContext;
+llm/qb.llm.api.md	Actor.h:518-539	c47f6b642f06	/**
+llm/qb.llm.api.md	Actor.h:569-590	c0770292de14	static void *
+llm/qb.llm.api.md	Actor.h:788-808	6d433ed7aa37	/**
+llm/qb.llm.api.md	Actor.h:848-865	11edeff824dc	/**
+llm/qb.llm.api.md	Actor.h:881-925	925431a07bbb	/**
 llm/qb.llm.api.md	CoreStats.h:52-89	bb97fba05afb	struct CoreStats {
 llm/qb.llm.api.md	DeadLetter.h:42-61	a6bc410ac76b	enum class DeadLetterReason : std::uint8_t {
-llm/qb.llm.api.md	DeathWatch.h:39-56	d88ed992e2b3	/*!
-llm/qb.llm.api.md	DeathWatch.h:82-99	4301514665c6	/*!
+llm/qb.llm.api.md	DeathWatch.h:39-57	5e8fef8e038d	/*!
+llm/qb.llm.api.md	DeathWatch.h:83-100	4301514665c6	/*!
 llm/qb.llm.api.md	Event.h:950-951	e76bd16e4192	template <typename... _Args>
 llm/qb.llm.api.md	Event.h:959-960	46b3869d9c8b	template <typename... _Args>
-llm/qb.llm.api.md	TestKit.h:1243-1298	3d2d94fe295d	template <typename E>
-llm/qb.llm.api.md	TestKit.h:1317-1364	de16f19c44e8	template <typename E>
-llm/qb.llm.api.md	TestKit.h:1389-1500	a090ab3f8ec5	class TestKit {
-llm/qb.llm.api.md	TestKit.h:465-523	b14e80eb490a	class Asker : public qb::Actor {
-llm/qb.llm.api.md	TestKit.h:700-734	ca981c92a86c	struct RunResult {
-llm/qb.llm.api.md	TestKit.h:748-752	414ee3f8cbca	class probe_gone_error : public std::runtime_error {
-llm/qb.llm.api.md	TestKit.h:901-1196	f14ff16c0b67	template <typename... Events>
-llm/qb.llm.api.md	VirtualCore.cpp:1081-1083	7796660a5f5b	if (killed) [[unlikely]] {
-llm/qb.llm.api.md	VirtualCore.cpp:1406-1426	ff1ebc79094a	const bool        service = id.slot() > ActorId::ServiceBand;
-llm/qb.llm.api.md	VirtualCore.cpp:1734-1736	ebc51736721c	VirtualCore::__dead_letter__(Event const &event, DeadLetterReason con...
-llm/qb.llm.api.md	VirtualCore.cpp:1820-1829	7d4ae705cc27	// Death watch (Huly QB-51): cold, at the end of the file -- reached ...
-llm/qb.llm.api.md	VirtualCore.cpp:1844-1848	e7abeff6305d	if (!_engine._core_set.raw().contains(core)) {
-llm/qb.llm.api.md	VirtualCore.cpp:1852-1859	822f6bd59be9	auto &mine = _engine.watchers_of(_engine._core_set.resolve(core))[_re...
-llm/qb.llm.api.md	VirtualCore.cpp:1877-1883	e0bd3673e38a	VirtualCore::__register_watch__(ActorId const target, ActorId const w...
-llm/qb.llm.api.md	VirtualCore.cpp:1903-1922	00ea57857359	void
-llm/qb.llm.api.md	VirtualCore.cpp:1924-1934	048d2210be75	void
-llm/qb.llm.api.md	VirtualCore.cpp:667-705	035bf7d2fe93	// Snapshot identities, not pointers: a previous onInit may destroy a...
-llm/qb.llm.api.md	VirtualCore.cpp:848-878	04dfa6ede22e	const bool   failed = dying || act.cancelling || overflowed || !ok ||...
-llm/qb.llm.api.md	VirtualCore.h:1241-1263	4f679e59b3c4	_ServiceActor *
-llm/qb.llm.api.md	VirtualCore.h:1495-1509	090b760196e5	template <typename _Actor>
-llm/qb.llm.api.md	VirtualCore.h:1729-1731	61c0b8a45ff7	Actor::spawn_detached(std::string_view name, Func &&func) const {
-llm/qb.llm.api.md	VirtualCore.h:1729-1738	5626538722c5	Actor::spawn_detached(std::string_view name, Func &&func) const {
-llm/qb.llm.api.md	VirtualCore.h:1743-1746	dc577fe91929	Actor::spawn(std::string_view name, Func &&func) const {
-llm/qb.llm.api.md	VirtualCore.h:1743-1754	4592a4bd1df3	Actor::spawn(std::string_view name, Func &&func) const {
+llm/qb.llm.api.md	TestKit.h:1248-1303	3d2d94fe295d	template <typename E>
+llm/qb.llm.api.md	TestKit.h:1322-1369	de16f19c44e8	template <typename E>
+llm/qb.llm.api.md	TestKit.h:1394-1505	a090ab3f8ec5	class TestKit {
+llm/qb.llm.api.md	TestKit.h:465-528	a533cce263be	class Asker : public qb::Actor {
+llm/qb.llm.api.md	TestKit.h:705-739	ca981c92a86c	struct RunResult {
+llm/qb.llm.api.md	TestKit.h:753-757	414ee3f8cbca	class probe_gone_error : public std::runtime_error {
+llm/qb.llm.api.md	TestKit.h:906-1201	f14ff16c0b67	template <typename... Events>
+llm/qb.llm.api.md	VirtualCore.cpp:1126-1128	7796660a5f5b	if (killed) [[unlikely]] {
+llm/qb.llm.api.md	VirtualCore.cpp:1448-1472	571bd87baf65	const bool        service = id.slot() > ActorId::ServiceBand;
+llm/qb.llm.api.md	VirtualCore.cpp:1784-1786	ebc51736721c	VirtualCore::__dead_letter__(Event const &event, DeadLetterReason con...
+llm/qb.llm.api.md	VirtualCore.cpp:1870-1879	7d4ae705cc27	// Death watch (Huly QB-51): cold, at the end of the file -- reached ...
+llm/qb.llm.api.md	VirtualCore.cpp:1913-1917	e7abeff6305d	if (!_engine._core_set.raw().contains(core)) {
+llm/qb.llm.api.md	VirtualCore.cpp:1921-1928	822f6bd59be9	auto &mine = _engine.watchers_of(_engine._core_set.resolve(core))[_re...
+llm/qb.llm.api.md	VirtualCore.cpp:2050-2054	d36e9d1931b5	// removal at the end of this pass answers. No actor at all: it never...
+llm/qb.llm.api.md	VirtualCore.cpp:2079-2098	00ea57857359	void
+llm/qb.llm.api.md	VirtualCore.cpp:2100-2112	c12926be4537	void
+llm/qb.llm.api.md	VirtualCore.cpp:698-736	035bf7d2fe93	// Snapshot identities, not pointers: a previous onInit may destroy a...
+llm/qb.llm.api.md	VirtualCore.cpp:887-917	04dfa6ede22e	const bool   failed = dying || act.cancelling || overflowed || !ok ||...
+llm/qb.llm.api.md	VirtualCore.h:1270-1292	4f679e59b3c4	_ServiceActor *
+llm/qb.llm.api.md	VirtualCore.h:1528-1542	090b760196e5	template <typename _Actor>
+llm/qb.llm.api.md	VirtualCore.h:1773-1775	61c0b8a45ff7	Actor::spawn_detached(std::string_view name, Func &&func) const {
+llm/qb.llm.api.md	VirtualCore.h:1773-1782	2246b10b1b6d	Actor::spawn_detached(std::string_view name, Func &&func) const {
+llm/qb.llm.api.md	VirtualCore.h:1784-1798	1ae5e9afbf98	template <typename Func>
+llm/qb.llm.api.md	VirtualCore.h:1786-1789	dc577fe91929	Actor::spawn(std::string_view name, Func &&func) const {
 llm/qb.llm.api.md	async/io_handler.h:832-835	98fb68963a28	[[nodiscard]] session_map_t &
 llm/qb.llm.api.md	async/io_handler.h:856-859	ee4101b0b175	[[nodiscard]] std::size_t
 llm/qb.llm.api.md	combinators.h:72-72	f1f1a4f9f866	to_task(task<T> &&t) noexcept {
-llm/qb.llm.api.md	container/growable_ring.h:60-60	6ccfe2d90a0b	class growable_ring {
+llm/qb.llm.api.md	container/growable_ring.h:64-64	6ccfe2d90a0b	class growable_ring {
 llm/qb.llm.api.md	coroutine-detached.cpp:878-938	e89ffa7ebc88	// 16. Coroutine outlives its actor — shared_ptr RAII counter must no...
 llm/qb.llm.api.md	coroutine/cancellation.h:287-304	46df22c06e52	struct child_state final : state {
 llm/qb.llm.api.md	coroutine/cancellation.h:399-400	3d323ac75765	if (snapshot->_child_links)
 llm/qb.llm.api.md	coroutine/cancellation.h:646-667	e827eda2278d	inline cancellation_token
-llm/qb.llm.api.md	coroutine/cancellation.h:974-974	ffff25485ea6	state->result.emplace(co_await state->inner_task);
+llm/qb.llm.api.md	coroutine/cancellation.h:973-973	ffff25485ea6	state->result.emplace(co_await state->inner_task);
 llm/qb.llm.api.md	coroutine/utils.h:399-399	28acf5a5fc82	pin_frame_copy(T &copy) noexcept {
 llm/qb.llm.api.md	crypto.h:1068-1068	9613fb7d2235	static std::vector<unsigned char> x25519_key_exchange(const std::vect...
 llm/qb.llm.api.md	crypto.h:1080-1080	d0e7c7fb5535	static std::vector<unsigned char> x25519_key_exchange(const std::stri...
@@ -103,35 +103,35 @@ llm/qb.llm.api.md	metrics.h:272-272	8de7d688abaa	void describe(snapshot &snap, q
 llm/qb.llm.api.md	metrics.h:283-283	c90dbf2c7516	void describe_dispatch(snapshot &snap, qb::TimingStats const &stats, ...
 llm/qb.llm.api.md	metrics.h:49-49	696349a07321	enum class metric_type : std::uint8_t {
 llm/qb.llm.api.md	metrics.h:70-70	8fa03deb8696	inline constexpr std::string_view text_content_type = "text/plain; ve...
-llm/qb.llm.api.md	metrics_registry.h:178-178	33a57aecca79	class Registry final : public detail::basic_registry<detail::registry...
-llm/qb.llm.api.md	metrics_registry.h:201-201	6c8382a13c3c	[[nodiscard]] qb::io::async::task<snapshot> scrape(qb::Actor const &s...
-llm/qb.llm.api.md	metrics_registry.h:72-72	1bd56c0e9f46	using source = std::function<void(snapshot &)>;
-llm/qb.llm.api.md	metrics_registry.h:94-94	f5d4ae0baac2	class source_handle {
+llm/qb.llm.api.md	metrics_registry.h:178-178	2abbf483085b	* @details A `qb::ServiceActor`: its actors reach it with `getService...
+llm/qb.llm.api.md	metrics_registry.h:205-205	6c8382a13c3c	[[nodiscard]] qb::io::async::task<snapshot> scrape(qb::Actor const &s...
+llm/qb.llm.api.md	metrics_registry.h:73-73	1bd56c0e9f46	using source = std::function<void(snapshot &)>;
+llm/qb.llm.api.md	metrics_registry.h:95-95	f5d4ae0baac2	class source_handle {
 llm/qb.llm.api.md	offload.h:107-130	ff79703e68d4	struct offload_stats {
 llm/qb.llm.api.md	offload.h:124-124	f009c11da3b1	bool set_offload_threads(std::size_t n) noexcept;
 llm/qb.llm.api.md	offload.h:240-240	2c8069f7c8d0	class offload_awaiter final : public awaiter_base {
 llm/qb.llm.api.md	offload.h:313-313	fec5045b6b24	offload(F &&fn, Args &&...args) {
-llm/qb.llm.api.md	request.h:110-110	34270c98a08c	class ask_operation {
-llm/qb.llm.api.md	request.h:196-196	54e40aa6bc8d	class ask_emplace_operation {
-llm/qb.llm.api.md	scheduler.h:1201-1204	1cdfb1dc422b	[[nodiscard]] bool
-llm/qb.llm.api.md	scheduler.h:544-544	9764932307e8	struct parked_coroutine {
-llm/qb.llm.api.md	scheduler.h:942-942	7dc21eb4cb92	void spawn(std::string_view name, task<void> &&t);
-llm/qb.llm.api.md	scheduler.h:949-949	bfcf25cd125c	spawn(std::string_view name, Callable fn) {
-llm/qb.llm.api.md	scheduler.h:964-964	d4378b7b6e55	bool set_suspension_tracking(bool on);
-llm/qb.llm.api.md	scheduler.h:968-968	8cd772062a6b	suspension_tracking() noexcept {
-llm/qb.llm.api.md	scheduler.h:978-978	1ef3f88ff236	[[nodiscard]] std::vector<parked_coroutine> dump() const;
-llm/qb.llm.api.md	scheduler.h:982-982	1acc0272cc17	void dump(std::ostream &os) const;
+llm/qb.llm.api.md	request.h:111-111	34270c98a08c	class ask_operation {
+llm/qb.llm.api.md	request.h:202-202	54e40aa6bc8d	class ask_emplace_operation {
+llm/qb.llm.api.md	scheduler.h:1001-1001	8cd772062a6b	suspension_tracking() noexcept {
+llm/qb.llm.api.md	scheduler.h:1011-1011	1ef3f88ff236	[[nodiscard]] std::vector<parked_coroutine> dump() const;
+llm/qb.llm.api.md	scheduler.h:1015-1015	1acc0272cc17	void dump(std::ostream &os) const;
+llm/qb.llm.api.md	scheduler.h:1234-1237	1cdfb1dc422b	[[nodiscard]] bool
+llm/qb.llm.api.md	scheduler.h:561-561	9764932307e8	struct parked_coroutine {
+llm/qb.llm.api.md	scheduler.h:975-975	7dc21eb4cb92	void spawn(std::string_view name, task<void> &&t);
+llm/qb.llm.api.md	scheduler.h:982-982	bfcf25cd125c	spawn(std::string_view name, Callable fn) {
+llm/qb.llm.api.md	scheduler.h:997-997	d4378b7b6e55	bool set_suspension_tracking(bool on);
 llm/qb.llm.api.md	spawn.h:282-290	2cea84d8a328	struct SpawnRequest : qb::Request<spawn_result> {
-llm/qb.llm.api.md	spawn.h:321-487	bc842f1f6ccf	class Spawner : public qb::ServiceActor<Spawner> {
-llm/qb.llm.api.md	spawn.h:551-581	e5d1b4002a3c	template <class A, class... Args>
+llm/qb.llm.api.md	spawn.h:321-493	a7ea1a9427f7	class Spawner : public qb::ServiceActor<Spawner> {
+llm/qb.llm.api.md	spawn.h:557-587	e5d1b4002a3c	template <class A, class... Args>
 llm/qb.llm.api.md	spawn.h:61-71	295e5637a623	enum class spawn_status : std::uint8_t {
 llm/qb.llm.api.md	spawn.h:78-86	42b82c0b3a96	struct spawn_result {
 llm/qb.llm.api.md	src/qb/core/ActorId.h:414-420	8cdd532fc651	valid_raw(std::uint64_t raw) noexcept {
 llm/qb.llm.api.md	src/qb/core/ActorId.h:435-478	4b567f72bffc	static constexpr std::uint64_t NotFound        = 0;
 llm/qb.llm.api.md	src/qb/core/ActorId.h:479-542	572c5de39c0d	[[nodiscard]] constexpr std::uint64_t
 llm/qb.llm.api.md	src/qb/core/ActorId.h:704-710	690a03a23553	std::size_t
-llm/qb.llm.api.md	src/qb/core/VirtualCore.cpp:1968-2001	929f5caccb59	void
-llm/qb.llm.api.md	src/qb/core/VirtualCore.cpp:2365-2381	8436d11ac4ed	detail::ActorIdPool::release_slow(ActorId const id) noexcept {
+llm/qb.llm.api.md	src/qb/core/VirtualCore.cpp:2146-2163	c1643566987d	void
+llm/qb.llm.api.md	src/qb/core/VirtualCore.cpp:2532-2548	8436d11ac4ed	detail::ActorIdPool::release_slow(ActorId const id) noexcept {
 llm/qb.llm.api.md	src/qb/core/detail/actor_id_pool.h:41-90	7da172c80143	class ActorIdPool {
 llm/qb.llm.api.md	src/qb/io/async/listener.cpp:175-266	17ea4dfb79c1	// The named stop of a QUIC endpoint destroyed from inside one of its...
 llm/qb.llm.api.md	src/qb/io/async/quic/endpoint.h:1071-1080	9b8e3feb5476	/// The backend's statistics, read for `stats()` when it is asked. A ...
@@ -215,61 +215,62 @@ llm/qb.llm.api.md	task.h:717-717	54cb61305239	return_value(T &&value) noexcept(s
 llm/qb.llm.api.md	task.h:729-729	a9d4cd8280c6	return_value(T const &value) noexcept(std::is_nothrow_copy_constructi...
 llm/qb.llm.api.md	task.h:899-914	f2192a619a48	await_resume() {
 llm/qb.llm.api.md	thread_arena.h:94-216	ea8135f03b7e	class thread_arena {
-llm/qb.llm.api.md	tracking.cpp:330-413	614fb6d501f2	std::vector<parked_coroutine>
+llm/qb.llm.api.md	tracking.cpp:330-418	98750eaca6e4	std::vector<parked_coroutine>
 llm/qb.llm.api.md	tracking.h:209-209	11314daa4143	track_suspension(std::coroutine_handle<> h, char const *kind) noexcept {
 llm/qb.llm.api.md	uri.cpp:1296-1300	55534ab5e7e1	if (port_begin && port_begin < port_end) {
 llm/qb.llm.api.md	uri.h:632-632	ad1019a20273	has_query() const noexcept {
-llm/qb.llm.md	Actor.cpp:673-678	df9e20a73808	Actor::Actor() noexcept
-llm/qb.llm.md	Actor.cpp:673-688	6e87f36f759e	Actor::Actor() noexcept
-llm/qb.llm.md	Actor.cpp:865-882	846f083df48d	Actor::reply(Event &event) const noexcept {
-llm/qb.llm.md	Actor.h:1079-1084	411d83537697	* This is the primary and recommended method for sending events. Even...
-llm/qb.llm.md	Actor.h:1124-1130	785b2503a3c0	* @warning `noexcept`: an allocation failure while growing the pipe b...
-llm/qb.llm.md	Actor.h:1139-1143	31e37e853c4c	* Events sent using `send()` are not guaranteed to be received in the...
-llm/qb.llm.md	Actor.h:1396-1401	4dff7d7441e7	* @return A phase-aware `qb::ActorHandle<_Actor>`. The handle's `id()...
-llm/qb.llm.md	Actor.h:1422-1422	70a286fe36e6	ActorHandle<_Actor> addRefActor(_Args &&...args) const;
-llm/qb.llm.md	Actor.h:1444-1502	348256583ed8	/**
-llm/qb.llm.md	Actor.h:1502-1502	c83d000c16b8	void spawn_detached(Func &&func) const;
-llm/qb.llm.md	Actor.h:1504-1539	ebacec412d5d	/**
-llm/qb.llm.md	Actor.h:1539-1539	f9f0e3c13c7d	void spawn(Func &&func) const;
-llm/qb.llm.md	Actor.h:1549-1549	b86d140aa14a	void spawn(std::string_view name, Func &&func) const;
-llm/qb.llm.md	Actor.h:1555-1571	fdcc13b19f97	/**
-llm/qb.llm.md	Actor.h:1715-1721	7df8f4e2778e	* Provides a restricted interface for coroutines to interact with
-llm/qb.llm.md	Actor.h:2339-2450	4b7f179a5d2d	class ScopedCoroContext : public CoroContext {
-llm/qb.llm.md	Actor.h:2419-2449	b58dae224f2c	* @brief `qb::io::async::offload(fn, args...)` scoped to the actor: r...
-llm/qb.llm.md	Actor.h:2446-2449	4ce144bc7795	offload(F &&fn, Args &&...args) const {
-llm/qb.llm.md	Actor.h:2458-2461	d1b41f340749	inline ScopedCoroContext
-llm/qb.llm.md	Actor.h:2576-2596	512fb3c0c4ce	[[nodiscard]] ActorId
-llm/qb.llm.md	Actor.h:2630-2635	c49cb9aa9d68	/** @brief `get()` asserted ready in debug builds (deref-when-ready). */
-llm/qb.llm.md	Actor.h:517-540	36939744466b	/**
-llm/qb.llm.md	Actor.h:563-584	c0770292de14	static void *
-llm/qb.llm.md	Actor.h:782-802	6d433ed7aa37	/**
-llm/qb.llm.md	Actor.h:805-822	7909695fe917	* @brief Get current time from the VirtualCore's perspective (nanosec...
-llm/qb.llm.md	Actor.h:875-919	925431a07bbb	/**
+llm/qb.llm.md	Actor.cpp:668-673	df9e20a73808	Actor::Actor() noexcept
+llm/qb.llm.md	Actor.cpp:668-683	6e87f36f759e	Actor::Actor() noexcept
+llm/qb.llm.md	Actor.cpp:860-877	846f083df48d	Actor::reply(Event &event) const noexcept {
+llm/qb.llm.md	Actor.h:1087-1092	411d83537697	* This is the primary and recommended method for sending events. Even...
+llm/qb.llm.md	Actor.h:1132-1138	785b2503a3c0	* @warning `noexcept`: an allocation failure while growing the pipe b...
+llm/qb.llm.md	Actor.h:1147-1151	31e37e853c4c	* Events sent using `send()` are not guaranteed to be received in the...
+llm/qb.llm.md	Actor.h:1405-1410	4dff7d7441e7	* @return A phase-aware `qb::ActorHandle<_Actor>`. The handle's `id()...
+llm/qb.llm.md	Actor.h:1432-1432	70a286fe36e6	ActorHandle<_Actor> addRefActor(_Args &&...args) const;
+llm/qb.llm.md	Actor.h:1454-1512	348256583ed8	/**
+llm/qb.llm.md	Actor.h:1512-1512	c83d000c16b8	void spawn_detached(Func &&func) const;
+llm/qb.llm.md	Actor.h:1514-1549	ebacec412d5d	/**
+llm/qb.llm.md	Actor.h:1549-1549	f9f0e3c13c7d	void spawn(Func &&func) const;
+llm/qb.llm.md	Actor.h:1559-1559	b86d140aa14a	void spawn(std::string_view name, Func &&func) const;
+llm/qb.llm.md	Actor.h:1565-1581	fdcc13b19f97	/**
+llm/qb.llm.md	Actor.h:1725-1731	7df8f4e2778e	* Provides a restricted interface for coroutines to interact with
+llm/qb.llm.md	Actor.h:2367-2478	4b7f179a5d2d	class ScopedCoroContext : public CoroContext {
+llm/qb.llm.md	Actor.h:2447-2477	b58dae224f2c	* @brief `qb::io::async::offload(fn, args...)` scoped to the actor: r...
+llm/qb.llm.md	Actor.h:2474-2477	4ce144bc7795	offload(F &&fn, Args &&...args) const {
+llm/qb.llm.md	Actor.h:2486-2490	9cc0b5b30044	inline ScopedCoroContext
+llm/qb.llm.md	Actor.h:2604-2627	140099a9edcc	[[nodiscard]] ActorId
+llm/qb.llm.md	Actor.h:2658-2663	c49cb9aa9d68	/** @brief `get()` asserted ready in debug builds (deref-when-ready). */
+llm/qb.llm.md	Actor.h:2658-2664	62d8666d9e6f	/** @brief `get()` asserted ready in debug builds (deref-when-ready). */
+llm/qb.llm.md	Actor.h:518-546	1847652891ae	/**
+llm/qb.llm.md	Actor.h:569-590	c0770292de14	static void *
+llm/qb.llm.md	Actor.h:788-808	6d433ed7aa37	/**
+llm/qb.llm.md	Actor.h:811-828	7909695fe917	* @brief Get current time from the VirtualCore's perspective (nanosec...
+llm/qb.llm.md	Actor.h:881-925	925431a07bbb	/**
 llm/qb.llm.md	CoreStats.h:52-89	bb97fba05afb	struct CoreStats {
 llm/qb.llm.md	DeadLetter.h:42-61	a6bc410ac76b	enum class DeadLetterReason : std::uint8_t {
-llm/qb.llm.md	DeathWatch.h:39-99	727ef60e200b	/*!
+llm/qb.llm.md	DeathWatch.h:39-100	7f694a2852de	/*!
 llm/qb.llm.md	Event.h:915-928	63da79c13fa5	* @details Presence IS the status (a dead actor never replies), so th...
 llm/qb.llm.md	ICallback.h:16-19	88e747230d39	* @warning The tick handler is executed on the `VirtualCore`'s event-...
-llm/qb.llm.md	Main.cpp:704-706	74f8f97adb96	} else if (core_factory.empty()) {
-llm/qb.llm.md	Main.cpp:937-939	0f521c2df42b	Main::core(CoreId const index) {
-llm/qb.llm.md	Main.h:315-332	27e40ca75c18	CoreInitializer &setLatency(qb::duration latency = qb::duration::zero...
+llm/qb.llm.md	Main.cpp:705-707	74f8f97adb96	} else if (core_factory.empty()) {
+llm/qb.llm.md	Main.cpp:965-967	0f521c2df42b	Main::core(CoreId const index) {
+llm/qb.llm.md	Main.h:318-335	27e40ca75c18	CoreInitializer &setLatency(qb::duration latency = qb::duration::zero...
 llm/qb.llm.md	Pipe.h:148-163	4ddfc7959391	* @warning **noexcept + allocation.** This method is `noexcept`, yet ...
-llm/qb.llm.md	VirtualCore.cpp:1081-1083	7796660a5f5b	if (killed) [[unlikely]] {
-llm/qb.llm.md	VirtualCore.cpp:1232-1256	29ddceb4af41	VirtualCore::initActor(Actor &actor, bool const doInit) noexcept {
-llm/qb.llm.md	VirtualCore.cpp:1402-1426	dd710026c232	// Detach the owning unique_ptr before calling user ~Actor(). A destr...
-llm/qb.llm.md	VirtualCore.cpp:1494-1509	27e395b7dc18	VirtualCore::send(Event const &event) noexcept {
-llm/qb.llm.md	VirtualCore.cpp:1662-1669	9419691a00a7	VirtualCore::time() const noexcept {
-llm/qb.llm.md	VirtualCore.cpp:1844-1859	0ff1677660c2	if (!_engine._core_set.raw().contains(core)) {
-llm/qb.llm.md	VirtualCore.cpp:1903-1933	3f500436cb6f	void
-llm/qb.llm.md	VirtualCore.cpp:1969-2001	31b9a2ff2cc0	VirtualCore::__on_actor_down__(ActorId const id, DownReason const rea...
-llm/qb.llm.md	VirtualCore.cpp:2194-2198	c8c59098d539	VirtualCore::__send_unpublished__(Event const &event) noexcept {
-llm/qb.llm.md	VirtualCore.cpp:709-721	8d99fb8335d5	// `task` starts suspended: resume once to reach the first `co_await`...
-llm/qb.llm.md	VirtualCore.cpp:866-878	8fc5df79bf34	__dead_letter__(*ev, DeadLetterReason::init_failed);
-llm/qb.llm.md	VirtualCore.h:1052-1064	ecd24d637833	* @brief Get the current cached time for this VirtualCore's processin...
-llm/qb.llm.md	VirtualCore.h:1241-1263	4f679e59b3c4	_ServiceActor *
-llm/qb.llm.md	VirtualCore.h:1679-1688	1de53ea4e457	actor_coro_wrapper(Func func, CoroContext ctx, coro_census_ref counte...
-llm/qb.llm.md	VirtualCore.h:1700-1710	987a5a9d759b	actor_scoped_coro_wrapper(Func func, Ctx ctx, coro_census_ref counter) {
-llm/qb.llm.md	VirtualCore.h:1727-1738	095ce8f5dddd	template <typename Func>
+llm/qb.llm.md	VirtualCore.cpp:1126-1128	7796660a5f5b	if (killed) [[unlikely]] {
+llm/qb.llm.md	VirtualCore.cpp:1277-1299	54b3b98d5b04	VirtualCore::initActor(Actor &actor, bool const doInit) noexcept {
+llm/qb.llm.md	VirtualCore.cpp:1444-1472	3302ac9bfdf1	// Detach the owning unique_ptr before calling user ~Actor(). A destr...
+llm/qb.llm.md	VirtualCore.cpp:1544-1559	27e395b7dc18	VirtualCore::send(Event const &event) noexcept {
+llm/qb.llm.md	VirtualCore.cpp:1712-1719	9419691a00a7	VirtualCore::time() const noexcept {
+llm/qb.llm.md	VirtualCore.cpp:1913-1928	0ff1677660c2	if (!_engine._core_set.raw().contains(core)) {
+llm/qb.llm.md	VirtualCore.cpp:2079-2112	ec30b58b0e32	void
+llm/qb.llm.md	VirtualCore.cpp:2147-2163	74f47d1f0ea7	VirtualCore::__on_actor_down__(ActorId const id, DownReason const rea...
+llm/qb.llm.md	VirtualCore.cpp:2355-2359	c8c59098d539	VirtualCore::__send_unpublished__(Event const &event) noexcept {
+llm/qb.llm.md	VirtualCore.cpp:740-752	8d99fb8335d5	// `task` starts suspended: resume once to reach the first `co_await`...
+llm/qb.llm.md	VirtualCore.cpp:905-917	8fc5df79bf34	__dead_letter__(*ev, DeadLetterReason::init_failed);
+llm/qb.llm.md	VirtualCore.h:1081-1093	ecd24d637833	* @brief Get the current cached time for this VirtualCore's processin...
+llm/qb.llm.md	VirtualCore.h:1270-1292	4f679e59b3c4	_ServiceActor *
+llm/qb.llm.md	VirtualCore.h:1717-1729	6abfe02c2c20	actor_coro_wrapper(Func func, CoroContext ctx, coro_census_ref counte...
+llm/qb.llm.md	VirtualCore.h:1741-1754	8695de407437	actor_scoped_coro_wrapper(Func func, Ctx ctx, coro_census_ref counter) {
+llm/qb.llm.md	VirtualCore.h:1771-1782	865acd8da283	template <typename Func>
 llm/qb.llm.md	async/io.h:373-378	18d9d27368e4	* @note **Thread Safety:** Instances of classes derived from `base` a...
 llm/qb.llm.md	async/io.h:393-394	a4c543b645e5	base()
 llm/qb.llm.md	async/io.h:402-406	d6470b3638a4	~base() {
@@ -277,21 +278,21 @@ llm/qb.llm.md	async/listener.h:237-249	04faa0f1d4e6	* Each thread has its own li
 llm/qb.llm.md	awaiter.h:162-162	38e4fa4796b1	virtual void await_suspend(std::coroutine_handle<> h) = 0;
 llm/qb.llm.md	base.h:628-628	b16b009d8fe5	this->not_ok();
 llm/qb.llm.md	buffered_io.h:264-266	9e81b04033ae	protocol_pass() noexcept {
-llm/qb.llm.md	channel.h:1628-1628	1fdcebbed208	channel_select_awaiter(const channel_select_awaiter &)            = d...
-llm/qb.llm.md	channel.h:265-265	2f5606bfe61b	send_awaiter(const send_awaiter &)            = delete;
-llm/qb.llm.md	combinators.h:194-194	db4da5a6aa58	when_all_awaiter(const when_all_awaiter &)            = delete;
+llm/qb.llm.md	channel.h:1807-1807	1fdcebbed208	channel_select_awaiter(const channel_select_awaiter &)            = d...
+llm/qb.llm.md	channel.h:317-317	2f5606bfe61b	send_awaiter(const send_awaiter &)            = delete;
+llm/qb.llm.md	combinators.h:196-196	db4da5a6aa58	when_all_awaiter(const when_all_awaiter &)            = delete;
 llm/qb.llm.md	combinators.h:66-66	2e37ad078057	* @details `when_all`, `when_any`, `race` and `coro_with_timeout` sto...
 llm/qb.llm.md	compression.h:40-42	eb5735552e9f	#ifndef QB_HAS_COMPRESSION
 llm/qb.llm.md	config.h:175-175	1f710e001db3	#define QB_MAX_MESSAGE_SIZE static_cast<std::size_t>(100 * 1024 * 102...
 llm/qb.llm.md	config.h:251-251	e86da2b7a942	#define QB_MAX_READ_BUFFER_SIZE static_cast<std::size_t>(200 * 1024 *...
 llm/qb.llm.md	config.h:265-265	1dee8b30f71e	#define QB_MAX_WRITE_BUFFER_SIZE static_cast<std::size_t>(200 * 1024 ...
 llm/qb.llm.md	coroutine-detached.cpp:878-938	e89ffa7ebc88	// 16. Coroutine outlives its actor — shared_ptr RAII counter must no...
-llm/qb.llm.md	coroutine/cancellation.h:1394-1394	733ec14c540c	with_deadline_owned(task<T> operation, std::chrono::steady_clock::tim...
-llm/qb.llm.md	coroutine/cancellation.h:1452-1453	9fa685984d83	with_deadline(task<T> &&operation, std::chrono::steady_clock::time_po...
+llm/qb.llm.md	coroutine/cancellation.h:1392-1392	733ec14c540c	with_deadline_owned(task<T> operation, std::chrono::steady_clock::tim...
+llm/qb.llm.md	coroutine/cancellation.h:1450-1451	9fa685984d83	with_deadline(task<T> &&operation, std::chrono::steady_clock::time_po...
 llm/qb.llm.md	coroutine/cancellation.h:287-304	46df22c06e52	struct child_state final : state {
 llm/qb.llm.md	coroutine/cancellation.h:399-400	3d323ac75765	if (snapshot->_child_links)
 llm/qb.llm.md	coroutine/cancellation.h:417-432	f6dcf6739edf	// Every still-linked public hook is noexcept and is dispatched before
-llm/qb.llm.md	coroutine/scheduler.h:1227-1231	26fa5d69b282	current() {
+llm/qb.llm.md	coroutine/scheduler.h:1260-1264	26fa5d69b282	current() {
 llm/qb.llm.md	coroutine/task.h:240-240	03e5017e8c12	class CoroutineFrameAllocator {
 llm/qb.llm.md	coroutine/task.h:249-249	ff761a1dcfcc	static constexpr std::size_t kAlign     = QB_LOCKFREE_CACHELINE_BYTES;
 llm/qb.llm.md	coroutine/utils.h:228-228	c6608bac00ef	run_for(qb::duration duration) {
@@ -364,16 +365,16 @@ llm/qb.llm.md	listener.h:2442-2442	cc6b74b785e4	defer(_Func &&func) {
 llm/qb.llm.md	listener.h:2475-2475	d3424619f351	run_until(bool const &status) {
 llm/qb.llm.md	metrics.h:208-208	7a5b17981653	class snapshot {
 llm/qb.llm.md	metrics.h:283-283	c90dbf2c7516	void describe_dispatch(snapshot &snap, qb::TimingStats const &stats, ...
-llm/qb.llm.md	metrics_registry.h:178-178	33a57aecca79	class Registry final : public detail::basic_registry<detail::registry...
-llm/qb.llm.md	metrics_registry.h:201-201	6c8382a13c3c	[[nodiscard]] qb::io::async::task<snapshot> scrape(qb::Actor const &s...
+llm/qb.llm.md	metrics_registry.h:182-182	33a57aecca79	class Registry final : public detail::basic_registry<detail::registry...
+llm/qb.llm.md	metrics_registry.h:205-205	6c8382a13c3c	[[nodiscard]] qb::io::async::task<snapshot> scrape(qb::Actor const &s...
 llm/qb.llm.md	offload.h:107-130	ff79703e68d4	struct offload_stats {
 llm/qb.llm.md	offload.h:202-213	2f7b9e7ef6cd	run() noexcept override {
 llm/qb.llm.md	offload.h:24-40	d6f92fe8755f	* THE CONTRACT, IN FOUR RULES
 llm/qb.llm.md	offload.h:313-313	fec5045b6b24	offload(F &&fn, Args &&...args) {
 llm/qb.llm.md	offload.h:49-59	d8e3860f23af	* HOW THE RESUME CROSSES THREADS
-llm/qb.llm.md	patterns/request.h:325-325	fd61ad9ff46e	ask(qb::ScopedCoroContext ctx, qb::ActorId target, E req, qb::duratio...
-llm/qb.llm.md	patterns/request.h:358-358	c3c9fef2ebd3	ask(qb::ScopedCoroContext ctx, qb::ActorId target, qb::duration timeo...
-llm/qb.llm.md	patterns/request.h:445-445	5dd60a7f715b	ask_by(qb::ScopedCoroContext ctx, qb::ActorId target, deadline dl, Ar...
+llm/qb.llm.md	patterns/request.h:337-337	fd61ad9ff46e	ask(qb::ScopedCoroContext ctx, qb::ActorId target, E req, qb::duratio...
+llm/qb.llm.md	patterns/request.h:370-370	c3c9fef2ebd3	ask(qb::ScopedCoroContext ctx, qb::ActorId target, qb::duration timeo...
+llm/qb.llm.md	patterns/request.h:457-457	5dd60a7f715b	ask_by(qb::ScopedCoroContext ctx, qb::ActorId target, deadline dl, Ar...
 llm/qb.llm.md	protocol.h:504-580	5a4e09748bc1	QB_NOINLINE void
 llm/qb.llm.md	protocol.h:621-639	0bc76ea4209d	clear(bool in_dispatch) noexcept {
 llm/qb.llm.md	protocol.h:657-663	b3a177659c8c	/// Whether retired protocols are ending right now. The dispatch flag...
@@ -381,21 +382,21 @@ llm/qb.llm.md	protocol.h:709-769	17fb666b05d0	class [[nodiscard]] pass {
 llm/qb.llm.md	protocol/accept.h:119-130	62e7ee369f77	try {
 llm/qb.llm.md	quic/endpoint.h:390-467	46f91d0f8424	class call_scope {
 llm/qb.llm.md	quic/io_handler.h:904-993	a5bc0a19005d	admit_in_call(io_handler &self, Endpoint &ep, event::stream_data cons...
-llm/qb.llm.md	request.h:110-110	34270c98a08c	class ask_operation {
-llm/qb.llm.md	request.h:196-196	54e40aa6bc8d	class ask_emplace_operation {
-llm/qb.llm.md	request.h:275-275	caff73e28888	qb::io::async::pin_frame_copy(req); // QB-213: the copy stays at its ...
-llm/qb.llm.md	resilience.h:468-468	322b61e18000	qb::io::async::pin_frame_copy(req);                                  ...
-llm/qb.llm.md	scheduler.h:544-544	9764932307e8	struct parked_coroutine {
-llm/qb.llm.md	scheduler.h:905-934	2673fad18211	* @brief Spawn a callable (lambda/functor) as a coroutine — closure i...
-llm/qb.llm.md	scheduler.h:942-942	7dc21eb4cb92	void spawn(std::string_view name, task<void> &&t);
-llm/qb.llm.md	scheduler.h:964-964	d4378b7b6e55	bool set_suspension_tracking(bool on);
-llm/qb.llm.md	scheduler.h:978-978	1ef3f88ff236	[[nodiscard]] std::vector<parked_coroutine> dump() const;
+llm/qb.llm.md	request.h:111-111	34270c98a08c	class ask_operation {
+llm/qb.llm.md	request.h:202-202	54e40aa6bc8d	class ask_emplace_operation {
+llm/qb.llm.md	request.h:286-286	caff73e28888	qb::io::async::pin_frame_copy(req); // QB-213: the copy stays at its ...
+llm/qb.llm.md	resilience.h:469-469	322b61e18000	qb::io::async::pin_frame_copy(req);                                  ...
+llm/qb.llm.md	scheduler.h:1011-1011	1ef3f88ff236	[[nodiscard]] std::vector<parked_coroutine> dump() const;
+llm/qb.llm.md	scheduler.h:561-561	9764932307e8	struct parked_coroutine {
+llm/qb.llm.md	scheduler.h:932-968	3ba146f7cd6c	/**
+llm/qb.llm.md	scheduler.h:975-975	7dc21eb4cb92	void spawn(std::string_view name, task<void> &&t);
+llm/qb.llm.md	scheduler.h:997-997	d4378b7b6e55	bool set_suspension_tracking(bool on);
 llm/qb.llm.md	socket.cpp:1432-1439	431f09f97668	socket::release_handle() noexcept {
 llm/qb.llm.md	src/qb/core/ActorId.h:414-420	8cdd532fc651	valid_raw(std::uint64_t raw) noexcept {
 llm/qb.llm.md	src/qb/core/ActorId.h:435-478	4b567f72bffc	static constexpr std::uint64_t NotFound        = 0;
 llm/qb.llm.md	src/qb/core/ActorId.h:479-542	572c5de39c0d	[[nodiscard]] constexpr std::uint64_t
 llm/qb.llm.md	src/qb/core/ActorId.h:704-710	690a03a23553	std::size_t
-llm/qb.llm.md	src/qb/core/VirtualCore.cpp:2365-2381	8436d11ac4ed	detail::ActorIdPool::release_slow(ActorId const id) noexcept {
+llm/qb.llm.md	src/qb/core/VirtualCore.cpp:2532-2548	8436d11ac4ed	detail::ActorIdPool::release_slow(ActorId const id) noexcept {
 llm/qb.llm.md	src/qb/core/detail/actor_id_pool.h:41-90	7da172c80143	class ActorIdPool {
 llm/qb.llm.md	src/qb/io/async/listener.h:2536-2547	7e53fb119646	/// Whether the loop reported an error for a watcher it stopped: libe...
 llm/qb.llm.md	src/qb/io/async/listener.h:2558-2561	396e8495ab19	/// or a write that failed reported its own error first): EBADF (WSAE...
