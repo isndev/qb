@@ -1837,6 +1837,31 @@ TEST_F(ChannelAsync, SelectReclaimedWhileParkedRetractsEveryEntry) {
     EXPECT_EQ(b_after, 0u);
 }
 
+// A select that loses a when_any() after a channel handed it a value: the value is there for the next receive (Huly QB-1343).
+TEST_F(ChannelAsync, SelectReclaimedAfterTheHandOffGivesTheValueBack) {
+    int left_by_channels = -1, left_by_vector = -1;
+    run_reclaim_driver([&left_by_channels, &left_by_vector]() -> task<void> {
+        auto ch_a = std::make_shared<channel<int>>(1);
+        auto ch_b = std::make_shared<channel<int>>(1);
+        auto wait = [](std::shared_ptr<channel<int>> a, std::shared_ptr<channel<int>> b, bool of_a_vector) -> task<int> {
+            auto r = of_a_vector ? co_await select(std::vector<channel<int> *>{a.get(), b.get()}) : co_await select(*a, *b);
+            qb::io::test::g_resumed_after_reclaim.store(true, std::memory_order_relaxed);
+            co_return r.get<int>();
+        };
+        auto sends_and_wins = [](std::shared_ptr<channel<int>> b) -> task<int> {
+            EXPECT_TRUE(b->try_send(7)); // the select is woken, and this branch ends first
+            co_return 0;
+        };
+        for (bool const of_a_vector : {false, true}) {
+            auto r = co_await when_any(wait(ch_a, ch_b, of_a_vector), sends_and_wins(ch_b));
+            EXPECT_EQ(r.index, 1u);
+            (of_a_vector ? left_by_vector : left_by_channels) = ch_b->try_recv().value_or(-1);
+        }
+    });
+    EXPECT_EQ(left_by_channels, 7);
+    EXPECT_EQ(left_by_vector, 7);
+}
+
 // The vector form's destructor walks its own slots (Huly QB-273): reclaimed while parked, it retracts its node from
 // every channel, and no later send takes a value for the select that is gone.
 TEST_F(ChannelAsync, VectorSelectReclaimedWhileParkedRetractsEveryEntry) {

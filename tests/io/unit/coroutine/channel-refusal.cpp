@@ -546,6 +546,134 @@ TEST_F(ChannelRefusal, ASelectAnsweredAtOnceHasNoSecondAnswer) {
     twice([](auto &a, auto &b) { return select(std::vector<channel<Block> *>{&a, &b}); });
 }
 
+// The two forms of a select, for a test of both.
+constexpr auto of_channels = [](auto &...ch) {
+    return select(ch...);
+};
+constexpr auto of_a_vector = [](auto &first, auto &...ch) {
+    return select(std::vector<std::remove_reference_t<decltype(first)> *>{&first, &ch...});
+};
+
+template <typename Select, typename... Channels>
+task<select_result>
+choose(Select make, Channels &...ch) {
+    co_return co_await make(ch...);
+}
+
+/// Destroyed between the hand-off and its resume, a select gives its value back as a receive does (Huly QB-1343): to the
+/// receive or the select that parked since, or to the channel, and with no memory to ask for.
+template <typename Select>
+void
+unread_choice_returns(Select make) {
+    auto &scheduler = coro_scheduler();
+    for (std::string const next : {"nobody", "a receive", "a select"})
+        for (bool const last : {false, true}) {
+            SCOPED_TRACE((last ? "the second channel, then " : "the first channel, then ") + next);
+            channel<Value> a, b;
+            auto          &ch     = last ? b : a;
+            auto           choice = std::make_optional(choose(make, a, b));
+            choice->handle().resume();
+            ASSERT_TRUE(ch.try_send(Value(2)));
+            auto received = receive(ch);
+            auto chosen   = choose(make, ch);
+            if (next == "a receive")
+                received.handle().resume();
+            if (next == "a select")
+                chosen.handle().resume();
+            {
+                arm all(-1);
+                choice.reset();
+            }
+            while (scheduler.has_ready())
+                scheduler.run_ready();
+            if (next == "a receive") {
+                ASSERT_TRUE(received.done());
+                EXPECT_EQ(received.await_resume()->text, Value(2).text);
+            } else if (next == "a select") {
+                ASSERT_TRUE(chosen.done());
+                EXPECT_EQ(chosen.await_resume().template get<Value>().text, Value(2).text);
+            } else {
+                auto const left = ch.try_recv();
+                ASSERT_TRUE(left) << "the value was lost";
+                EXPECT_EQ(left->text, Value(2).text);
+            }
+            EXPECT_TRUE(a.empty() && b.empty()) << "the value came back twice";
+            EXPECT_EQ(a.waiter_census().selects + b.waiter_census().selects, 0u);
+        }
+}
+
+TEST_F(ChannelRefusal, UnreadChoiceReturnsWithoutAllocating) {
+    unread_choice_returns(of_channels);
+}
+TEST_F(ChannelRefusal, UnreadChoiceOfAVectorReturnsWithoutAllocating) {
+    unread_choice_returns(of_a_vector);
+}
+
+// A value that came back waits in the channel for the select it woke. Another reader builds that select's result on its way
+// to the next value: the select destroyed then, the value still goes back.
+TEST_F(ChannelRefusal, AReturnGivenBackAgainIsNotLostToTheReaderInBetween) {
+    for (bool const read_between : {false, true}) {
+        SCOPED_TRACE(read_between);
+        channel<Value> ch(1);
+        auto           unread = std::make_optional(receive(ch));
+        unread->handle().resume();
+        ASSERT_TRUE(ch.try_send(Value(1)));
+        auto choice = std::make_optional(choose(of_channels, ch));
+        choice->handle().resume();
+        unread.reset();
+        ASSERT_TRUE(ch.try_send(Value(2)));
+        if (read_between)
+            EXPECT_EQ(ch.try_recv()->text, Value(2).text);
+        choice.reset();
+        auto const back = ch.try_recv();
+        ASSERT_TRUE(back) << "the value was lost";
+        EXPECT_EQ(back->text, Value(1).text);
+        EXPECT_EQ(ch.size(), read_between ? 0u : 1u);
+    }
+}
+
+// The place a select's value would come back to is asked for as the value is handed over: the sender is told of a refusal, and
+// the select waits on.
+TEST_F(ChannelRefusal, ASendRefusedAnyOfWhatASelectNeedsLosesNothing) {
+    int refusals = 0;
+    sweep([&refusals](int nth) {
+        channel<Block> ch;
+        auto           choice = select(ch);
+        choice.await_suspend(std::noop_coroutine());
+        Block message{8};
+        bool  sent = false;
+        try {
+            arm fail(nth);
+            sent = ch.try_send(std::move(message));
+        } catch (std::bad_alloc const &) {
+        }
+        bool const refused = denied != 0;
+        refusals += refused;
+        EXPECT_EQ(sent, !refused);
+        if (!sent) {
+            EXPECT_EQ(ch.waiter_census().selects, 1u);
+            EXPECT_TRUE(ch.try_send(std::move(message)));
+        }
+        EXPECT_EQ(choice.await_resume().get<Block>().words[0], 8);
+        EXPECT_TRUE(ch.empty());
+        return refused;
+    });
+    EXPECT_GE(refusals, 2) << "the place, and the value's";
+}
+
+// What a select was handed by a channel that is gone ends with it.
+TEST_F(ChannelRefusal, AnUnreadChoiceOutlivesItsChannel) {
+    auto           gone = std::make_unique<channel<Value>>();
+    channel<Value> other;
+    auto           choice = std::make_optional(choose(of_channels, other, *gone));
+    choice->handle().resume();
+    ASSERT_TRUE(gone->try_send(Value(2)));
+    gone.reset();
+    choice.reset();
+    EXPECT_TRUE(other.empty());
+    EXPECT_EQ(other.waiter_census().selects, 0u);
+}
+
 /// Its move may throw, its copy does not: what comes back to the channel is copied.
 struct Copied {
     int                number;

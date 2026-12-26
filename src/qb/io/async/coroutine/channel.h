@@ -132,8 +132,10 @@ struct channel_waiter_census {
  *
  * A receive that parks reserves first the slot its value would come back to: reclaimed before it reads the value, it
  * hands it to the next receive, or puts it back in that slot, for a `select()` to build its `std::any` from when it
- * resumes (Huly QB-1306). Giving back a `T` that moves without throwing asks for no memory and cannot fail; one whose
- * move may throw is copied where it can be, and if that throws too the value ends there, alone.
+ * resumes (Huly QB-1306). A `select()` gives back its value the same way (Huly QB-1343); its slot is reserved on the
+ * one channel that hands it a value, as it does, so a refusal is the sender's. Giving back a `T` that moves without
+ * throwing asks for no memory and cannot fail; one whose move may throw is copied where it can be, and if that throws
+ * too the value ends there, alone.
  *
  * Channels enable communication between coroutines without explicit locks.
  * Multiple producers can send values; a single consumer receives them.
@@ -281,7 +283,9 @@ public:
         select_waiter_entry  *next{nullptr};
         channel const        *owner{nullptr}; ///< the channel it was linked into: the debug check of `unregister_select_waiter`
         bool                  linked{false};
-        bool                  claimed{false}; ///< resolved, with the value still in the ring
+        bool                  claimed{false};    ///< resolved, with the value still in the ring
+        bool                  gives_back{false}; ///< a `select()`'s: a value it is handed and never reads returns to the channel
+        bool                  reserved{false};   ///< it holds the slot that value returns to
     };
     using select_entry = select_waiter_entry; ///< the public name, for a caller of `register_select_waiter`
 
@@ -667,6 +671,8 @@ public:
         assert(!entry.linked && !entry.claimed && "channel::register_select_waiter: the node is already linked");
         if (state.resolved)
             return;
+        if (!empty())
+            reserve_return(entry);
         if (try_select(state, idx))
             return;
         if (_closed) {
@@ -1159,7 +1165,8 @@ private:
                     unlink_select(*entry); // a select resolved by another channel: required skip, see above
                     continue;
                 }
-                entry->state->value.template emplace<T>(std::forward<U>(value)); // first: it may throw
+                reserve_return(*entry); // first, as the value's own construction: both may throw
+                entry->state->value.template emplace<T>(std::forward<U>(value));
                 entry->state->resolved_by(entry->index);
                 unlink_select(*entry);
                 return true;
@@ -1267,6 +1274,31 @@ private:
     select_entry *_last_claim = nullptr;
     size_t        _claimed    = 0;
 
+    // A `select()` about to be handed a value: the slot it comes back to, should it never be read. Refused, its sender is told.
+    void
+    reserve_return(select_waiter_entry &entry) {
+        if (entry.gives_back && !entry.reserved) {
+            reserve_return();
+            entry.reserved = true;
+        }
+    }
+
+    // The end, on this channel, of the wait of a select that knows it by the number @p index. The value this channel handed
+    // it goes back when it was never read, as a receive's does (Huly QB-1343).
+    void
+    retract_select(select_waiter_entry &entry, channel_select_state &state, size_t index) noexcept {
+        unregister_select_waiter(entry);
+        if (!entry.reserved)
+            return;
+        entry.reserved = false;
+        ++_free_slots;
+        if (state.winner == index)
+            if (auto *value = std::any_cast<T>(&state.value)) {
+                restore(std::move(*value));
+                state.value.reset();
+            }
+    }
+
     static void
     prepare_return_wake() noexcept {
         if (auto *scheduler = detail::wake_scheduler())
@@ -1338,6 +1370,7 @@ private:
             first.state->value.template emplace<T>(std::move_if_noexcept(_buffer.front()));
             unlink_claim(first);
             _buffer.pop_front();
+            reserve_return(first); // the slot just left: nothing to ask for
         }
     }
 
@@ -1757,7 +1790,7 @@ class channel_select_awaiter {
     template <size_t... Is>
     void
     register_all(std::index_sequence<Is...>) {
-        ((_alive[Is] = std::get<Is>(_channels)->liveness(),
+        ((_alive[Is] = std::get<Is>(_channels)->liveness(), std::get<Is>(_entries).gives_back = true,
           std::get<Is>(_channels)->register_select_waiter(std::get<Is>(_entries), _state, Is)),
          ...);
     }
@@ -1768,7 +1801,7 @@ class channel_select_awaiter {
     void
     unregister_one() noexcept {
         if (_alive[I] && *_alive[I])
-            std::get<I>(_channels)->unregister_select_waiter(std::get<I>(_entries));
+            std::get<I>(_channels)->retract_select(std::get<I>(_entries), _state, I);
     }
 
     template <size_t I = 0>
@@ -1823,7 +1856,7 @@ public:
     // coroutine handle even if an entry survived (it cannot, since Huly QB-273; before, the entries stayed until a
     // sender met and skipped them). Only the channels still alive are touched.
     //
-    // A value already in the state ends with it; one still in the ring goes to the next reader (unregister_select_waiter()).
+    // The value it was woken for and never read goes back to its channel, when that one lives (retract_select()).
     ~channel_select_awaiter() {
         unregister_all(std::make_index_sequence<sizeof...(Ts)>{});
         _state.resolved = true;
@@ -1853,7 +1886,9 @@ public:
         _state.wait.leave();
         if (!_state.closed && !_state.value.has_value()) [[unlikely]]
             finish();
-        return {_state.winner, _state.closed, std::move(_state.value)};
+        select_result result{_state.winner, _state.closed, std::move(_state.value)};
+        _state.value.reset(); // read: nothing goes back
+        return result;
     }
 };
 
@@ -1901,7 +1936,7 @@ class channel_select_vector_awaiter {
     unregister_all() noexcept {
         for (size_t i = 0; i < _slots.size(); ++i)
             if (_slots[i].alive && *_slots[i].alive)
-                _channels[i]->unregister_select_waiter(_slots[i].entry);
+                _channels[i]->retract_select(_slots[i].entry, _state, i);
     }
 
     // See channel_select_awaiter::finish.
@@ -1970,8 +2005,9 @@ public:
             _slots.reserve(_channels.size()); // the one allocation: before any registration, so a throw here registers nothing
             _state.outer = h;
             for (size_t i = 0; i < _channels.size(); ++i) {
-                auto *ch                    = _channels[i];
-                _slots.emplace_back().alive = ch->liveness(); // the token first (Huly QB-273): a throwing wake below still finds it
+                auto *ch                       = _channels[i];
+                _slots.emplace_back().alive    = ch->liveness(); // the token first (Huly QB-273): a throwing wake below still finds it
+                _slots.back().entry.gives_back = true;
                 ch->register_select_waiter(_slots.back().entry, _state, i);
             }
         });
@@ -1983,7 +2019,9 @@ public:
         _state.wait.leave();
         if (!_state.closed && !_state.value.has_value()) [[unlikely]]
             finish();
-        return {_state.winner, _state.closed, std::move(_state.value)};
+        select_result result{_state.winner, _state.closed, std::move(_state.value)};
+        _state.value.reset(); // read: nothing goes back
+        return result;
     }
 };
 
