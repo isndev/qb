@@ -50,7 +50,15 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <io.h>
+#include <memory> // qb fork (Huly QB-1331), with <windows.h>: the end of a writer thread (see WriterThread)
 #include <share.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #else
 #include <pthread.h> // qb fork (Huly QB-1246): pthread_atfork, and the writer thread
 #include <unistd.h>
@@ -1258,11 +1266,25 @@ public:
 private:
     enum class State { INIT, READY, SHUTDOWN };
 
+#ifdef _WIN32
+    // qb fork (Huly QB-1331): how far a writer thread is, held by the logger and by the thread: one that was not awaited
+    // reads it after the logger may have gone on without it.
+    enum class WriterThread { created, writing, done, not_needed };
+#endif
+
     // qb fork (Huly QB-1246): starts pop() on the writer thread, or throws std::system_error as std::thread does.
     void
     start_writer() {
 #ifdef _WIN32
-        m_thread = std::thread(&NanoLogger::pop, this);
+        auto progress = std::make_shared<std::atomic<WriterThread>>(WriterThread::created);
+        m_thread      = std::thread([this, progress] {
+            auto created = WriterThread::created;
+            if (!progress->compare_exchange_strong(created, WriterThread::writing))
+                return; // join_writer() wrote in its place: the logger is no longer this thread's to touch
+            pop();
+            progress->store(WriterThread::done); // the last this thread has to do with the logger
+        });
+        m_progress    = std::move(progress);
 #else
         if (m_writer_started)
             std::terminate(); // a writer never joined, as std::thread's assignment over a joinable thread does
@@ -1274,12 +1296,28 @@ private:
     }
 
     // qb fork (Huly QB-1246): joins the writer thread this process started, or throws std::system_error as
-    // std::thread::join does.
+    // std::thread::join does. qb fork (Huly QB-1331): on Windows it waits for the thread's work, not for its end. No thread
+    // starts nor ends there while another one loads a library, and the constructors of the library's global objects run
+    // during that load: initialize() called twice by one of them waited for ever for the first writer. One that has not
+    // started is not needed: this thread writes what the queue holds, and that one finds nothing to do.
     void
     join_writer() {
 #ifdef _WIN32
-        if (m_thread.joinable())
-            m_thread.join();
+        if (!m_thread.joinable())
+            return;
+        auto created = WriterThread::created;
+        if (m_progress->compare_exchange_strong(created, WriterThread::not_needed)) {
+            m_thread.detach();
+            pop();
+            return;
+        }
+        // Its work, or its end: ExitProcess() ends a thread anywhere, before the static objects of a library are destroyed.
+        while (::WaitForSingleObject(m_thread.native_handle(), 1) == WAIT_TIMEOUT)
+            if (m_progress->load() == WriterThread::done) {
+                m_thread.detach();
+                return;
+            }
+        m_thread.join();
 #else
         if (!m_writer_started)
             return;
@@ -1318,7 +1356,8 @@ private:
     // all of it. Windows has no fork(): std::thread.
     NanoLogLine m_writer_line; // the writer thread's alone, between its start and its join; freed with the logger
 #ifdef _WIN32
-    std::thread m_thread;
+    std::thread                                m_thread;
+    std::shared_ptr<std::atomic<WriterThread>> m_progress; // qb fork (Huly QB-1331): m_thread's
 #else
     pthread_t m_thread{};
     bool      m_writer_started = false; // a writer this process started and has not joined

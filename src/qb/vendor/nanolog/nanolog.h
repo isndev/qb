@@ -363,7 +363,11 @@ struct GuaranteedLogger {};
  * logger is stopped the same way (unless another thread holds nanolog's lock then, inside initialize() or
  * log_file_opened(); and with qb-io's statics in a Windows DLL -- qb-io built as one, or linked into one -- the
  * writer thread is gone by then, so nothing is drained, as before), and a line logged after that is not written; a
- * thread that keeps logging faster than the writer holds exit in that drain, as before. qb fork (Huly QB-1246): in a
+ * thread that keeps logging faster than the writer holds exit in that drain, as before. qb fork (Huly QB-1331): on
+ * Windows no thread starts nor ends while a library is loaded, which is when the constructors of its global objects run:
+ * initialize() waits for neither, so such a constructor may call it, more than once too. The replaced logger's file is
+ * complete when it returns, there as anywhere; the lines of the last one are written once the library is loaded. It
+ * waited for ever. qb fork (Huly QB-1246): in a
  * child of fork() that does not exec, a logger its parent created -- whose writer thread runs in the parent -- is
  * stopped without a join, its queue and its file left as copied, and never taken back; the child holds its parent's
  * loggers beside its own, with all they hold -- the parent's writer thread owns no memory, so LeakSanitizer finds

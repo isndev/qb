@@ -204,7 +204,7 @@ For a busy server every active core at zero latency pins a CPU; on a shared or o
 
 Logging is gated by `QB_WITH_LOGGING` (default **`ON`**), which defines `QB_WITH_LOGGING=1` and compiles in the nanolog-backed `qb::io::log` API. When the option is off, the `qb::io::log` namespace (init/setLevel/Level) is not available. The `LOG_*` macros remain defined — as a `qb::io::cout()` fallback when `QB_STDOUT_LOGGING` is set, otherwise as no-ops.
 
-<!-- src: qb/cmake/qbConfig.cmake:159 (QB_WITH_LOGGING option), qb/cmake/qbConfig.cmake:513-515 (QB_WITH_LOGGING=1 compile def), qb/src/qb/io.h:40-87 (the QB_WITH_LOGGING-guarded qb::io::log namespace) -->
+<!-- src: qb/cmake/qbConfig.cmake:159 (QB_WITH_LOGGING option), qb/cmake/qbConfig.cmake:513-515 (QB_WITH_LOGGING=1 compile def), qb/src/qb/io.h:40-89 (the QB_WITH_LOGGING-guarded qb::io::log namespace) -->
 
 Initialize logging once at startup, before any logging call. `init` takes the log-file path and a roll size in megabytes (default 128):
 
@@ -223,7 +223,7 @@ int main() {
 
 `setLevel` sets the minimum severity recorded; messages below it are dropped. The level enum, lowest to highest, is `DEBUG, VERBOSE, INFO, WARN, CRIT`. A translation unit that defines `DEBUG` (Xcode's Debug configuration: `DEBUG=1`) cannot write `Level::DEBUG` -- the macro rewrites it --: it names that level `nanolog::log_level_debug`, a `qb::io::log::Level`, as `QB_LOG_DEBUG` and qb's own sources do (3.4, Huly QB-1284).
 
-<!-- src: qb/src/qb/io.h:64 (setLevel), :77-82 (the level enum), :85 (init) -->
+<!-- src: qb/src/qb/io.h:64 (setLevel), :79-84 (the level enum), :87 (init) -->
 
 Two related options affect diagnostics rather than the file logger: `QB_STDOUT_LOGGING` (default **OFF**) enables a stdout fallback, and `QB_DEBUG_ACTOR` (default **OFF**) enables actor debugging output. Leave both off in production unless you are actively debugging.
 
@@ -231,7 +231,7 @@ Two related options affect diagnostics rather than the file logger: `QB_STDOUT_L
 
 `qb::io::cout()` is a thread-safe console wrapper, but the header itself notes that production code should prefer the logging system over direct console output.
 
-<!-- src: qb/src/qb/io.h:102-105 (the prefer-logging note, then class cout) -->
+<!-- src: qb/src/qb/io.h:104-107 (the prefer-logging note, then class cout) -->
 
 **Checklist**
 

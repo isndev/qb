@@ -1042,6 +1042,12 @@ policy.
   that needs Winsock starts it now, and qb-io does not end it. When Windows refuses to start it, the call leaves Windows'
   error as the last error, and the next call tries again; `open_ex()` keeps the reason of any refusal.
   `socket::init_ws32_lib()`, which did nothing, starts Winsock and returns 0 or that error.
+- **`qb::io::log::init()` returns while Windows loads the library that calls it (Huly QB-1331).** Called by the constructor
+  of a global object of a DLL that carries qb-io, it waited for ever when it replaced a log: Windows starts no thread, and
+  ends none, while it loads a library, and `init()` waited for the end of the replaced log's writer thread. Two calls were
+  enough, or one after the default log was open; 3.3.0 does the same. It waits for that writer's work now, and does the
+  work itself when the thread has not started: the replaced file is complete when `init()` returns. The lines of the last
+  log are written once the library is loaded.
 - **Compression serves an object made before `main` (Huly QB-1284).** Linked with qb's static library, a program that
   asked for an algorithm from an object at namespace scope found none: `algorithm::supported("gzip")` was false and
   `make_compressor("gzip")` null, and HTTP compression options made there kept an empty list and never compressed. One

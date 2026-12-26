@@ -68,6 +68,8 @@ void setLevel(Level lvl);
  *
  * Sets up the logging system with the specified file path and roll size.
  * Until it is called, lines go to the default log, "./qb.1.log", which qb opens before main().
+ * The constructor of a global object may call it, before main() and while Windows loads the DLL it is in: there the lines
+ * of the log it opens are written once the DLL is loaded (3.4, Huly QB-1331).
  *
  * @param file_path Path to the log file
  * @param roll_MB Maximum size of a log file in MB before rolling to a new file

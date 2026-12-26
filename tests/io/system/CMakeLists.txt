@@ -289,6 +289,24 @@ qb_add_test(MODULE qb-io TIER system NAME varint-netstring-roundtrip SOURCES ses
 # --- io (blocking + async file ops, the logger at a fork's exit) / quic (native + loopback handshake) ---
 qb_add_test(MODULE qb-io TIER system NAME file-blocking-io SOURCES io/file-blocking-io.cpp DEPENDS ${PROJECT_NAME})
 qb_add_test(MODULE qb-io TIER system NAME logger-fork-exit SOURCES io/logger-fork-exit.cpp DEPENDS ${PROJECT_NAME})
+# A library that carries qb-io replaces its log from the constructor of a global object, while it is loaded (Huly QB-1331).
+if (QB_WITH_LOGGING)
+    qb_add_test(MODULE qb-io TIER system NAME logger-library-load SOURCES io/logger-library-load.cpp)
+    set(_qb_log_test qb-io-test-system-logger-library-load)
+    add_library(${_qb_log_test}-library SHARED io/logger-library-load-library.cpp)
+    add_library(${_qb_log_test}-plugin SHARED io/logger-library-load-plugin.cpp)
+    foreach (_qb_log_library IN ITEMS ${_qb_log_test}-library ${_qb_log_test}-plugin)
+        _qb_apply_target_properties(${_qb_log_library}) # the tree's flags: compile and link
+        qb_apply_test_werror(${_qb_log_library})
+        _qb_set_runtime_output_dir(${_qb_log_library} "${CMAKE_BINARY_DIR}/bin/tests") # beside the DLLs qb-io needs
+        add_dependencies(${_qb_log_test} ${_qb_log_library})
+    endforeach ()
+    target_link_libraries(${_qb_log_test}-library PRIVATE ${PROJECT_NAME})
+    target_link_libraries(${_qb_log_test}-plugin PRIVATE ${_qb_log_test}-library)
+    target_compile_definitions(${_qb_log_test} PRIVATE QB_TEST_LIBRARY="$<TARGET_FILE:${_qb_log_test}-library>"
+                                                       QB_TEST_PLUGIN="$<TARGET_FILE:${_qb_log_test}-plugin>")
+    target_link_libraries(${_qb_log_test} PRIVATE ${CMAKE_DL_LIBS})
+endif ()
 qb_add_test(MODULE qb-io TIER system NAME descriptor-inheritance SOURCES io/descriptor-inheritance.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME socket-static-storage SOURCES io/socket-static-storage.cpp DEPENDS ${PROJECT_NAME} REQUIRES network) # Huly QB-1331
 # The quic label selects every entry that runs QUIC code (Huly QB-1284). An entry with cases for a build without QUIC
