@@ -129,6 +129,18 @@ TEST_F(TimerTimeoutTest, GetTimeoutReflectsConfiguredValue) {
     EXPECT_EQ(timer.getTimeout(), qb::duration::zero());
 }
 
+/// @test A timer disabled by a negative duration reads zero, as `getTimeout()` says, set or built with it.
+TEST_F(TimerTimeoutTest, ADisabledTimerReadsZeroWhateverDisabledIt) {
+    CountingTimer timer(1s);
+    timer.setTimeout(-1s);
+    EXPECT_EQ(timer.getTimeout(), qb::duration::zero());
+    timer.setTimeout(250ms); // and it takes a timeout again
+    EXPECT_EQ(timer.getTimeout(), 250ms);
+
+    CountingTimer const never(-1s);
+    EXPECT_EQ(never.getTimeout(), qb::duration::zero());
+}
+
 TEST_F(TimerTimeoutTest, SetTimeoutShortensDeadlineAndFires) {
     CountingTimer timer(1s); // would not fire within the test budget
     timer.setTimeout(50ms);  // shortened — must fire promptly

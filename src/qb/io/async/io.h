@@ -430,7 +430,7 @@ public:
      *                The timer is started if `timeout` is greater than `0.0`.
      */
     explicit with_timeout(qb::duration timeout = std::chrono::seconds(3))
-        : _timeout(qb::detail::to_ev_seconds(timeout))
+        : _timeout(timeout > qb::duration::zero() ? qb::detail::to_ev_seconds(timeout) : 0.) // disabled: zero, as `getTimeout()` says
         , _last_activity(0) {
         if (_timeout > 0.)
             this->_async_event.start(_timeout); // `event::timer::start` refreshes the loop's clock first
@@ -450,14 +450,14 @@ public:
 
     /**
      * @brief Sets a new timeout value and restarts the timer.
-     * @param timeout New timeout duration. If zero or negative, the timer is stopped (disabled).
+     * @param timeout New timeout duration. If zero or negative, the timer is stopped (disabled) and `getTimeout()` is zero.
      *                Otherwise, the timer is configured with the new timeout and started.
      *                The activity is recorded too, as `updateTimeout()` records it (a reading of the loop's clock).
      */
     void
     setTimeout(qb::duration timeout) noexcept {
-        _timeout = qb::detail::to_ev_seconds(timeout);
-        if (_timeout > 0.) { // Check against 0, not just if(_timeout)
+        _timeout = timeout > qb::duration::zero() ? qb::detail::to_ev_seconds(timeout) : 0.;
+        if (_timeout > 0.) {
             _last_activity = ev_clock_now();
             // Re-armed by `start`, which reads the loop's clock first: `set` would restart an armed watcher as of the last pass.
             this->_async_event.stop();

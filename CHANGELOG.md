@@ -664,6 +664,9 @@ policy.
 
 ### Changed
 
+- **A disabled `with_timeout` reads zero (Huly QB-1284).** After `setTimeout(-1s)`, or built with it, the timer was
+  stopped and `getTimeout()` answered minus one second, where its documentation says zero.
+
 - **The functions of `qb::crypto` that return a string are no longer `noexcept` (Huly QB-1284).** `base64::encode()` and
   `decode()`, `to_hex_string()`, `hex_to_string()`, `evp()`, `md5()`, `sha1()`, `sha256()`, `sha512()` and `pbkdf2()` ask for
   the memory of what they return. Refused, the program ended; `std::bad_alloc` now reaches the caller, and so does what a
