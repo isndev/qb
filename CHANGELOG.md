@@ -1050,6 +1050,12 @@ policy.
   work itself when the thread has not started: the replaced file is complete when `init()` returns. The lines of the last
   log are written once the library is loaded.
 
+- **On Windows, `socket::accept_ex()` and `socket::connect_ex()` take a socket opened by `open()` (Huly QB-1357).** They
+  called a null function, which stops the program, unless an `open_ex()` had come before; `translate_sockaddrs()` too. In
+  3.3.0 `open_ex()` alone asked Windows for the three functions, and did not read its answer. Each call asks now for the one
+  it needs, through its own socket. When Windows refuses, the call returns false and the last error says why;
+  `translate_sockaddrs()` before any accept gives null addresses. Two threads may open their first sockets at once.
+
 - **Compression serves an object made before `main` (Huly QB-1284).** Linked with qb's static library, a program that
   asked for an algorithm from an object at namespace scope found none: `algorithm::supported("gzip")` was false and
   `make_compressor("gzip")` null, and HTTP compression options made there kept an empty list and never compressed. One

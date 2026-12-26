@@ -282,7 +282,7 @@ Key behaviors verified in the header:
   `SocketStatus::CertificateError` (`1`), is part of the public surface but is returned by
   nothing in qb; to tell a verification failure apart, read `SSL_get_verify_result()` or
   the OpenSSL error queue.
-  <!-- src: qb/src/qb/io/system/sys__socket.h:1802-1806 (SocketStatus enumerators) -->
+  <!-- src: qb/src/qb/io/system/sys__socket.h:1808-1812 (SocketStatus enumerators) -->
   <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1013-1036 (connect return gate), :1270-1290 (n_connect), :880-933 (handCheck) -->
 - **Handshake progress.** `handshake_status()` returns `1` when the TLS handshake is
   complete, `0` when OpenSSL needs more socket readiness (`WANT_READ`/`WANT_WRITE`, or since
@@ -482,7 +482,7 @@ Key behaviors verified in the header:
   the FIN leaves after the peer's own too (3.4): XNU refuses a shutdown of both directions once
   its receiving side is shut, and `qb::io::socket::shutdown()` then shuts the sending side alone —
   until 3.4 a socket that answered its peer's `close_notify` sent nothing more until it was closed.
-  <!-- src: qb/src/qb/io/system/sys__socket.cpp:1503-1522 (shutdown) -->
+  <!-- src: qb/src/qb/io/system/sys__socket.cpp:1521-1540 (shutdown) -->
 
 #### Secure by default
 
@@ -1064,7 +1064,7 @@ command (RSA-2048, `CN=localhost`, 365-day validity, with a `subjectAltName` so 
 verification can pass for `localhost`) is:
 
 ```bash
-# src: qb/tests/io/system/CMakeLists.txt:370-372
+# src: qb/tests/io/system/CMakeLists.txt:373-375
 openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem \
     -days 365 -nodes \
     -subj "/CN=localhost/O=QB Tests/C=US" \

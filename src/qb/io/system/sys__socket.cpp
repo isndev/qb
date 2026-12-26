@@ -61,9 +61,11 @@
 #endif
 
 #if defined(_WIN32) && !defined(_WINSTORE)
-static LPFN_ACCEPTEX             __accept_ex               = nullptr;
-static LPFN_GETACCEPTEXSOCKADDRS __get_accept_ex_sockaddrs = nullptr;
-static LPFN_CONNECTEX            __connect_ex              = nullptr;
+// Three functions Windows gives through a socket, asked for by the first call that has one at hand: open_ex(), and each of
+// the calls that need them (Huly QB-1357). One address for the process: two threads that ask at once write the same.
+constinit static std::atomic<LPFN_ACCEPTEX>             __accept_ex{nullptr};
+constinit static std::atomic<LPFN_GETACCEPTEXSOCKADDRS> __get_accept_ex_sockaddrs{nullptr};
+constinit static std::atomic<LPFN_CONNECTEX>            __connect_ex{nullptr};
 #endif
 
 namespace qb::io {
@@ -791,6 +793,25 @@ socket::reopen(int af, int type, int protocol) {
 }
 
 #if defined(_WIN32) && !defined(_WINSTORE)
+#if !defined(WP8)
+namespace {
+// The function @p which names, asked for through @p s unless the process has it; null when Windows does not give it, and the
+// thread's last error says why.
+template <typename Function>
+[[nodiscard]] Function
+given_by_winsock(std::atomic<Function> &kept, SOCKET const s, GUID which) noexcept {
+    Function function = kept.load(std::memory_order_relaxed);
+    if (function != nullptr) [[likely]]
+        return function;
+    DWORD written = 0;
+    if (::WSAIoctl(s, SIO_GET_EXTENSION_FUNCTION_POINTER, &which, sizeof(which), &function, sizeof(function), &written, nullptr, nullptr) != 0)
+        return nullptr;
+    kept.store(function, std::memory_order_relaxed);
+    return function;
+}
+} // namespace
+#endif
+
 bool
 socket::open_ex(int af, int type, int protocol) {
 #if !defined(WP8)
@@ -800,24 +821,10 @@ socket::open_ex(int af, int type, int protocol) {
         if (sock == INVALID_SOCKET) // the questions below would replace the error that says why (Huly QB-1331)
             return false;
 
-        DWORD dwBytes = 0;
-        if (nullptr == __accept_ex) {
-            GUID guidAcceptEx = WSAID_ACCEPTEX;
-            (void) WSAIoctl(sock, SIO_GET_EXTENSION_FUNCTION_POINTER, &guidAcceptEx, sizeof(guidAcceptEx), &__accept_ex, sizeof(__accept_ex),
-                            &dwBytes, nullptr, nullptr);
-        }
-
-        if (nullptr == __connect_ex) {
-            GUID guidConnectEx = WSAID_CONNECTEX;
-            (void) WSAIoctl(sock, SIO_GET_EXTENSION_FUNCTION_POINTER, &guidConnectEx, sizeof(guidConnectEx), &__connect_ex,
-                            sizeof(__connect_ex), &dwBytes, nullptr, nullptr);
-        }
-
-        if (nullptr == __get_accept_ex_sockaddrs) {
-            GUID guidGetAcceptExSockaddrs = WSAID_GETACCEPTEXSOCKADDRS;
-            (void) WSAIoctl(sock, SIO_GET_EXTENSION_FUNCTION_POINTER, &guidGetAcceptExSockaddrs, sizeof(guidGetAcceptExSockaddrs),
-                            &__get_accept_ex_sockaddrs, sizeof(__get_accept_ex_sockaddrs), &dwBytes, nullptr, nullptr);
-        }
+        // One refused here is asked for again by the call that needs it, which says so.
+        (void) given_by_winsock(__accept_ex, sock, WSAID_ACCEPTEX);
+        (void) given_by_winsock(__connect_ex, sock, WSAID_CONNECTEX);
+        (void) given_by_winsock(__get_accept_ex_sockaddrs, sock, WSAID_GETACCEPTEXSOCKADDRS);
 
         this->fd = sock;
     }
@@ -831,22 +838,33 @@ socket::open_ex(int af, int type, int protocol) {
 bool
 socket::accept_ex(SOCKET sockfd_listened, SOCKET sockfd_prepared, PVOID lpOutputBuffer, DWORD dwReceiveDataLength, DWORD dwLocalAddressLength,
                   DWORD dwRemoteAddressLength, LPDWORD lpdwBytesReceived, LPOVERLAPPED lpOverlapped) {
-    return __accept_ex(sockfd_listened, sockfd_prepared, lpOutputBuffer, dwReceiveDataLength, dwLocalAddressLength, dwRemoteAddressLength,
-                       lpdwBytesReceived, lpOverlapped)
-           != FALSE;
+    // The reader of the addresses this accept writes, while there is a socket to ask it through.
+    (void) given_by_winsock(__get_accept_ex_sockaddrs, sockfd_listened, WSAID_GETACCEPTEXSOCKADDRS);
+    const auto accept = given_by_winsock(__accept_ex, sockfd_listened, WSAID_ACCEPTEX);
+    return accept != nullptr
+           && accept(sockfd_listened, sockfd_prepared, lpOutputBuffer, dwReceiveDataLength, dwLocalAddressLength, dwRemoteAddressLength,
+                     lpdwBytesReceived, lpOverlapped)
+                  != FALSE;
 }
 
 bool
 socket::connect_ex(SOCKET s, const struct sockaddr *name, int namelen, PVOID lpSendBuffer, DWORD dwSendDataLength, LPDWORD lpdwBytesSent,
                    LPOVERLAPPED lpOverlapped) {
-    return __connect_ex(s, name, namelen, lpSendBuffer, dwSendDataLength, lpdwBytesSent, lpOverlapped);
+    const auto connect = given_by_winsock(__connect_ex, s, WSAID_CONNECTEX);
+    return connect != nullptr && connect(s, name, namelen, lpSendBuffer, dwSendDataLength, lpdwBytesSent, lpOverlapped) != FALSE;
 }
 
 void
 socket::translate_sockaddrs(PVOID lpOutputBuffer, DWORD dwReceiveDataLength, DWORD dwLocalAddressLength, DWORD dwRemoteAddressLength,
                             sockaddr **LocalSockaddr, LPINT LocalSockaddrLength, sockaddr **RemoteSockaddr, LPINT RemoteSockaddrLength) {
-    __get_accept_ex_sockaddrs(lpOutputBuffer, dwReceiveDataLength, dwLocalAddressLength, dwRemoteAddressLength, LocalSockaddr,
-                              LocalSockaddrLength, RemoteSockaddr, RemoteSockaddrLength);
+    const auto read = __get_accept_ex_sockaddrs.load(std::memory_order_relaxed);
+    if (read == nullptr) { // no accept_ex() and no open_ex() before: nothing qb accepted to read
+        *LocalSockaddr = *RemoteSockaddr = nullptr;
+        *LocalSockaddrLength = *RemoteSockaddrLength = 0;
+        return;
+    }
+    read(lpOutputBuffer, dwReceiveDataLength, dwLocalAddressLength, dwRemoteAddressLength, LocalSockaddr, LocalSockaddrLength, RemoteSockaddr,
+         RemoteSockaddrLength);
 }
 #endif
 
