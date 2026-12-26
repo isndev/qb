@@ -82,6 +82,7 @@
 #include "../event/io.h"
 #include "../io.h"
 #include "../listener.h"
+#include "../teardown.h" /* detail::log_handler_exception (Huly QB-1283) */
 
 namespace qb::io::async::detail {
 /** The phase of a connector's connect -- the TCP connect, a STARTTLS negotiation, the TLS handshake --, declared out of
@@ -136,7 +137,8 @@ struct no_negotiation {
  *
  * The connector clears the thread's last error before each `advance()`; a negotiator that answers `fail` because a
  * call of its own failed leaves that call's error there, and the connect is told it; one that refuses by decision (the
- * peer declined) leaves none, and the connect is told ECONNABORTED (since 3.4).
+ * peer declined) leaves none, and the connect is told ECONNABORTED (since 3.4). One that throws answers `fail` by it:
+ * the exception is logged, and the connect ends at once, told once (since 3.4, Huly QB-1353).
  */
 template <typename N>
 concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) {
@@ -185,7 +187,7 @@ concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) 
  * socket handed over open in another family than the address's --, ETIMEDOUT for the
  * deadline and an address's share, for no address the resolver's system code, else EADDRNOTAVAIL; the marker for a TLS setup refused
  * before any handshake, its record `ssl::error::setup_failed` or OpenSSL's reason; for a STARTTLS negotiation that
- * answered `fail`, its own call's error, else ECONNABORTED; over several addresses, that of the attempt that ended the
+ * answered `fail` or threw, its own call's error, else ECONNABORTED; over several addresses, that of the attempt that ended the
  * run -- the last's, when each failed. Never the error of the connector's own teardown, nor one an earlier call of the
  * thread left: it is read only right after a call that documents its error, and cleared before
  * each connect step -- a step that sets none, which no call of qb's makes, is told ECONNABORTED. Never 0 (Huly QB-1284).
@@ -956,7 +958,17 @@ public:
             // leaves there is its own failing call's -- never an earlier call's, another connection's, a sleep's
             // (the concept's contract says it).
             qb::io::socket::set_last_errno(0);
-            switch (neg_.advance(static_cast<qb::io::tcp::socket &>(socket_), event._revents)) {
+            starttls_action next = starttls_action::fail;
+            try {
+                next = neg_.advance(static_cast<qb::io::tcp::socket &>(socket_), event._revents);
+            } catch (...) {
+                // Contained here, not by the loop: the watcher is still armed and the connect not answered (Huly QB-1353).
+                // It is a `fail`, told its own failing call's error if there is one: kept across the log line.
+                const int error = qb::io::socket::get_last_errno();
+                ::qb::io::async::detail::log_handler_exception("a STARTTLS negotiator's advance()", "the connect fails");
+                qb::io::socket::set_last_errno(error);
+            }
+            switch (next) {
                 case starttls_action::want_write:
                     mutable_event.set(EV_WRITE);
                     return;
@@ -1121,7 +1133,8 @@ connect(Socket_ &&existing_socket, std::vector<qb::io::endpoint> endpoints, std:
  * if the peer agrees, completes a TLS client handshake — all asynchronously on the
  * event loop, reusing the same watcher/deadline/lifetime machinery as `connect()`.
  * The callback receives a ready @p Socket_ (secure when the upgrade happened) or an
- * socket never open on failure, exactly like `connect()`.
+ * socket never open on failure, exactly like `connect()`. A negotiator that throws
+ * fails the connect (since 3.4, Huly QB-1353).
  *
  * @tparam Socket_ The (secure) socket type to deliver, e.g. `qb::io::tcp::ssl::socket`.
  * @tparam Negotiator_ A @ref StarttlsNegotiator policy.
