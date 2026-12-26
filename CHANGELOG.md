@@ -1064,6 +1064,12 @@ policy.
   branch has run, and the same awaiter can be awaited again; so can the operation `make_cancellable()` returned, kept in
   a local. `recv_for()` and `send_for()` return a `task`, which has ended with the exception: the call is made again.
 
+- **A `select()` destroyed before it reads its value gives it back to its channel (Huly QB-1343).** A `select()` that a
+  sender had handed a value, and that ended before it resumed -- the loser of a `when_any()`, a cancelled scope --
+  dropped that value, in 3.3.0 too; `recv()` and `recv_for()` gave theirs back. The value now goes to a waiter parked
+  since, or to the buffer of the channel it came from. A `select()` given a time limit by a `when_any()` with a
+  `sleep()` no longer loses the value that arrives as the time runs out.
+
 - **`qb::Spawner` answers when there is no memory to wait for the actor it made (Huly QB-1306).** The actor existed and
   its asker heard nothing before its deadline; it is told of the actor as it is, as it is when the `Spawner` ends.
 
