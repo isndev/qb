@@ -2,8 +2,8 @@
 
 # Versioning and compatibility
 
-qb follows [Semantic Versioning 2.0.0](https://semver.org/), with the explicitly approved 3.3
-source exceptions described below. The version is defined in
+qb follows [Semantic Versioning 2.0.0](https://semver.org/), with the explicitly approved 3.3 and
+3.4 source exceptions described below. The version is defined in
 `cmake/qbConfig.cmake` (`QB_FRAMEWORK_VERSION`) and consumed by `project()` in `CMakeLists.txt` — that
 file is the single source of truth, and every other version string in the tree is a copy of it.
 
@@ -29,7 +29,7 @@ Given a version `MAJOR.MINOR.PATCH`:
   source-breaking API changes.
 - **MINOR** (`2.x.0`) — new, backward-compatible features. Existing code that compiles against `2.0` keeps
   compiling against `2.x`. New deprecations may be introduced (see below) but nothing already deprecated is
-  removed, except for the approved 3.3 source corrections documented below.
+  removed, except for the approved 3.3 and 3.4 source corrections documented below.
 - **MAJOR** (`x.0.0`) — changes that may require source edits, including removals of previously deprecated
   APIs.
 
@@ -38,6 +38,11 @@ Given a version `MAJOR.MINOR.PATCH`:
 Guaranteed within a major version, except for the explicitly approved corrections below.
 Otherwise, code that compiles against `3.0` keeps compiling against every later `3.x`; changes
 requiring a source edit wait for `4.0`.
+
+What is promised is the call. A later `3.x` may add to a function a parameter that has a default value,
+or an overload beside it: every call written before compiles, and does what it did. The address of a
+function is not promised, since either addition changes its type or makes its name stand for several
+functions. To hand a function of qb over, pass a lambda that makes the call.
 
 The installed CMake package version file is generated with `COMPATIBILITY SameMajorVersion`, so
 `find_package(qb 3.0)` accepts any installed `3.x` and rejects a different major. That check is
@@ -54,9 +59,9 @@ Ordinary calls retain their spelling. Taking an untyped address can require an e
 `auto p = &qb::redis::extract_integer<>` instead of `&qb::redis::extract_integer`, and
 `&qb::redis::parser::RespParser::parse<>` for the corresponding parser member.
 
-This Redis exception does not relax the source-compatibility policy for unrelated APIs. Consumers rebuild as
-required below. Huly QB-1019 tracks restoring the previous address syntax while preserving the real
-C++20/C++23 ABI separation and ordinary-path performance; it does not block this accepted correction.
+Every other function keeps the rule above. Consumers rebuild as required below. Huly QB-1019 tracks restoring
+the previous address syntax while preserving the real C++20/C++23 ABI separation and ordinary-path
+performance; it does not block this accepted correction.
 
 ### Approved 3.3 exception: two Redis result types that could not carry a result
 
@@ -110,6 +115,78 @@ successful version check is not proof that an unmodified 32-bit consumer source 
 No source exception is approved for unrelated APIs. The train changes its version only through
 the release procedure; this approval does not authorize a release, waive performance validation
 or make ActorId64 a drop-in binary replacement.
+
+### Approved 3.4 exception: functions that ask for memory are not `noexcept`
+
+They ended the process when an allocation was refused, and throw `std::bad_alloc` now (Huly QB-1284). A program that
+asserts their `noexcept`, or keeps one in a `noexcept` function pointer, drops the word. `qb::dedup_map::contains()` is
+with them: it lets out what the hash or the equality of the key throws.
+[The migration guide](./readme/6_guides/migration_guide.md#part-6--from-33-to-34) lists them, and gives the edit for each
+exception below.
+
+### Approved 3.4 exception: a callback given by name is copied
+
+The callback forms of `connect()` and `starttls_connect()`, and calls of the three modules, kept a reference to a
+callback the caller named (Huly QB-1284). They keep a copy. One whose copy may not be the same callable -- a
+`std::function`, a `mutable` lambda with a capture --, or cannot be made, is refused by `connect()` and
+`starttls_connect()`: `std::move(cb)` hands it over, `std::ref(cb)` shares it.
+
+### Approved 3.4 exception: the result of `qb::PubSub::subscribe()`
+
+It returns `bool`, whether the subscriber will hear what is published, where it returned nothing (Huly QB-1284). A
+pointer to that member names the new type; a call compiles unchanged.
+
+### Approved 3.4 exception: a publish expression on an async UDP object is a temporary
+
+`*this << x` is the datagram, sent when the expression ends (Huly QB-1284). `auto &r = *this << x;` no longer compiles.
+
+### Approved 3.4 exception: members of a program's class that qb would call by mistake
+
+qb calls the member of a session, client or server class that has the name of one of its operations. It refuses now half
+of a pair, such as a `pendingWrite()` without `write()`, a name that a QUIC session answers itself, and an
+`inactivity_timer_t` that names no timer of the session (Huly QB-1284).
+
+### Approved 3.4 exception: the parts of qb's awaiters, and a channel's select waiter
+
+`channel<T>::register_select_waiter()` takes an entry that the caller owns, and `task<void>::promise_type::scheduler_`
+is no pointer (Huly QB-1284). `cancellable_sleep_awaiter::state` and the members that carried the waits of qb's awaiters,
+which no page named, are gone or have another type. An awaiter of a program's own that reads none of them compiles
+unchanged.
+
+### Approved 3.4 exception: the C names of the embedded event loop
+
+The loop links its functions with the prefix `qb_`, so that a program may hold another libev (Huly QB-1284). A second
+`extern "C"` declaration of one of them, in a unit that includes qb, is removed.
+
+### Approved 3.4 exception: OpenSSL before 3.0
+
+The configuration of qb refuses OpenSSL older than 3.0, LibreSSL, BoringSSL and AWS-LC, with which it never compiled. An
+installed qb reports itself not found beside an OpenSSL of another major than its own, or a libngtcp2 older than the one
+it was built with, where the program failed at its link or as it ran (Huly QB-1284).
+
+### Approved 3.4 exception: Microsoft's iterator checks in a Debug build
+
+On Windows, qb is compiled in Debug at `_ITERATOR_DEBUG_LEVEL=0`, so that an event may hold a `std::vector` by value there
+as in Release (Huly QB-1303). A static C++ library, or a source compiled outside qb's CMake targets, takes the same level.
+Release does not change, and `-DQB_ENABLE_MSVC_ITERATOR_DEBUG=ON` keeps the checks.
+
+### Approved 3.4 exception: new members at the end of the modules' structures
+
+A structured binding of qbm-pgsql's `connect_options` or `stats()`, of qbm-redis's `stats()`, or of qbm-http's
+`event::disconnected`, `ws::CloseResult`, `RedirectOptions`, `Http2GoAwayEvent`, `RequestContext` or
+`BatchRequestContext` names the new members (Huly QB-1284).
+
+### Approved 3.4 exception: the parts of a temporary reply are values
+
+In qbm-pgsql and qbm-redis, what `result()` gives of a temporary reply is the value itself, and in qbm-redis so are
+`error()`, `value()`, `raw()` and `attributes()`: each was a reference into a reply that ends with the expression (Huly
+QB-1284). A non-const reference bound to one no longer compiles: the reply is named first.
+
+### Approved 3.4 exception: names qbm-http no longer has
+
+`HeaderValidator::validate_request_pseudo_headers()` is gone, and `qbm::llhttp` is not installed: the parser is inside
+the module. `PushPromiseFailureReason` has one more value, `PEER_HEADER_LIST_SIZE_EXCEEDED`, for a `switch` that names
+each (Huly QB-1284).
 
 ## Binary compatibility
 
