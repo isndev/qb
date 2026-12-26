@@ -198,7 +198,7 @@ static_assert(static_cast<uint64_t>(qb::MaxCores) < static_cast<uint64_t>(BadIni
 ```
 <!-- src: qb/src/qb/core/VirtualCore.h:146-148 -->
 
-A value below `BadInit` is a clean ready-count; anything at or above it is a failure. A failing core **stores** its error code over the counter, which both trips `hasError()` and releases every other core's barrier — so one bad core aborts the whole start rather than leaving the rest spinning (`src/qb/core/Main.cpp:813-819`, `:883-886`).
+A value below `BadInit` is a clean ready-count; anything at or above it is a failure. A failing core **stores** its error code over the counter, which both trips `hasError()` and releases every other core's barrier — so one bad core aborts the whole start rather than leaving the rest spinning (`src/qb/core/Main.cpp:813-819`, `:704-709`, `:737-740`).
 
 ### The four error codes, and which path raises which
 

@@ -385,7 +385,7 @@ registry, or as a member — never relocate them.
   down, the input is reset and only reads are watched
   (`src/qb/io/async/io.h:4617-4642`); every later dispatch that reads or
   writes nothing drops what arrived (`src/qb/io/async/io.h:6709-6713`,
-  `:3847-3862`) until the peer's EOF, a socket error or the bound —
+  `:4709-4724`) until the peer's EOF, a socket error or the bound —
   `linger()`, 2 s by default, `set_linger()` — ends it at the error label,
   which disposes as for any graceful close. A session whose read cap is 0
   can drain nothing: its linger ends at the first octet that arrives. The bound's timer only flags the

@@ -879,7 +879,7 @@ public:
     }
 };
 ```
-<!-- src: qb/tests/core/system/patterns/aggregate-batcher.cpp:73-88 -->
+<!-- src: qb/tests/core/system/patterns/aggregate-batcher.cpp:88-103 -->
 
 ---
 

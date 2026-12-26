@@ -92,7 +92,7 @@ allocation-free IP access. The cache follows the descriptor through moves and sw
 the socket clears it, as do the low-level socket's member connection/disconnection attempts, even when an
 attempt fails. Adopting a generic `io::socket` into a TCP socket closes the old destination before
 transferring the incoming descriptor and its cache; a fresh raw-handle adoption starts uncached.
-<!-- src: qb/src/qb/io/system/sys__socket.cpp:764-770 (swap), :856-860 (release_handle), :982-984 (connect), :1009-1016 (timed connect_n), :1075-1088,1069-1073 (connect_n and disconnect), :1426-1445 (peer_ip), :1525-1532 (close); qb/src/qb/io/tcp/socket.cpp:61-70 (generic socket adoption) -->
+<!-- src: qb/src/qb/io/system/sys__socket.cpp:764-770 (swap), :856-860 (release_handle), :982-984 (connect), :1009-1016 (timed connect_n), :1075-1088,1107-1111 (connect_n and disconnect), :1426-1445 (peer_ip), :1525-1532 (close); qb/src/qb/io/tcp/socket.cpp:61-70 (generic socket adoption) -->
 
 The wrapper cannot observe a peer changed through a raw descriptor or a static socket helper. After
 such an operation, call `invalidate_peer_ip()` on the owning socket before reading its IP again. Keep
