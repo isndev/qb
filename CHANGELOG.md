@@ -363,6 +363,38 @@ policy.
   `std::bad_alloc` now reaches the caller. `adopt()` and `init()` then free the `SSL_CTX` they were handed, `share()`
   leaves the caller's reference as it was. `share()` can still return an empty context: check it.
 
+- **An engine there is no memory to start says so to who starts it (Huly QB-1306).** `Main`'s constructor and `start()`
+  are no longer `noexcept`: refused an allocation or a thread, the program ended, in 3.3.0 too, and the exception now
+  reaches the caller. A `start()` that throws has run nothing of the program's: the threads of the cores wait until the
+  last of them exists, so no factory of an actor was called, and the same engine starts again with the actors it was
+  given. What a core is refused once it runs is told as a start that failed, by `hasError()`, with `start(false)` too.
+
+- **What an actor registers is registered, or throws (Huly QB-1306).** `registerEvent()`, `registerCallback()`,
+  `watch()` and `build_event()` are no longer `noexcept`, nor are `subscribe()` of an event router, the constructor of
+  `qb::Supervisor` and `qb::metrics::Registry::collect()`. Refused an allocation, the program ended, in 3.3.0 too.
+  `std::bad_alloc` now reaches the caller, nothing is registered, and the call can be made again. `collect()` throws
+  rather than give the part it had; a registry that a scrape asks, refused memory, does not answer: its core goes on,
+  and reads `qb_scrape_core_up 0` as one that was silent.
+
+- **The table of the asks, when it is full, throws (Huly QB-1306).** The ask past the 4 194 304 entries that a worker
+  keeps ended the program; it throws `std::bad_alloc` where it is awaited, and the asks that wait go on.
+
+- **`spawn()` refused its memory throws `std::bad_alloc`, and has started nothing (Huly QB-1306).** In 3.3.0 the loop
+  called the callable given to `CoroutineScheduler::spawn()`, `coroutine_scope::spawn()`, `Actor::spawn()` or
+  `spawn_detached()`, at the coroutine's turn. Refused the memory of its coroutine, it was told in the log alone.
+  `spawn()` now calls it itself, and the `std::bad_alloc` it lets out reaches the caller. Any other exception is the
+  coroutine's, as if its body had thrown: in the log, or in the `join_all()` of a scope. The body of a coroutine still
+  starts in the loop, in the order of the spawns. An ordinary function runs inside the call, up to its `return`, even
+  when the coroutine never has its turn. So does the start of another awaitable, which a scope and an actor also take. A
+  burst of N spawns holds up to 2N frames before the loop runs them, against N + 1.
+
+- **An actor added at run time whose `onInit()` fails at once is dead in its destructor (Huly QB-1306).** `is_alive()` is
+  false there and in the hooks of its scope, as for one whose `onInit()` failed after it had waited.
+
+- **`qb::answer()` is `noexcept` when neither the function nor the assignment of its answer can throw (Huly QB-1306).**
+  It read the function alone: an answer whose assignment threw ended the program from a function that says it does not
+  throw. The move of an `ask` that has not been awaited is `noexcept` when the move of its request is.
+
 - **`CoroutineScheduler()` and `awaiter_base::register_suspended()` are no longer `noexcept` (Huly QB-1292).** Each
   asks for memory: the first for the places its coroutines are woken from, the second for the record of a coroutine
   that waits. Refused, the program ended; `std::bad_alloc` now reaches who builds the scheduler, or the `co_await` of
@@ -716,16 +748,15 @@ policy.
   no longer counts a system suspend. `rate_limiter` itself is unchanged, and `CircuitBreaker` changes only by QB-1237
   (an older reading no longer wraps, under Fixed) and QB-1264.
 
-- **The select registration takes a node the caller owns: `channel<T>::register_select_waiter(select_entry
-  &entry, channel_select_state &state, size_t idx)`, with `unregister_select_waiter(select_entry &entry)
-  noexcept` as its counterpart (Huly QB-273).** In 3.3.0 the registration took a `std::shared_ptr<channel_select_state>`
-  and had no counterpart. The node (`channel<T>::select_entry`) and the state are the caller's, and neither may move or
-  die while the node is linked into the channel's list. Before either goes, retract it with `unregister_select_waiter`,
-  also when the registration threw, or let `close()` drop it. Copy `liveness()` before registering, and do not touch the
-  channel once the token reads false. A state already resolved is not linked, and retracting an unlinked node does
-  nothing. A debug build asserts on a node registered while linked, or retracted from another channel than its own. A
-  caller of the old signature stops compiling; the registration is meant for the select awaiters, not for application
-  code.
+- **The select registration takes a node the caller owns: `channel<T>::register_select_waiter(select_entry &entry,
+  channel_select_state &state, size_t idx)`, with `unregister_select_waiter(select_entry &entry) noexcept` as its
+  counterpart (Huly QB-273).** In 3.3.0 the registration took a `std::shared_ptr<channel_select_state>` and had no
+  counterpart. The node (`channel<T>::select_entry`) and the state are the caller's, and neither may move or die while
+  the node is linked into the channel's list. Before either goes, retract it, also when the registration threw, or let
+  `close()` drop it. Copy `liveness()` before registering, and do not touch the channel once the token reads false.
+  Retracting an unlinked node does nothing. A waiter woken for a value that a receive gave back calls
+  `finish_select(entry)` on the channel that won, to take it. A debug build asserts on a node registered while linked,
+  or retracted from another channel than its own. It is meant for the select awaiters, not for application code.
 
 - **The ask registry is constant-initialised and resolves the owner's FIFO in one inline step (Huly QB-1114,
   QB-1154).** A program changes nothing: entries, generations, late responses and self-asks behave as in 3.3.0. In
@@ -998,6 +1029,43 @@ policy.
   whose memory was asked for once the step had failed. Refused it, the caller heard `std::bad_alloc` in place of the
   step's failure and no compensation ran, in 3.3.0 too. The rollback needs none of its own now. A compensation that is
   refused memory itself is logged, as one that throws, and the others run.
+
+- **A death notice there is no memory to send is sent again (Huly QB-1306).** An actor that watches another (`watch()`)
+  is told of its end once. Refused the memory to post that notice, or to withdraw a watch on another core, the program
+  ended. The core now keeps what it owes, in order, and tries again a millisecond later; it asks for no memory to keep
+  it, and polls nothing while nothing is owed. A core that stops before it could answers its watchers with
+  `core_stopped`.
+
+- **An actor there is no memory for is not added, and leaves nothing (Huly QB-1306).** `CoreInitializer::addActor()` and
+  its `builder()` ended the program when they were refused an allocation. They answer an invalid id, as for a duplicate
+  service, and `valid()` reads false; the id and the service go back to the next one. While the engine runs, an actor
+  whose `onInit()` coroutine is refused its frame is an actor whose initialisation failed, and an event its stash has no
+  memory for is a `stash_overflow`: the dead letter is told, and the activation fails, as when the stash is full. An
+  actor's end asks for no memory: its place among the dead is taken when it is admitted.
+
+- **An answer there is no memory to keep reaches the asker as an exception (Huly QB-1306).** The answer to an `ask`, a
+  chunk of `ask_stream()`, an actor found by `require` are kept until their coroutine resumes. Refused that memory, the
+  program ended. The `co_await` now throws what was refused; a stream gives first the chunks it had, and a discovery
+  never answers with a part of what it found as if it were all.
+
+- **A value handed to a receive that is destroyed before it reads it goes back without asking for memory (Huly
+  QB-1306).** A `recv()` or a `recv_for()` cancelled between the hand-off and its resume gives its value back to the
+  channel. A buffer that could not grow for it ended the program, in 3.3.0 too. A receive that parks now takes the place
+  its value would come back to, and is refused then, in its `co_await`. A parked `select()` is woken for a value that
+  comes back, and takes it when it resumes; refused the memory of its result, it may be awaited again, and the value
+  goes to the next one. So may a `send()` told of a refusal. When the move of a `T` can throw, the value is copied back
+  if it can be; a construction that throws there ends that value, not the program.
+
+- **A wait whose start is refused memory has not begun (Huly QB-1306).** `when_all()`, `when_any()`,
+  `coro_with_timeout()`, `make_cancellable()`, a `select()` and the waits of a channel, a semaphore, a mutex, a
+  read-write lock, an event, a latch, a barrier and a `shared_task` begin in several steps. Refused at one of them, the
+  `co_await` threw and left the others done: a branch already started woke the coroutine later, while it waited for
+  something else, and an awaiter kept in a local could not be awaited again; in 3.3.0 too. The steps are undone now, no
+  branch has run, and the same awaiter can be awaited again. `recv_for()` and `send_for()` return a `task`, which has
+  ended with the exception: the call is made again.
+
+- **`qb::Spawner` answers when there is no memory to wait for the actor it made (Huly QB-1306).** The actor existed and
+  its asker heard nothing before its deadline; it is told of the actor as it is, as it is when the `Spawner` ends.
 
 - **`qb::dedup_map::contains()` lets out what a key's equality throws (Huly QB-1284).** It was `noexcept` over a lookup
   that runs the hash and the equality of the program's key: one that throws ended the process there, in 3.3.0 too, where

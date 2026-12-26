@@ -17,7 +17,7 @@ A test of actor code has the same shape every time: an engine, the actors under 
 
 The engine runs for real, on its own threads: a test asserts on what arrives within a deadline, never on an interleaving. The kit depends on no test framework.
 
-<!-- src: qb/src/qb/core/TestKit.h:1389-1500 (TestKit); qb/src/qb/core/TestKit.h:901-1196 (TestProbe); qb/src/qb/core/TestKit.h:1243-1298 (expect); qb/src/qb/core/TestKit.h:1317-1364 (expect_none); qb/src/qb/core/TestKit.h:700-734 (RunResult) -->
+<!-- src: qb/src/qb/core/TestKit.h:1394-1505 (TestKit); qb/src/qb/core/TestKit.h:906-1201 (TestProbe); qb/src/qb/core/TestKit.h:1248-1303 (expect); qb/src/qb/core/TestKit.h:1322-1369 (expect_none); qb/src/qb/core/TestKit.h:705-739 (RunResult) -->
 
 ## A first test
 
@@ -94,7 +94,7 @@ Check with `EXPECT_*` inside the scenario. `ASSERT_*` does not compile there: it
 - **A probe that stops with its engine is silent.** Its askers stop with it, and are told nothing. An asker that outlives the stop — an actor that ignores the signal — is told the probe is gone, as after any other end. Once a probe is gone, however it went, the next `expect` on it throws — two passes of the asker's core later, and only if the asker is still there. An engine stops one core at a time: a probe's core may have reaped it while an asker on another core has not read the stop yet, and an expectation asked in between finds no probe. Told at once, that asker got an error for a probe that had only stopped a pass ahead of it — out of a `spawn` body, where nothing catches it, a `CRITICAL` line on stderr in a run that went well. Two passes later — three when the asker's watch answered, the cancelled expectation resuming a pass later — the stop has reached it: an asker that ends on the stop is cancelled with its actor, and nothing is printed (the last actor of its core is not resumed at all). One still there when those passes are over — it ignores the stop, or handles it and ends later — is told the probe is gone: out of a `spawn` body that error is printed, so an asker that handles the stop catches it. No count of passes from the stop is promised. A probe that records `qb::KillEvent` — the destination an actor under test kills — records the ones it is sent, and ends with the engine.
 - **Expect from a spawned coroutine.** A `TestKit` announces a probe as it adds it, so an `expect` that runs before the probe is built — from an `onInit()`, which runs while the other cores still build their actors — is taken, and answered once the engine has started. A probe added through `engine().addActor` is known from its constructor only: expect on it from a spawned coroutine, which runs once every core has built its actors. And an expectation asked in an `onInit()` is bounded by the asker's core, not by the kit: a core fails an actor whose `onInit()` has not returned when its activation deadline passes — `qb::VirtualCore::activation_deadline_ns`, five seconds unless you set it before `run()`, counted from the first suspension of that `onInit()`. The expectation throws `cancelled_error` then and the actor is removed: a window longer than what is left of those seconds never gets its answer, and a machine that stalls through them ends one that would have got it. Raise the deadline for such a test, or expect from a spawned coroutine.
 
-<!-- src: qb/src/qb/core/TestKit.h:979-1166 (record, on(Expectation), on(ExpectationDeadline), the loan's acknowledgement and withdrawal, on(DownEvent)); qb/tests/core/system/patterns/testkit.cpp:1327-1484; qb/tests/core/system/patterns/testkit.cpp:1577-1833; qb/tests/core/system/patterns/testkit.cpp:1848-1867; qb/src/qb/core/TestKit.h:205-373 (the census of the probes); qb/src/qb/core/TestKit.h:1175-1195 (on(KillEvent)); qb/src/qb/core/TestKit.h:1035-1037 (the destructor, which says nothing); qb/src/qb/core/TestKit.h:481-489 (an asker's watch of a probe); qb/src/qb/core/TestKit.h:513-522 (its answer); qb/src/qb/core/TestKit.h:844-851 (a probe found gone, told to an asker that is still there); qb/tests/core/system/patterns/testkit.cpp:1869-2729; qb/src/qb/core/TestKit.h:959-964 (lend); qb/tests/core/system/patterns/testkit.cpp:1806-1833 -->
+<!-- src: qb/src/qb/core/TestKit.h:984-1171 (record, on(Expectation), on(ExpectationDeadline), the loan's acknowledgement and withdrawal, on(DownEvent)); qb/tests/core/system/patterns/testkit.cpp:1327-1484; qb/tests/core/system/patterns/testkit.cpp:1577-1833; qb/tests/core/system/patterns/testkit.cpp:1848-1867; qb/src/qb/core/TestKit.h:205-373 (the census of the probes); qb/src/qb/core/TestKit.h:1180-1200 (on(KillEvent)); qb/src/qb/core/TestKit.h:1040-1042 (the destructor, which says nothing); qb/src/qb/core/TestKit.h:481-494 (an asker's watch of a probe); qb/src/qb/core/TestKit.h:518-527 (its answer); qb/src/qb/core/TestKit.h:849-856 (a probe found gone, told to an asker that is still there); qb/tests/core/system/patterns/testkit.cpp:1869-2729; qb/src/qb/core/TestKit.h:964-969 (lend); qb/tests/core/system/patterns/testkit.cpp:1806-1833 -->
 
 ## When the scenario asks other actors
 
@@ -137,7 +137,7 @@ public:
 - **An error out of a `spawn` body is reported and dropped.** A scenario that lets `probe_gone_error` escape ends its run on it; in a coroutine of another actor nothing receives it, and the core prints it. Catch it there, and tell a probe.
 - **Not from an `onInit()`.** A core holds back what reaches an actor whose `onInit()` has not returned, and replays it, in order, once the actor is active — the answer of a watch with the rest: that order is a watch's promise, behind all that the watched actor's core had sent. So while an `Asker` is activating, the watch ends none of its expectations: its answer is replayed when the `onInit()` returns `true` (one that fails removes its asker, whose expectations then end with `cancelled_error`), and ends then an expectation still waiting — one a coroutine spawned in the `onInit()` asked. The `onInit()`'s own expectation cannot outlive the `onInit()`: it ends with the probe's own answer (a killed probe's included: an answer to an ask passes the hold), the asker's kill, or the activation deadline (above); with that deadline off (`activation_deadline_ns = 0`), a probe that ends without a word leaves it waiting until the engine stops. Expect from a spawned coroutine of an actor that is active when the probe may end that way.
 
-<!-- src: qb/src/qb/core/TestKit.h:465-523 (Asker); qb/src/qb/core/TestKit.h:538-594 (the scope an expectation is asked in); qb/tests/core/system/patterns/testkit.cpp:2438-2569 -->
+<!-- src: qb/src/qb/core/TestKit.h:465-528 (Asker); qb/src/qb/core/TestKit.h:543-599 (the scope an expectation is asked in); qb/tests/core/system/patterns/testkit.cpp:2438-2569 -->
 
 ## The engine and the run
 
@@ -149,7 +149,7 @@ public:
 - **An error on another core does not end the run.** A core other than the driver's that stops on an error — an exception out of a handler there — sets `engine_error` and ends nothing: the scenario runs on, to its end or to the watchdog.
 - **Capture by value.** The scenario is stored in the driver for the run, as any `spawn` body: capture ids and values, never references to the test's locals.
 
-<!-- src: qb/src/qb/core/TestKit.h:1443-1499 (run); qb/tests/core/system/patterns/testkit.cpp:1535-1575; qb/tests/core/system/patterns/testkit.cpp:2731-2755; qb/tests/core/system/patterns/testkit.cpp:2757-2767; qb/tests/core/system/patterns/testkit.cpp:2769-2795; qb/tests/core/system/patterns/testkit.cpp:2797-2819 -->
+<!-- src: qb/src/qb/core/TestKit.h:1448-1504 (run); qb/tests/core/system/patterns/testkit.cpp:1535-1575; qb/tests/core/system/patterns/testkit.cpp:2731-2755; qb/tests/core/system/patterns/testkit.cpp:2757-2767; qb/tests/core/system/patterns/testkit.cpp:2769-2795; qb/tests/core/system/patterns/testkit.cpp:2797-2819 -->
 
 ## Pitfalls
 
@@ -161,7 +161,7 @@ public:
 - **An actor that expects is an `Asker`.** From any other actor `expect` throws `std::logic_error` where it is called: see "An actor that expects".
 - **One image.** The kit's census of live probes is one object per program on ELF and Mach-O; on Windows each DLL has its own, so a probe and the code that expects on it belong in the same image.
 
-<!-- src: qb/src/qb/core/TestKit.h:764-778 (the types no probe records: never_recorded, distinct, recordable); qb/tests/core/system/patterns/testkit.cpp:74-101 -->
+<!-- src: qb/src/qb/core/TestKit.h:769-783 (the types no probe records: never_recorded, distinct, recordable); qb/tests/core/system/patterns/testkit.cpp:74-101 -->
 
 ## See also
 

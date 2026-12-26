@@ -60,12 +60,12 @@ scheduling, and lock-free inter-core message passing. See [qb-core](../4_qb_core
 
 | Member | Signature | Notes |
 |---|---|---|
-| Constructor | `Main() noexcept` | Initializes the engine structure. |
+| Constructor | `Main()` | Initializes the engine structure. |
 | `addActor` | `template<class _Actor, class... _Args> ActorId addActor(CoreId index, _Args&&... args)` | Adds an actor to core `index` before start; returns its `ActorId`, or `ActorId::NotFound` on failure. Shorthand for `core(index).addActor<_Actor>(...)`. |
 | `core` | `CoreInitializer& core(CoreId index)` | Pre-start, per-core configuration handle. |
 | `setLatency` | `void setLatency(qb::duration latency = qb::duration::zero())` | Default idle latency for cores without a per-core override. `zero()` means busy-spin. |
 | `usedCoreSet` | `qb::CoreIdSet usedCoreSet() const` | Cores the engine will use. |
-| `start` | `void start(bool async = true) noexcept` | Starts the worker threads. With `async == false`, the calling thread becomes a worker and the call blocks until shutdown. |
+| `start` | `void start(bool async = true)` | Starts the worker threads; refused memory or a thread, it throws and can be called again. With `async == false`, the calling thread becomes a worker and the call blocks until shutdown. |
 | `join` | `void join()` | Blocks until all workers terminate; pair with `start(true)`. |
 | `stop` | `static void stop() noexcept` | Requests graceful shutdown from any thread, including a signal handler. |
 | `hasError` | `bool hasError() const noexcept` | Whether a core terminated on an unhandled error; check after `join()`. |
@@ -127,7 +127,7 @@ See [The engine](../4_qb_core/engine.md).
 
 | Member | Signature |
 |---|---|
-| `registerEvent` | `template<class _Actor> void registerEvent(_Actor& actor) const noexcept` |
+| `registerEvent` | `template<class _Actor> void registerEvent(_Actor& actor) const` |
 | `unregisterEvent` | `template<class _Actor> void unregisterEvent(_Actor& actor) const noexcept` |
 | `unregisterEvent` | `template<class _Event> void unregisterEvent() const noexcept` |
 
@@ -164,7 +164,7 @@ not be touched after either call. See [Messaging](../4_qb_core/messaging.md).
 |---|---|---|
 | `require` | `template<class... _Actors> bool require() const noexcept` | Broadcasts a discovery ping; live actors answer with `RequireEvent`. |
 | `is` | `template<class _Type> bool is(RequireEvent const&) const noexcept` (and a `uint32_t` overload) | Tests whether a `RequireEvent` (or type id) pertains to `_Type`. |
-| `registerCallback` | `template<class _Actor> void registerCallback(_Actor& actor) const noexcept` | Enrolls an actor that also inherits `ICallback`. |
+| `registerCallback` | `template<class _Actor> void registerCallback(_Actor& actor) const` | Enrolls an actor that also inherits `ICallback`. |
 | `unregisterCallback` | `template<class _Actor> void unregisterCallback(_Actor& actor) const noexcept` | |
 | `spawn` | `template<class Func> void spawn(Func&& func) const` | **Recommended.** Launches a *scoped* coroutine cancelled when the actor is killed; communicates back via [`ScopedCoroContext`](#coroutines) (cancellation-aware ops + `ask()`). |
 | `spawn_detached` | `template<class Func> void spawn_detached(Func&& func) const` | Launches a coroutine uncancelled by its actor's death; completion still needs the same core kept alive. Communicates via [`CoroContext`](#coroutines). |

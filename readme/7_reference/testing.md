@@ -97,7 +97,7 @@ Some qb-io suites exist only when their optional dependency is present:
 - **Crypto tests** (the `unit/crypto/` group — `crypto-primitives`, `crypto-jwt`, `kdf-and-tokens`, `asymmetric-keys`, … — registered with `REQUIRES ssl`) build only under `QB_HAS_SSL` (OpenSSL).
 - **Compression tests** (`unit/compression/compression-codec`, registered with `REQUIRES compression`) build only under `QB_HAS_COMPRESSION` (zlib); `compression-zstd` / `compression-brotli` (`REQUIRES compression zstd` / `brotli`, 3.3) only with the opt-in codec, all three on the shared `codec_contract.h`.
 
-<!-- src: qb/tests/io/unit/CMakeLists.txt:90-159,171,301-302 -->
+<!-- src: qb/tests/io/unit/CMakeLists.txt:90-159,171,307-308 -->
 
 Without the corresponding library these suites are not configured at all — they do not appear as skipped, they do not exist. QUIC has two registration shapes: `quic-endpoint-loop` requires `quic ssl network` and is absent without QUIC, while `quic-handshake` requires only `network` (`qb/tests/io/system/CMakeLists.txt:294-301`). The latter runs its negative availability cases when `QB_HAS_QUIC` is absent (`qb/tests/io/system/quic/quic-handshake.cpp:105-117`). Some multi-core core tests require more than one hardware thread; their cases skip on a single-core host (`qb/tests/core/system/engine/main-lifecycle.cpp:175-178`). The cases of `quic-handshake` and `quic-native-alloc-failure` that drive the native backend through its test hooks (`QB_IO_QUIC_TEST_HOOKS`: a peer's write-half reset, failing CSPRNG fills and connection writes, the ALPN NOACK, what a peer received or holds queued) run in every build with QUIC and the tests, whatever `QB_INSTALL` says -- `quic-native-alloc-failure` but under clang's `thread`, `memory`, `dataflow` or `leak` alone, off Apple: their runtime defines the allocation functions that suite replaces, and it is not registered there. Those two suites link a variant of qb-io built with the hooks — the same sources, dependencies and definitions plus the macro, in no install or export set, under no alias — instead of qb-io, which holds no hook in any tree, so every other suite tests the qb-io that ships (`qb/src/qb/io/CMakeLists.txt:182-198`). A test target that links both, or qb-io defining the macro, stops the configure (`qb/cmake/qbCompiler.cmake:1011-1074`).
 
@@ -312,7 +312,7 @@ TEST(Duration, DefaultAndExplicit) {
 
 <!-- src: qb/tests/core/unit/system/time.cpp:64-72 -->
 
-A system test drives the actor runtime. The common pattern is `start()` then `join()`: `Main::start(bool async = true)` defaults to `async = true` (`qb/src/qb/core/Main.h:1026`), spawning worker threads and returning after the startup barrier succeeds (or failed workers finish teardown), after which `join()` blocks until every core has stopped (`qb/src/qb/core/Main.h:1051`). Passing `start(false)` instead turns the calling thread into a worker; call `join()` afterward if other cores may still run. The calling thread blocks inline until its core stops, and `start(false)` puts its affinity back when it returns (`qb/src/qb/core/Main.h:1026`, `qb/src/qb/core/Main.cpp:860-868`). Either way, collect results into an `std::atomic` (or a response event) and assert after the run completes, including on `Main::hasError()`.
+A system test drives the actor runtime. The common pattern is `start()` then `join()`: `Main::start(bool async = true)` defaults to `async = true` (`qb/src/qb/core/Main.h:1034`), spawning worker threads and returning after the startup barrier succeeds (or failed workers finish teardown), after which `join()` blocks until every core has stopped (`qb/src/qb/core/Main.h:1059`). Passing `start(false)` instead turns the calling thread into a worker; call `join()` afterward if other cores may still run. The calling thread blocks inline until its core stops, and `start(false)` puts its affinity back when it returns (`qb/src/qb/core/Main.h:1034`, `qb/src/qb/core/Main.cpp:900-912`). Either way, collect results into an `std::atomic` (or a response event) and assert after the run completes, including on `Main::hasError()`.
 
 ```cpp
 // A minimal actor system test.
@@ -356,7 +356,7 @@ TEST(WorkerSuite, HandlesPing) {
 
 <!-- src: qb/tests/core/system/event/service-event-ring.cpp:171-174 -->
 
-`Main::addActor<A>(core_id, args...)` is a convenience equivalent to `core(core_id).addActor<A>(args...)`; both return an `ActorId` (`qb/src/qb/core/Main.h:256,1072`). For staged work inside a test — sequencing steps or waiting on a condition — schedule continuations with `qb::io::async::callback` from within the actors rather than sleeping in the test thread.
+`Main::addActor<A>(core_id, args...)` is a convenience equivalent to `core(core_id).addActor<A>(args...)`; both return an `ActorId` (`qb/src/qb/core/Main.h:259,1080`). For staged work inside a test — sequencing steps or waiting on a condition — schedule continuations with `qb::io::async::callback` from within the actors rather than sleeping in the test thread.
 
 ### Registering the test with CMake
 
