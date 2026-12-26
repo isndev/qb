@@ -20,7 +20,9 @@ This guide covers the migrations that adopters hit most often.
 
 5. **The remaining 3.0 source breaks.** Nine mechanical ones, each a compile or configure error with a fixed edit: the qbm include prefix, nlohmann no longer being bundled, the retired `.tpp`/`.inl` headers, `<cube.h>`, the vendored libev's rename to `qev`, `std::to_string(uuids::uuid)`, `SO_NOSIGPIPE` on Linux, the unprefixed socket macros, and qbm-redis `client_kill()`. Part 5 lists them in descending order of how many call sites each touches.
 
-The first three are not all-or-nothing. An actor can call into existing synchronous code, and the time aliases are plain `std::chrono` types, so a partial port still compiles and runs. The fourth and fifth are hard 3.0 breaks; they are small, and every one of them is a compile or configure error rather than a silent one.
+6. **From 3.3 to 3.4.** Ordinary code compiles unchanged. Part 6 lists the few spellings that do not compile any more, then what compiles and behaves otherwise: read that second table even if your build is green.
+
+The first three are not all-or-nothing. An actor can call into existing synchronous code, and the time aliases are plain `std::chrono` types, so a partial port still compiles and runs. The fourth and fifth are hard 3.0 breaks; they are small, and every one of them is a compile or configure error rather than a silent one. The sixth is for a program that already runs on 3.3.
 
 ## Part 1 — From threads and locked queues to actors
 
@@ -741,6 +743,61 @@ three of the five collide with POSIX `<syslog.h>`. The unprefixed names are stil
 `#ifndef`-guarded aliases, so existing code compiles unchanged. The one behavioral difference: if your
 translation unit defines `LOG_INFO` before including qb, yours now wins where qb's used to. Prefer the
 `QB_LOG_*` spellings in new code.
+
+## Part 6 — From 3.3 to 3.4
+
+Rebuild everything first: qb, its modules and your program. As between any two versions, objects built against the 3.3 headers do not link with 3.4.
+
+Then read the two tables. The first holds what stops your build, with the edit to make. The second holds what compiles and does something else. Each line has its full entry in the CHANGELOG of the repository it names.
+
+### 6.1 What no longer compiles, or no longer configures
+
+| What you wrote | Why | What to write |
+|---|---|---|
+| `connect<Socket>(uri, cb)` with `cb` a `std::function`, a `mutable` lambda with a capture, or a class that does not copy | a callback `connect()` and `starttls_connect()` keep the callable, where 3.3 kept a reference to yours; a name whose copy may not be the same callable is refused | `std::move(cb)` to hand it over, `std::ref(cb)` to share it: then keep it alive until the answer |
+| `static_assert(noexcept(...))`, or a `noexcept` function pointer, on a function listed in [6.2](#62-functions-that-may-now-throw) | they ask for memory, and throw when it is refused | drop the `noexcept` |
+| `void (qb::PubSub<E>::*p)(qb::ActorId) = &qb::PubSub<E>::subscribe` | `subscribe()` returns `bool`: whether the subscriber will hear what is published | `bool (qb::PubSub<E>::*p)(qb::ActorId)` |
+| `auto &r = *this << x;` on an async UDP object | the expression is the datagram, sent when it ends | `auto &&r = *this << x;`, or no name at all |
+| a session with a public `inactivity_timer_t` that names a timer none of its public bases is, given to `extractSession()` | `extractSession()` stops the session's timer, and finds it by that name first | name the base that is the timer, or rename the member |
+| a second `extern "C"` declaration of `ev_run` or another function of the loop, in a unit that includes qb | the embedded loop links its names as `qb_ev_run`, so another libev may live in the program | remove the declaration, and include `<qb/ev/ev.h>` |
+| `task<void>::promise_type::scheduler_` assigned, or read with `auto *` | it converts to the scheduler, and is no pointer any more | `CoroutineScheduler *s = promise.scheduler_;` |
+| OpenSSL older than 3.0, LibreSSL, BoringSSL or AWS-LC | qb never compiled with them; the configure now says so | OpenSSL 3.0 or later |
+| Windows, Debug: a static C++ library of yours, built with the default settings (`LNK2038`), or a build that does not use qb's CMake targets (`#error`) | qb turns the iterator checks of Microsoft's library off, which changes the size of every container | compile it with `_ITERATOR_DEBUG_LEVEL=0`: see [Microsoft's iterator checks](../7_reference/building.md#microsofts-iterator-checks) |
+
+### 6.2 Functions that may now throw
+
+In 3.3 these were `noexcept` and ended the process when an allocation was refused. They throw `std::bad_alloc`. Nothing changes while memory is there. A `noexcept` function of yours that calls one still ends the process at that refusal.
+
+- `qb::crypto`: the functions that return a string, such as `base64::encode()`, `to_hex_string()` and `sha256()`.
+- `ssl::socket`: what describes the peer or the session, such as `get_peer_certificate_details()`. `ssl::Context::adopt()` and `share()`, `ssl::listener::init(SSL_CTX *)`.
+- `qb::io::uri::decode()` and `encode()`. A `uri` that could not be read for want of memory has `is_valid() == false`.
+- `pipe<char>::put(data, size)`, `write(data, size)` and `str()`.
+- `CoroutineScheduler()`, `awaiter_base::register_suspended()`, `ActorBuilder::idList()`, the constructors of `async::tcp::acceptor` and of a TCP client that names its `Protocol`.
+
+Four functions that judge something no longer answer "refused" when they could not judge. `qb::jwt::verify()`, `crypto::verify_token()` and `crypto::decrypt_with_metadata()` throw `std::bad_alloc`, and `crypto::verify_password()` throws `std::runtime_error`, as `hash_password()` does. Catch it where you answer a login: a full host is not a wrong password.
+
+### 6.3 What compiles and behaves otherwise
+
+| Where | In 3.3 | In 3.4 | What to do |
+|---|---|---|---|
+| `qb::deadline` built by hand from a date | `at_ns` counted from the Unix epoch | it counts the monotonic clock: a date never expires | `qb::deadline_in(ctx, d)`, or `qb::deadline_at(qb::mono_now() + d)`. Do not send one to another process: send what is left |
+| a program your process launches | inherited the sockets of qb and the files of `sys::file` | inherits none | to hand one over: `fcntl(s.native_handle(), F_SETFD, 0)`, or `SetHandleInformation()` on Windows |
+| `Context::client().trust("ca.pem")` on Windows | trusted that file alone | trusts the file and what Windows trusts, as on Linux and macOS | for the file alone: `Context::adopt(SSL_CTX_new(TLS_client_method()))`, then `trust()` and `verify()` |
+| `md5()`, `sha1()`, `sha256()`, `sha512()` of a string that OpenSSL refuses to digest | returned zeros, or an earlier iteration | an empty string | refuse an empty digest before you compare two |
+| `on(event::dispose&&)` of a standalone stream object that ended its own connection | `transport()` was half closed | `transport()` is closed: the loop keeps the descriptor until the peer closes, 2 s by default | read the peer in `on(event::disconnected&&)`; `set_linger()` sets that time |
+| `*this << x;` twice on an async UDP object, one destination | could leave in one datagram | two datagrams | build one datagram in one expression |
+| a datagram to a Unix socket whose queue is full | held back every other datagram until that peer read | dropped and counted, `transport::udp::dropped_writes()` | read more often, or answer from the peer |
+| `PubSub::subscribe()` with an id of another core | was added, and dropped later without a word | returns `false` | add a bus on that core |
+| `endpoint` of a Unix path too long for an address | `true`, and it named another socket | `false`; `path_too_long()` tells it from an empty one | test the endpoint |
+| an event that holds a `std::deque`, a `std::map`, a `std::list`, an unordered container or a `std::function` by value | the pages allowed it | unchanged in the code, and wrong with one standard library or another | hold it behind a smart pointer: [the table](../4_qb_core/messaging.md#payloads-must-be-trivially-relocatable-not-merely-copyable) |
+
+### 6.4 The modules
+
+Callbacks given by name are copied in the three modules, where some calls kept a reference: `std::ref(cb)` shares yours. The rest is in the CHANGELOG of each module, under `Changed`.
+
+- **qbm-pgsql.** A structured binding of `connect_options` or of `stats()` names the new members at its end. A failed query is read with `r.error()`. `connect(dsn)` answers `false` for a string it cannot read, where it threw. A `COMMIT` of a failed transaction answers its error (`25P02`), where it answered ok.
+- **qbm-redis.** A structured binding of `stats()` names `redirects` and `oneway` at its end. `exec<pipeline_result>()` answers `ok()` for a transaction the server committed, one command of it failed or not: test each summary. A failure text that starts `"reconnection attempts exhausted"` says more after those words.
+- **qbm-http.** `Body::try_as()` answers without a value where the body does not decode, and the client keeps a copy of a callback given by name.
 
 ## See also
 
