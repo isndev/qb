@@ -85,6 +85,13 @@ jobs:
       - name: Awaiters - no await_suspend that can throw returns void
         run: ./scripts/check-awaiter-return.py
 
+      # A closure that captures a reference by its bare name copies what it refers to, and MSVC takes that copy
+      # for one that cannot throw: a std::bad_alloc there ends the program (Huly QB-1284). `[name = name]`.
+      # Same phase: pure Python, no toolchain; qb's sources and tests, qbm's and the examples' from
+      # dev/agent/verify.sh.
+      - name: Closures - no capture of a reference by its bare name
+        run: ./scripts/check-reference-capture.py
+
       # An awaiter whose destructor undoes something (a queue node, a parked handle, an on_cancel
       # registration, a timer) and that can be copied lets the copy destroyed first undo it for the
       # live awaiter -- a wait that never resumes, a grant returned twice (Huly QB-302, QB-1000). Same
