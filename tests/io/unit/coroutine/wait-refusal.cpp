@@ -160,7 +160,8 @@ struct received : runs_nothing {
     }
 };
 struct sent : runs_nothing {
-    channel<int> values{1};
+    static constexpr bool asks_nothing = true; // its place in the channel's list is in the awaiter
+    channel<int>          values{1};
     sent() {
         EXPECT_TRUE(values.try_send(7));
     }
@@ -181,13 +182,15 @@ struct received_in_time : received {
     }
 };
 struct sent_in_time : sent {
+    static constexpr bool asks_nothing = false;
     auto
     make() {
         return values.send_for(8, 1h);
     }
 };
 struct selected : runs_nothing {
-    channel<int> first{1}, second{1};
+    static constexpr bool asks_nothing = true; // its places in the channels' lists are in the awaiter
+    channel<int>          first{1}, second{1};
     auto
     make() {
         return select(first, second);
@@ -198,6 +201,7 @@ struct selected : runs_nothing {
     }
 };
 struct selected_vector : selected {
+    static constexpr bool asks_nothing = false;
     auto
     make() {
         return select(std::vector<channel<int> *>{&first, &second});
@@ -612,21 +616,28 @@ struct wait_name {
 };
 TYPED_TEST_SUITE(WaitRefusal, waits, wait_name);
 
-/// Not every wait asks for memory as it starts; that of a coroutine of the program's own type does, for its wake.
+/// A wait of a `task` whose requests were refused in turn, @p refusals of them: none where it asks for nothing as it starts,
+/// one at least anywhere else, or the case has refused nothing. A coroutine of the program's own type asks for its wake too.
 template <typename Wait>
-inline constexpr int refusals_of_a_task = Wait::runs_in_all != 0 ? 1 : 0;
+void
+expect_refusals(int refusals) {
+    if constexpr (requires { requires Wait::asks_nothing; })
+        EXPECT_EQ(refusals, 0) << "this wait asked for nothing as it started";
+    else
+        EXPECT_GE(refusals, 1);
+}
 
 TYPED_TEST(WaitRefusal, ATaskAwaitsItAgain) {
-    EXPECT_GE((awaited_again<task<void>, TypeParam>()), refusals_of_a_task<TypeParam>);
+    expect_refusals<TypeParam>(awaited_again<task<void>, TypeParam>());
 }
 TYPED_TEST(WaitRefusal, ACoroutineOfTheProgramAwaitsItAgain) {
     EXPECT_GE((awaited_again<own_coroutine, TypeParam>()), 1);
 }
 TYPED_TEST(WaitRefusal, UnderAnotherSchedulerItIsUndoneToo) {
-    EXPECT_GE((under_another_scheduler<TypeParam>()), refusals_of_a_task<TypeParam>);
+    expect_refusals<TypeParam>(under_another_scheduler<TypeParam>());
 }
 TYPED_TEST(WaitRefusal, ATaskThatLeavesItKeepsItsOwnWake) {
-    EXPECT_GE((left_behind<task<void>, TypeParam>()), refusals_of_a_task<TypeParam>);
+    expect_refusals<TypeParam>(left_behind<task<void>, TypeParam>());
 }
 TYPED_TEST(WaitRefusal, ACoroutineOfTheProgramThatLeavesItKeepsItsOwnWake) {
     EXPECT_GE((left_behind<own_coroutine, TypeParam>()), 1);
@@ -638,7 +649,7 @@ using timed_waits = ::testing::Types<received_in_time, sent_in_time>;
 TYPED_TEST_SUITE(TimedWaitRefusal, timed_waits);
 
 TYPED_TEST(TimedWaitRefusal, ATaskThatLeavesItKeepsItsOwnWake) {
-    EXPECT_GE((left_behind<task<void>, TypeParam>()), 1);
+    expect_refusals<TypeParam>(left_behind<task<void>, TypeParam>());
 }
 TYPED_TEST(TimedWaitRefusal, ACoroutineOfTheProgramThatLeavesItKeepsItsOwnWake) {
     EXPECT_GE((left_behind<own_coroutine, TypeParam>()), 1);
