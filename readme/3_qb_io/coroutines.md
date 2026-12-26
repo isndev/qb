@@ -23,7 +23,7 @@ The framework targets C++20 by default; coroutine support requires a compiler wi
 <!-- src: qb/README.md (C++20 requirement); connector.h gated on __cpp_impl_coroutine -->
 
 Every timed coroutine API on this page takes a `qb::duration` (a `std::chrono::nanoseconds` span; any `std::chrono::duration` converts implicitly). Deadlines that need an absolute point use `std::chrono::steady_clock::time_point` (the type behind `qb::mono_time`). Raw `double`-seconds arguments are not part of this surface.
-<!-- src: qb/src/qb/io/async/coroutine/awaiter.h:366, cancellation.h:1448-1449 -->
+<!-- src: qb/src/qb/io/async/coroutine/awaiter.h:366, cancellation.h:1452-1453 -->
 
 ## The execution model
 
@@ -141,7 +141,7 @@ task<void> fan_out() {
 ```
 
 Awaiting a default-constructed `shared_task` throws `std::logic_error` — construct it through `make_shared_task`.
-<!-- src: qb/src/qb/io/async/coroutine/shared_task.h:210, :412 -->
+<!-- src: qb/src/qb/io/async/coroutine/shared_task.h:208, :410 -->
 
 ## The scheduler
 
@@ -217,7 +217,7 @@ int result = co_await async_awaiter<int>([](auto cb) {
 });
 ```
 
-The callback must fire **exactly once**: `await_resume` asserts on a resume with no result, because the only path that schedules the frame is the callback itself, which engages the result before waking it (`awaiter.h:790-794`). The awaiter holds a `shared_ptr<bool>` liveness flag that its destructor clears, so a callback that fires after the coroutine frame is gone is a safe no-op rather than a use-after-free (`awaiter.h:753-761`, `:798-803`).
+The callback must fire **exactly once**: `await_resume` asserts on a resume with no result, because the only path that schedules the frame is the callback itself, which engages the result before waking it (`awaiter.h:790-794`). The awaiter holds a `shared_ptr<bool>` liveness flag that its destructor clears, so a callback that fires after the coroutine frame is gone is a safe no-op rather than a use-after-free (`awaiter.h:753-761`, `:798-804`).
 
 What it does **not** give you is cancellation-awareness. A coroutine parked in an `async_awaiter` registers no `on_cancel` hook, so `cancel()` neither wakes it nor unwinds it; it stays parked until the operation completes naturally. To make one interruptible inside an actor, wrap it — `ctx.cancellable(...)`, `with_deadline(...)`, or a `when_any` against `check_cancelled(tok)`.
 
@@ -228,7 +228,7 @@ What it does **not** give you is cancellation-awareness. A coroutine parked in a
 <!-- src: qb/src/qb/io/async/coroutine/awaiter.h:30-35, :426-441 (await_resume stops the watcher), :451-475 (destructor) -->
 
 > Nor is one copied. Since 3.3 the connect awaiters, `select`'s and `when_all` / `when_any`'s are neither copyable nor movable, as `timeout_awaiter` and `awaiter_base` already were: each destructor deactivates, resolves or reclaims through a state a copy shared, so the copy destroyed first -- a temporary, a vector's old storage -- left the live awaiter never resuming (Huly QB-302). So is every other awaiter of qb whose destructor undoes what it registered -- a channel's send and receive, the eight of `sync.h`, the cancellation ones, `coroutine_scope`'s joins, `shared_task`'s, `async_generator::next()`'s, the quorum's: a copy destroyed first retracted the live wait or gave a permit or a lock back twice (Huly QB-1000). `co_await` what the factory returns, or name it once (`auto op = tcp::connect(u, 5s); co_await op;`) and `co_await` the name. `scripts/check-awaiter-copy.py` holds every awaiter of qb and of the modules to that rule.
-<!-- src: qb/src/qb/io/async/tcp/connector.h:1296-1299, qb/src/qb/io/async/coroutine/combinators.h:194-197, qb/src/qb/io/async/coroutine/channel.h:1618-1621; qb/src/qb/io/async/coroutine/channel.h:265-268, qb/src/qb/io/async/coroutine/sync.h:125-128 (copy and move deleted) -->
+<!-- src: qb/src/qb/io/async/tcp/connector.h:1297-1300, qb/src/qb/io/async/coroutine/combinators.h:194-197, qb/src/qb/io/async/coroutine/channel.h:1618-1621; qb/src/qb/io/async/coroutine/channel.h:265-268, qb/src/qb/io/async/coroutine/sync.h:125-128 (copy and move deleted) -->
 
 ### Awaiting a TCP connect
 
@@ -252,12 +252,12 @@ task<void> connect_to(qb::io::uri remote) {
 ```
 
 `connect<Transport>(uri remote, qb::duration timeout = qb::duration::zero(), bool verify_peer = true)` defaults to `transport::tcp`. A zero timeout means no deadline.
-<!-- src: qb/src/qb/io/async/tcp/connector.h:1387-1391 (connect factory), :1344-1345 (await_resume std::optional<Socket_>) -->
+<!-- src: qb/src/qb/io/async/tcp/connector.h:1389-1393 (connect factory), :1345-1346 (await_resume std::optional<Socket_>) -->
 
 A connect that failed resumes with an empty optional, and since 3.4 its awaiter says why. `error()` is what the socket recorded for a TLS handshake that failed, the resolver's answer for a name with no address, else the system's error of the attempt that ended the run -- a refusal, ETIMEDOUT, ECONNRESET --, and it is empty when the connect succeeded or before it was awaited. `message()` is OpenSSL's reason for that error, or on POSIX the resolver's sentence, and empty for a system code: `error().message()` reads one on every platform. Both are read on a named awaiter (`auto op = connect<transport::stcp>(remote, 5s); auto socket = co_await op;`).
-<!-- src: qb/src/qb/io/async/tcp/connector.h:1359-1369 (error), :1371-1376 (message) -->
+<!-- src: qb/src/qb/io/async/tcp/connector.h:1361-1371 (error), :1373-1378 (message) -->
 
-**Every address, in order (3.3).** A hostname URI resolves to every address of its family -- IPv4 unless the URI says otherwise -- and the connector tries them in the resolver's order. One that refuses, fails or does not answer within its share of the deadline is closed and the next is tried; the deadline stays the whole connect's, and a TLS failure on an address that answered is final: the next would present the same server (`src/qb/io/async/tcp/connector.h:160-166`). The share is `tcp::connect_attempt_budget`: the time left over the addresses left, never under two seconds unless less is left, so a dead first address in a DNS round-robin no longer eats the deadline (`src/qb/io/tcp/socket.cpp:141-148`). `connect<Transport>(std::vector<qb::io::endpoint> endpoints, std::string host, timeout, verify_peer)` runs the same over addresses you resolved yourself -- on the [offload pool](#offloading-blocking-work), from a cache -- with `host` the name TLS verifies (`src/qb/io/async/tcp/connector.h:1412`).
+**Every address, in order (3.3).** A hostname URI resolves to every address of its family -- IPv4 unless the URI says otherwise -- and the connector tries them in the resolver's order. One that refuses, fails or does not answer within its share of the deadline is closed and the next is tried; the deadline stays the whole connect's, and a TLS failure on an address that answered is final: the next would present the same server (`src/qb/io/async/tcp/connector.h:160-166`). The share is `tcp::connect_attempt_budget`: the time left over the addresses left, never under two seconds unless less is left, so a dead first address in a DNS round-robin no longer eats the deadline (`src/qb/io/tcp/socket.cpp:141-148`). `connect<Transport>(std::vector<qb::io::endpoint> endpoints, std::string host, timeout, verify_peer)` runs the same over addresses you resolved yourself -- on the [offload pool](#offloading-blocking-work), from a cache -- with `host` the name TLS verifies (`src/qb/io/async/tcp/connector.h:1414`).
 
 ## Offloading blocking work
 
@@ -288,14 +288,14 @@ The contract of `offload` is four rules (`qb/src/qb/io/async/coroutine/offload.h
 1. **Values in, values out.** The callable and its arguments are copied at the call, like `std::thread`'s; the pool invokes `std::invoke(std::move(fn), std::move(args)...)` and destroys them there, right after the call (`run()`, `qb/src/qb/io/async/coroutine/offload.h:202-213`). The result is a value — a callable returning a reference does not compile — handed back by `co_await`.
 2. **The callable runs on another thread.** It must not touch an actor, a qb-io object, a coroutine or anything the awaiting loop owns. Inside it, `listener::current` is the *pool* thread's listener, not the awaiting loop's.
 3. **The coroutine resumes on the thread that awaited**, in a turn of its loop, never on a pool thread. An exception the callable throws is rethrown by `co_await`.
-4. **A running call cannot be interrupted.** If the waiting frame is destroyed while it runs — a `when_any` loser, a cancelled scope — the call goes to its end, its result is destroyed on the awaiting loop, `offload_stats::discarded` counts it, and nothing is resumed (`~offload_awaiter`, `qb/src/qb/io/async/coroutine/offload.h:284-290`).
+4. **A running call cannot be interrupted.** If the waiting frame is destroyed while it runs — a `when_any` loser, a cancelled scope — the call goes to its end, its result is destroyed on the awaiting loop, `offload_stats::discarded` counts it, and nothing is resumed (`~offload_awaiter`, `qb/src/qb/io/async/coroutine/offload.h:284-291`).
 
 The pool is one per process and starts with the first `offload` — no thread exists before it. It runs two threads unless `set_offload_threads(n)` said otherwise first (the call answers `false` once the pool has started, or when there is no memory to make it), serves an unbounded FIFO queue, and is stopped at process exit: a queued call is dropped, a running one finishes, so an offload still running then delays the exit. `current_offload_stats()` reads its counters — `threads`, `submitted`, `completed`, `discarded`, `queued` — without starting it (`qb/src/qb/io/async/coroutine/offload.h:107-130`).
 
 How the resume crosses threads, and what that costs a loop that never offloads: each thread that awaits an offload gets a completion port, its own `ev_async` watcher on that thread's loop, started while an offload of the thread is in flight and stopped once none is (`qb/src/qb/io/async/offload.cpp:47-49`). A pool thread hands the finished call back in `complete()`, under the port's mutex, so it never sends to a loop that is being destroyed (`qb/src/qb/io/async/offload.cpp:87-106`); the watcher's callback, `on_complete`, schedules the coroutine on the loop's own scheduler (`qb/src/qb/io/async/offload.cpp:289-308`). While started, the watcher is a referenced active watcher: the loop counts as busy (`has_work()`), a `VirtualCore` keeps pumping it and parks *inside* it, where the pool's send ends the park, and a blocking `async::run()` returns only once the offload has completed — as it would for a pending timer. A thread that never calls `offload` has no port, no watcher and no pipe, and no existing path of the loop changed to make room for one.
 
-Inside an actor, write `ctx.offload(fn, args...)` (`ScopedCoroContext::offload`, `qb/src/qb/core/Actor.h:2440`): the same call, scoped to the actor, so a kill wakes the wait at once with `cancelled_error` rather than leaving the coroutine parked until the call returns — see [Safe integration with `qb::Actor`](#safe-integration-with-qbactor).
-<!-- src: qb/src/qb/io/async/coroutine/offload.h:312 (offload), :124 (set_offload_threads), :130 (current_offload_stats); qb/src/qb/io/async/offload.cpp:73-76 (begin), :87-106 (complete), :289-308 (on_complete) -->
+Inside an actor, write `ctx.offload(fn, args...)` (`ScopedCoroContext::offload`, `qb/src/qb/core/Actor.h:2446`): the same call, scoped to the actor, so a kill wakes the wait at once with `cancelled_error` rather than leaving the coroutine parked until the call returns — see [Safe integration with `qb::Actor`](#safe-integration-with-qbactor).
+<!-- src: qb/src/qb/io/async/coroutine/offload.h:313 (offload), :124 (set_offload_threads), :130 (current_offload_stats); qb/src/qb/io/async/offload.cpp:73-76 (begin), :87-106 (complete), :289-308 (on_complete) -->
 
 ## Combinators
 
@@ -312,7 +312,7 @@ std::vector<task<int>> work;
 for (int i = 0; i < 8; ++i) work.push_back(compute(i));
 std::vector<int> results = co_await when_all(std::move(work));
 ```
-<!-- src: qb/src/qb/io/async/coroutine/combinators.h:240 (variadic), :365 (vector) -->
+<!-- src: qb/src/qb/io/async/coroutine/combinators.h:241 (variadic), :367 (vector) -->
 
 ### `when_any` / `race` — first to finish wins
 
@@ -328,7 +328,7 @@ co_await race(network_task(), local_cache_task());
 ```
 
 `when_any_result::get<T>()` casts the winning value (and re-throws if the winner threw). On win, the losing branches are **reclaimed (cancelled)** — the scheduler tears down each loser, stopping its timers and dropping its result — so nothing lingers in the background.
-<!-- src: qb/src/qb/io/async/coroutine/combinators.h:377 (when_any_result), :629 (when_any), :1163 (race) -->
+<!-- src: qb/src/qb/io/async/coroutine/combinators.h:379 (when_any_result), :632 (when_any), :1169 (race) -->
 
 ### `coro_with_timeout` — deadline wrapper
 
@@ -343,10 +343,10 @@ try {
 
 `coro_with_timeout(task<T>&&, qb::duration)` returns `T` and **throws `timeout_error`** on timeout — it does not return an `std::optional`. On timeout the inner task keeps running in the background until it finishes naturally; its result is then dropped.
 
-The awaiter arms a **raw self-stopping `ev_timer`** rather than spawning a `co_await sleep()` helper, deliberately: a spawned helper would leave one parked frame plus one armed watcher per in-flight call for the full timeout duration — the `ev_timer` lives in the awaiter's shared state instead (`combinators.h:786-819`). It is non-copyable and non-movable for the same reason — the watcher's `data` pointer refers to the state it owns.
+The awaiter arms a **raw self-stopping `ev_timer`** rather than spawning a `co_await sleep()` helper, deliberately: a spawned helper would leave one parked frame plus one armed watcher per in-flight call for the full timeout duration — the `ev_timer` lives in the awaiter's shared state instead (`combinators.h:790-822`). It is non-copyable and non-movable for the same reason — the watcher's `data` pointer refers to the state it owns.
 
-Note the asymmetry between the timeout path and the teardown path, because it is easy to read as a contradiction. A **timeout** resolves the race in `resolve_timeout()` and leaves the inner task alone (`combinators.h:834-839`). A **destroyed awaiter** — this call was itself a `when_any` loser, or its scope was cancelled — tears the inner task down: it destroys the spawned runner, `forget`s the inner frame and drops it (`combinators.h:901-921`). For a genuinely interruptible deadline, use `with_deadline(op, tp, token)` instead.
-<!-- src: qb/src/qb/io/async/coroutine/combinators.h:981 (coro_with_timeout returns T), :954 (throws timeout_error), :906-908 (inner task is not interrupted) -->
+Note the asymmetry between the timeout path and the teardown path, because it is easy to read as a contradiction. A **timeout** resolves the race in `resolve_timeout()` and leaves the inner task alone (`combinators.h:837-842`). A **destroyed awaiter** — this call was itself a `when_any` loser, or its scope was cancelled — tears the inner task down: it destroys the spawned runner, `forget`s the inner frame and drops it (`combinators.h:905-925`). For a genuinely interruptible deadline, use `with_deadline(op, tp, token)` instead.
+<!-- src: qb/src/qb/io/async/coroutine/combinators.h:986 (coro_with_timeout returns T), :959 (throws timeout_error), :910-912 (inner task is not interrupted) -->
 
 ## Cancellation
 
@@ -377,10 +377,10 @@ token.cancel();                                 // same thread only
 ```
 
 `cancellation_token` is copyable (copies share one intrusively refcounted `state`; the count is NOT atomic, because every copy lives on the owning thread — a copy is one register increment, which is what lets `qb::ask` take its context by value) and holds no mutex: `cancel()`, `on_cancel()` and `link()` must run on the token's own thread. `with_deadline(task<T>&& operation, std::chrono::steady_clock::time_point deadline, cancellation_token token = cancellation_token{null_token})` -- without a token, the empty one, which allocates nothing -- takes ownership of the moved operation at the call, so the returned task can be stored or passed on before it is awaited. It checks the absolute deadline on resume, then throws `timeout_error` if already past or `cancelled_error` on cancellation; a winning operation result is authoritative and is never reclassified against the clock afterwards. A wrapper coroutine of your own must also take a task operand by value, as `bounded` does above. `check_cancelled(token)` and `yield_or_cancel(token)` throw `cancelled_error` when the token is set; `make_cancellable(task, token)` wraps a task so it surfaces cancellation.
-Its `task_runner` constructs a successful value with `result.emplace`, so a movable result does not have to be assignable (`src/qb/io/async/coroutine/cancellation.h:968-972`).
-<!-- src: qb/src/qb/io/async/coroutine/cancellation.h:513 (cancel), :543 (on_cancel), :1448-1449 (with_deadline ownership), :1390 (owning frame), :1399-1401 (deadline already past), :768 (check_cancelled), :814 (yield_or_cancel), :1141 (make_cancellable), :1248 (cancellable_sleep) -->
+Its `task_runner` constructs a successful value with `result.emplace`, so a movable result does not have to be assignable (`src/qb/io/async/coroutine/cancellation.h:970-974`).
+<!-- src: qb/src/qb/io/async/coroutine/cancellation.h:513 (cancel), :543 (on_cancel), :1452-1453 (with_deadline ownership), :1394 (owning frame), :1403-1405 (deadline already past), :768 (check_cancelled), :814 (yield_or_cancel), :1145 (make_cancellable), :1252 (cancellable_sleep) -->
 
-A token from `ScopedCoroContext::child_token()` follows its parent scope but can be cancelled independently (`src/qb/core/Actor.h:2364-2368`).
+A token from `ScopedCoroContext::child_token()` follows its parent scope but can be cancelled independently (`src/qb/core/Actor.h:2370-2374`).
 The private `child_state` unlinks from its parent when cancelled or destroyed (`src/qb/io/async/coroutine/cancellation.h:287-304,399-400`).
 Public `cancel_hook` callbacks run before propagation to linked children (`src/qb/io/async/coroutine/cancellation.h:417-431`).
 `linked_child_token` retains and rechecks the parent state before installing that link (`src/qb/io/async/coroutine/cancellation.h:646-667`).
@@ -398,9 +398,9 @@ The distinction the vocabulary draws, and which the rest of this section depends
 
 | Awaitable | Parks on | Hook | On cancel |
 |---|---|---|---|
-| `co_await cancellable_sleep(d, tok)` | its own timer, in its frame, as `sleep(d)` does | `link()` — `cancellation.h:1192` | stops the timer and wakes now; the `co_await` throws `cancelled_error` |
-| `co_await make_cancellable(std::move(t), tok, throw_on_cancel)` | a spawned `task_runner` driving the inner task | `link()` — `cancellation.h:913` (`:1065` for `void`) | destroys the runner frame **first**, then `forget`s and drops the inner task, then resumes the waiter; throws `cancelled_error` when `throw_on_cancel` |
-| `co_await with_deadline(std::move(op), deadline, tok)` | `when_any(op, timeout_branch)`; the timeout branch owns the hook | `link()` — `cancellation.h:1319` | resolves the branch with `result == 1`, reclaims the deadline timer, and `with_deadline` throws `cancelled_error` |
+| `co_await cancellable_sleep(d, tok)` | its own timer, in its frame, as `sleep(d)` does | `link()` — `cancellation.h:1196` | stops the timer and wakes now; the `co_await` throws `cancelled_error` |
+| `co_await make_cancellable(std::move(t), tok, throw_on_cancel)` | a spawned `task_runner` driving the inner task | `link()` — `cancellation.h:914` (`:1068` for `void`) | destroys the runner frame **first**, then `forget`s and drops the inner task, then resumes the waiter; throws `cancelled_error` when `throw_on_cancel` |
+| `co_await with_deadline(std::move(op), deadline, tok)` | `when_any(op, timeout_branch)`; the timeout branch owns the hook | `link()` — `cancellation.h:1323` | resolves the branch with `result == 1`, reclaims the deadline timer, and `with_deadline` throws `cancelled_error` |
 | `co_await check_cancelled(tok)` | nothing but the token itself | `link()` — `cancellation.h:734` | resumes and throws `cancelled_error` |
 | `co_await sem.acquire(tok)` | the semaphore's `_waiters` deque | `link()` — `sync.h:249` | marks the node cancelled, retracts it from the queue, resumes, and throws `cancelled_error` |
 
@@ -419,8 +419,8 @@ Everything else. Grouped by what they park on, because that determines what *doe
 | `co_await offload(fn, args...)` | the thread's offload port: an `ev_async` the pool sends (`offload.h:49-59`) | the call returning on a pool thread — a running call is never interrupted |
 | `co_await innerTask` | the inner coroutine, by **symmetric transfer** (`task.h:874`) | the inner coroutine finishing |
 | `co_await sharedTask` | the shared state's waiter list (`shared_task.h:154`) | the one computation finishing |
-| `co_await when_all(...)` / `when_any(...)` / `race(...)` | N spawned branch runners (`combinators.h:99`, `:465`) | the branches |
-| `co_await coro_with_timeout(t, d)` | a spawned runner **and** a raw self-stopping `ev_timer` (`combinators.h:819`) | whichever comes first |
+| `co_await when_all(...)` / `when_any(...)` / `race(...)` | N spawned branch runners (`combinators.h:99`, `:467`) | the branches |
+| `co_await coro_with_timeout(t, d)` | a spawned runner **and** a raw self-stopping `ev_timer` (`combinators.h:822`) | whichever comes first |
 | `co_await ch.send(v)` / `ch.recv()` | the channel's own list of senders (an intrusive node in the awaiter) / the channel's own list of receivers (each awaiter its own node) — `send_awaiter` (`channel.h:241`), `recv_awaiter` (`:349`) | a counterparty, or `close()` |
 | `co_await ch.send_for(v, d)` / `ch.recv_for(d)` | the channel's list of senders or of select registrations (a node the awaiter embeds), plus a watchdog `ev_timer` the awaiter owns and stops as the wait ends, the frame in the scheduler's suspended set while it is armed, as a `sleep()`'s is (Huly QB-273) — `timed_recv_awaiter` (`channel.h:711`), `timed_send_awaiter` (`:928`) | a counterparty, `close()`, or its watchdog |
 | `co_await select(a, b, ...)` | every channel's list of select registrations (one node per channel in the awaiter), through `channel_select_awaiter` (`channel.h:1541`) | the first channel with data or a close |
@@ -442,7 +442,7 @@ Every awaiter in the layer therefore carries a destructor that has to survive "d
 - **They scrub the scheduler's queues, not just the suspended set.** Once a watcher has fired, the frame has already moved out of `suspended_coroutines_` and *into* the ready queue and in-flight set. `unregister_suspended()` alone would leave a dangling handle for the next drain to resume; `unschedule()` → `forget_frame_from()` → `CoroutineScheduler::forget()` normally takes the frame out of all three in amortized O(1) — out of the suspended and in-flight sets at once, while its ready-queue entry stays in place, counted as forgotten, and the drain skips it unread (the first entries popped at a counted address are the dead ones, so a later frame built there keeps its own place); the drain that reaches it makes one probe of that count a pop until the last forgotten entry is popped, at most one probe an entry of that drain (`awaiter.h:298-302`; `scheduler.h:897`), on the scheduler the awaiter registered with while that one lives, else on the current one — the cached pointer, which a reset may have left dangling, is compared against the thread's live schedulers before it is followed (Huly QB-1220). If the count table cannot grow, `forget()` scans backwards and clears the last entry at that address. If ring growth is refused, the scheduler removes cleared and counted entries in order before using the reserve.
 - **Every primitive wait leaves the ready queue as it ends.** A timer or socket, a channel send, receive or select (including timed operations), a semaphore, a lock, a barrier, a latch, either kind of event and a cancellation-token wait all follow the same rule. It includes the turns taken by `sleep(0)` and `yield_or_cancel()`. A wake queues the coroutine for the drain. If you drive a task by hand and resume that same handle first, `await_resume()` withdraws the queued wake before returning a value or throwing. A named awaiter can live across the next suspension without the old wake ending it. Each wait keeps its place on the scheduler that queued it. Normally the drain has already popped that place, so the check needs no lookup (`awaiter_base::leave_queue()` and `detail::queued_wait::leave()`, Huly QB-1284).
 - **Queue-backed awaiters retract their own entry** — and several also *repair* the object they were parked on. A destroyed `sem.acquire()` that had already been granted a permit calls `release()` so capacity does not erode by one permanently (`sync.h:133-135`); a destroyed `mtx.lock()` whose wait is no longer in the queue means `unlock()` already handed it ownership, so it unlocks rather than leaving the mutex locked with no holder (`sync.h:499-500`); an auto-reset `async_event` re-`set()`s a consumed-but-unclaimed signal (`sync.h:1240-1241`); a destroyed `ch.recv()` or `recv_for()` whose sender already handed it a value gives that value back through the channel's own hand-off -- to a receiver or a select waiter parked since, to the buffer only when nobody can take it -- so the message is not lost (`channel.h:399-400`, `:770`, `:1192-1195`). The send side has nothing to repair: a parked `ch.send()` or `send_for()` is served by its wake, which hands the value over before resuming it, so a sender reclaimed after its wake has sent, exactly once (Huly QB-272) -- unless that hand-off threw: the wake then tells that sender alone and resumes it to rethrow, and a sender reclaimed before it resumes takes that exception with its frame, unsent and untold (QB-1284).
-- **Combinators tear down what they spawned, in a fixed order.** `when_any`'s loser reclaim destroys the branch's spawned runner **first** — so the inner task's `continuation_`, which points at that frame, can never be resumed — then `forget`s the inner frame, then destroys the inner `task`, whose destructor stops any watcher it was parked on (`combinators.h:501-510`). Getting that order wrong is a use-after-free, which is why the source spells it out.
+- **Combinators tear down what they spawned, in a fixed order.** `when_any`'s loser reclaim destroys the branch's spawned runner **first** — so the inner task's `continuation_`, which points at that frame, can never be resumed — then `forget`s the inner frame, then destroys the inner `task`, whose destructor stops any watcher it was parked on (`combinators.h:503-512`). Getting that order wrong is a use-after-free, which is why the source spells it out.
 
 `~task()` is the blunt instrument at the bottom of all this: for a frame still in flight it calls `forget_frame_if_current(handle_)` and then `handle_.destroy()` (`task.h:814-817`). It does not wait, does not resume, and does not cancel cooperatively — the frame is destroyed where it sits, running the destructors of every live local. Every property above is what makes that safe.
 
@@ -450,7 +450,7 @@ One consequence for your own code: **a coroutine's locals are destroyed at `co_r
 
 ### One notable inconsistency
 
-`when_any`'s two overloads deliver a winning branch's exception differently. The variadic form **carries** it in `when_any_result::exception` and rethrows only when you call `get<T>()` or `rethrow_if_exception()` (`combinators.h:380`, `:384`, `:403`). The `std::vector<task<T>>` overload **rethrows directly** from `await_resume` (`combinators.h:683-684`). Same situation, opposite delivery.
+`when_any`'s two overloads deliver a winning branch's exception differently. The variadic form **carries** it in `when_any_result::exception` and rethrows only when you call `get<T>()` or `rethrow_if_exception()` (`combinators.h:382`, `:386`, `:405`). The `std::vector<task<T>>` overload **rethrows directly** from `await_resume` (`combinators.h:687-688`). Same situation, opposite delivery.
 
 `with_retry_until` has a similar edge: unlike both `with_retry` overloads it has **no** `try`/`catch`, so a throwing factory propagates immediately with no retry at all, and its `retry_exhausted` carries a null `last_error` (`retry.h:348-382`).
 
@@ -840,7 +840,7 @@ public:
 ```
 
 `CoroContext` exposes exactly five members: `push<Event>(args…)` (send an event to the spawning actor — i.e. to `self`), `push_to<Event>(dest, args…)` (send to a specific `ActorId`), `broadcast<Event>(args…)` (fan out to every actor on all cores, mirroring `Actor::broadcast` — this is how `qb::require` sends its discovery ping), `id()`, and `time()`. Events sent to a now-dead actor are ignored, so the context is safe to use after any suspension. A `spawn` coroutine instead receives a `qb::ScopedCoroContext`, which derives from `CoroContext` and adds cancellation-aware operations (`sleep`, `until_cancelled`, `cancellation_point`, `cancellable`). For request/reply, use the free helper `qb::ask(ctx, target, Event{...}, timeout)` (declared in `qb/core/patterns/request.h`): it sends `Event` to `target` and `co_return`s the same `Event` filled in by the responder's `reply()` — e.g. `auto r = co_await qb::ask(ctx, target, PriceQuery{"BTC"}, 500ms);`. `has_active_coroutines()` reports whether the actor still has spawned coroutines in flight.
-<!-- src: qb/src/qb/core/Actor.h:1720 (class CoroContext), :1740 (push), :1752 (push_to), :1761 (broadcast), :1776 (time), :2333 (ScopedCoroContext), :1539 (spawn), :1502 (spawn_detached); qb/src/qb/core/patterns/request.h:325 (ask free helper); qb/src/qb/core/Actor.cpp:785,804 (__resolve_coro_scheduler__ binds a TLS scheduler if none is, then debug-asserts the actor's core thread) -->
+<!-- src: qb/src/qb/core/Actor.h:1720 (class CoroContext), :1740 (push), :1752 (push_to), :1761 (broadcast), :1776 (time), :2339 (ScopedCoroContext), :1539 (spawn), :1502 (spawn_detached); qb/src/qb/core/patterns/request.h:325 (ask free helper); qb/src/qb/core/Actor.cpp:785,804 (__resolve_coro_scheduler__ binds a TLS scheduler if none is, then debug-asserts the actor's core thread) -->
 
 | Rule | Reason | Source |
 |---|---|---|
@@ -854,7 +854,7 @@ public:
 
 One corollary of [the cancellation table](#every-awaitable-and-what-cancellation-does-to-it) applies specifically here, and it is the sharpest thing on this page. `kill()` cancels the actor's coroutine scope, which **signals the token** — by itself that stops nothing.
 
-A coroutine parked on a cancellation-aware operation unwinds promptly, because that awaiter registered a hook. All five of the context's own operations qualify: `ctx.sleep(d)` is `cancellable_sleep` (`src/qb/core/Actor.h:2376`), `ctx.until_cancelled()` is `check_cancelled` (`src/qb/core/Actor.h:2397`), `ctx.cancellable(t)` is `make_cancellable` (`src/qb/core/Actor.h:2409`), `ctx.offload(fn, args...)` is `make_cancellable` over an [`offload`](#offloading-blocking-work) — the kill ends the wait, the call runs on to its end on the pool and its result is discarded on the core (`src/qb/core/Actor.h:2440-2443`), and `qb::ask` links an embedded `cancel_hook` on the same token — no `std::function`, nothing allocated, unlinked in O(1) when the reply lands (`src/qb/core/Actor.h:2081`). `ctx.cancellation_point()` is a near relative rather than a member of that set: it returns a `yield_or_cancel` that hands the loop a turn and throws if the token fired while it was away (`src/qb/core/Actor.h:2387`), so it is prompt inside a loop but cannot be woken out of a long wait.
+A coroutine parked on a cancellation-aware operation unwinds promptly, because that awaiter registered a hook. All five of the context's own operations qualify: `ctx.sleep(d)` is `cancellable_sleep` (`src/qb/core/Actor.h:2382`), `ctx.until_cancelled()` is `check_cancelled` (`src/qb/core/Actor.h:2403`), `ctx.cancellable(t)` is `make_cancellable` (`src/qb/core/Actor.h:2415`), `ctx.offload(fn, args...)` is `make_cancellable` over an [`offload`](#offloading-blocking-work) — the kill ends the wait, the call runs on to its end on the pool and its result is discarded on the core (`src/qb/core/Actor.h:2446-2449`), and `qb::ask` links an embedded `cancel_hook` on the same token — no `std::function`, nothing allocated, unlinked in O(1) when the reply lands (`src/qb/core/Actor.h:2081`). `ctx.cancellation_point()` is a near relative rather than a member of that set: it returns a `yield_or_cancel` that hands the loop a turn and throws if the token fired while it was away (`src/qb/core/Actor.h:2393`), so it is prompt inside a loop but cannot be woken out of a long wait.
 
 A coroutine parked on **anything else** is listening to nothing. It is neither woken nor unwound; it resumes when its own operation finishes, into a world where its actor is gone. The `CoroContext` makes that safe rather than fatal — an event addressed to a dead actor finds no handler and is disposed — but the work is not cancelled, and whatever it holds is not released until it completes. **To be interruptible, an unwrapped await must be wrapped**: `ctx.cancellable(op)`, `with_deadline(op, deadline, ctx.token())`, or a `when_any` against `ctx.until_cancelled()`.
 <!-- src: qb/src/qb/core/Actor.cpp:804; qb/src/qb/io/async/listener.h:2388 (ensure_not_inside_ready_drain) -->
@@ -935,7 +935,7 @@ qb::io::async::task<void> place(qb::ScopedCoroContext ctx, qb::ActorId book, Ord
     ctx.push_to<Placed>(book, order.amount);       // read after the suspension: the copy the frame holds
 }
 ```
-<!-- src: qb/src/qb/io/async/coroutine/utils.h:399 (pin_frame_copy); qb/src/qb/core/patterns/request.h:275 (pin_frame_copy), resilience.h:468 (pin_frame_copy), :560 (pin_frame_copy), scatter.h:60 (pin_frame_copy), streaming.h:321 (pin_frame_copy) -->
+<!-- src: qb/src/qb/io/async/coroutine/utils.h:399 (pin_frame_copy); qb/src/qb/core/patterns/request.h:275 (pin_frame_copy), resilience.h:468 (pin_frame_copy), :560 (pin_frame_copy), scatter.h:60 (pin_frame_copy), streaming.h:322 (pin_frame_copy) -->
 
 ## Compiler note — an `await_suspend` that throws under MSVC
 

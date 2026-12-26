@@ -184,7 +184,7 @@ handshake is terminal and a transport failure during one is one more attempt; in
 reason; nothing waits for ever. What becomes of work submitted outside `ready` is each client's documented policy:
 qbm-redis holds it until the client is ready, up to its command timeout; qbm-pgsql refuses it.
 
-<!-- src: qb/src/qb/io/reconnect.h:63-80 (connection_state), :117-133 (down_reason), :167-173 (gap_reason), :201-204 (gap_info), :218-320 (reconnect_policy) -->
+<!-- src: qb/src/qb/io/reconnect.h:63-80 (connection_state), :117-133 (down_reason), :167-173 (gap_reason), :201-204 (gap_info), :218-321 (reconnect_policy) -->
 
 ### Stream abstractions
 

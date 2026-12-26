@@ -19,20 +19,20 @@ llm/qb.llm.api.md	Actor.h:1549-1549	b86d140aa14a	void spawn(std::string_view nam
 llm/qb.llm.api.md	Actor.h:1553-1553	f39703789923	void spawn_detached(std::string_view name, Func &&func) const;
 llm/qb.llm.api.md	Actor.h:1555-1571	fdcc13b19f97	/**
 llm/qb.llm.api.md	Actor.h:1720-1729	dadd4620b634	class CoroContext {
-llm/qb.llm.api.md	Actor.h:2203-2314	d5fe9c1e0f9d	struct activation_awaiter {
-llm/qb.llm.api.md	Actor.h:2333-2444	4b7f179a5d2d	class ScopedCoroContext : public CoroContext {
-llm/qb.llm.api.md	Actor.h:2364-2368	1ad81f0d146b	[[nodiscard]] qb::io::async::cancellation_token
-llm/qb.llm.api.md	Actor.h:2440-2443	4ce144bc7795	offload(F &&fn, Args &&...args) const {
-llm/qb.llm.api.md	Actor.h:2452-2455	d1b41f340749	inline ScopedCoroContext
-llm/qb.llm.api.md	Actor.h:2529-2551	8d29a0518d5a	static qb::io::async::task<bool>
-llm/qb.llm.api.md	Actor.h:2570-2590	512fb3c0c4ce	[[nodiscard]] ActorId
-llm/qb.llm.api.md	Actor.h:2581-2587	fa70d7763fca	/**
-llm/qb.llm.api.md	Actor.h:2589-2593	c554c7d881fd	/** @brief True iff the actor is resolved and active (== `get() != nu...
-llm/qb.llm.api.md	Actor.h:2619-2623	3581b76cd645	ready_async(ScopedCoroContext ctx, qb::duration timeout = std::chrono...
-llm/qb.llm.api.md	Actor.h:2624-2629	c49cb9aa9d68	/** @brief `get()` asserted ready in debug builds (deref-when-ready). */
-llm/qb.llm.api.md	Actor.h:2653-2654	7a029450b670	template <typename _Actor>
-llm/qb.llm.api.md	Actor.h:2974-2974	a0e051d59cc7	using coro_context = CoroContext;
-llm/qb.llm.api.md	Actor.h:2982-2982	bd93422ca84b	using scoped_coro_context = ScopedCoroContext;
+llm/qb.llm.api.md	Actor.h:2209-2320	d5fe9c1e0f9d	struct activation_awaiter {
+llm/qb.llm.api.md	Actor.h:2339-2450	4b7f179a5d2d	class ScopedCoroContext : public CoroContext {
+llm/qb.llm.api.md	Actor.h:2370-2374	1ad81f0d146b	[[nodiscard]] qb::io::async::cancellation_token
+llm/qb.llm.api.md	Actor.h:2446-2449	4ce144bc7795	offload(F &&fn, Args &&...args) const {
+llm/qb.llm.api.md	Actor.h:2458-2461	d1b41f340749	inline ScopedCoroContext
+llm/qb.llm.api.md	Actor.h:2535-2557	8d29a0518d5a	static qb::io::async::task<bool>
+llm/qb.llm.api.md	Actor.h:2576-2596	512fb3c0c4ce	[[nodiscard]] ActorId
+llm/qb.llm.api.md	Actor.h:2587-2593	fa70d7763fca	/**
+llm/qb.llm.api.md	Actor.h:2595-2599	c554c7d881fd	/** @brief True iff the actor is resolved and active (== `get() != nu...
+llm/qb.llm.api.md	Actor.h:2625-2629	3581b76cd645	ready_async(ScopedCoroContext ctx, qb::duration timeout = std::chrono...
+llm/qb.llm.api.md	Actor.h:2630-2635	c49cb9aa9d68	/** @brief `get()` asserted ready in debug builds (deref-when-ready). */
+llm/qb.llm.api.md	Actor.h:2659-2660	7a029450b670	template <typename _Actor>
+llm/qb.llm.api.md	Actor.h:2980-2980	a0e051d59cc7	using coro_context = CoroContext;
+llm/qb.llm.api.md	Actor.h:2988-2988	bd93422ca84b	using scoped_coro_context = ScopedCoroContext;
 llm/qb.llm.api.md	Actor.h:517-533	3a24e13e66c4	/**
 llm/qb.llm.api.md	Actor.h:563-584	c0770292de14	static void *
 llm/qb.llm.api.md	Actor.h:782-802	6d433ed7aa37	/**
@@ -76,7 +76,7 @@ llm/qb.llm.api.md	coroutine-detached.cpp:878-938	e89ffa7ebc88	// 16. Coroutine o
 llm/qb.llm.api.md	coroutine/cancellation.h:287-304	46df22c06e52	struct child_state final : state {
 llm/qb.llm.api.md	coroutine/cancellation.h:399-400	3d323ac75765	if (snapshot->_child_links)
 llm/qb.llm.api.md	coroutine/cancellation.h:646-667	e827eda2278d	inline cancellation_token
-llm/qb.llm.api.md	coroutine/cancellation.h:972-972	ffff25485ea6	state->result.emplace(co_await state->inner_task);
+llm/qb.llm.api.md	coroutine/cancellation.h:974-974	ffff25485ea6	state->result.emplace(co_await state->inner_task);
 llm/qb.llm.api.md	coroutine/utils.h:399-399	28acf5a5fc82	pin_frame_copy(T &copy) noexcept {
 llm/qb.llm.api.md	crypto.h:1068-1068	9613fb7d2235	static std::vector<unsigned char> x25519_key_exchange(const std::vect...
 llm/qb.llm.api.md	crypto.h:1080-1080	d0e7c7fb5535	static std::vector<unsigned char> x25519_key_exchange(const std::stri...
@@ -110,7 +110,7 @@ llm/qb.llm.api.md	metrics_registry.h:94-94	f5d4ae0baac2	class source_handle {
 llm/qb.llm.api.md	offload.h:107-130	ff79703e68d4	struct offload_stats {
 llm/qb.llm.api.md	offload.h:124-124	f009c11da3b1	bool set_offload_threads(std::size_t n) noexcept;
 llm/qb.llm.api.md	offload.h:240-240	2c8069f7c8d0	class offload_awaiter final : public awaiter_base {
-llm/qb.llm.api.md	offload.h:312-312	fec5045b6b24	offload(F &&fn, Args &&...args) {
+llm/qb.llm.api.md	offload.h:313-313	fec5045b6b24	offload(F &&fn, Args &&...args) {
 llm/qb.llm.api.md	request.h:110-110	34270c98a08c	class ask_operation {
 llm/qb.llm.api.md	request.h:196-196	54e40aa6bc8d	class ask_emplace_operation {
 llm/qb.llm.api.md	scheduler.h:1175-1178	1cdfb1dc422b	[[nodiscard]] bool
@@ -137,7 +137,7 @@ llm/qb.llm.api.md	src/qb/io/async/listener.cpp:175-264	d32fb0893eab	// The named
 llm/qb.llm.api.md	src/qb/io/async/quic/endpoint.h:1071-1080	9b8e3feb5476	/// The backend's statistics, read for `stats()` when it is asked. A ...
 llm/qb.llm.api.md	src/qb/io/async/quic/endpoint.h:1192-1250	386fe0233230	drain_packets_under(const detail::endpoint_own_mark frame) {
 llm/qb.llm.api.md	src/qb/io/async/quic/endpoint.h:1293-1402	6562795a8d37	drain_events_under(const detail::endpoint_own_mark frame) {
-llm/qb.llm.api.md	src/qb/io/async/quic/endpoint.h:1293-1469	d9e14d4b309d	drain_events_under(const detail::endpoint_own_mark frame) {
+llm/qb.llm.api.md	src/qb/io/async/quic/endpoint.h:1293-1469	8aec7b0390e5	drain_events_under(const detail::endpoint_own_mark frame) {
 llm/qb.llm.api.md	src/qb/io/async/quic/endpoint.h:1778-1786	b3efd6513caf	virtual ~endpoint() {
 llm/qb.llm.api.md	src/qb/io/async/quic/endpoint.h:1810-1817	ef2c8799d59c	/// The backend's figures as they are at the call -- a failed transpo...
 llm/qb.llm.api.md	src/qb/io/async/quic/endpoint.h:1818-1826	a1c4380f4ec5	/// Per-peer RTT estimate; id zero names a client's connection or a s...
@@ -234,12 +234,12 @@ llm/qb.llm.md	Actor.h:1539-1539	f9f0e3c13c7d	void spawn(Func &&func) const;
 llm/qb.llm.md	Actor.h:1549-1549	b86d140aa14a	void spawn(std::string_view name, Func &&func) const;
 llm/qb.llm.md	Actor.h:1555-1571	fdcc13b19f97	/**
 llm/qb.llm.md	Actor.h:1715-1721	7df8f4e2778e	* Provides a restricted interface for coroutines to interact with
-llm/qb.llm.md	Actor.h:2333-2444	4b7f179a5d2d	class ScopedCoroContext : public CoroContext {
-llm/qb.llm.md	Actor.h:2413-2443	b58dae224f2c	* @brief `qb::io::async::offload(fn, args...)` scoped to the actor: r...
-llm/qb.llm.md	Actor.h:2440-2443	4ce144bc7795	offload(F &&fn, Args &&...args) const {
-llm/qb.llm.md	Actor.h:2452-2455	d1b41f340749	inline ScopedCoroContext
-llm/qb.llm.md	Actor.h:2570-2590	512fb3c0c4ce	[[nodiscard]] ActorId
-llm/qb.llm.md	Actor.h:2624-2629	c49cb9aa9d68	/** @brief `get()` asserted ready in debug builds (deref-when-ready). */
+llm/qb.llm.md	Actor.h:2339-2450	4b7f179a5d2d	class ScopedCoroContext : public CoroContext {
+llm/qb.llm.md	Actor.h:2419-2449	b58dae224f2c	* @brief `qb::io::async::offload(fn, args...)` scoped to the actor: r...
+llm/qb.llm.md	Actor.h:2446-2449	4ce144bc7795	offload(F &&fn, Args &&...args) const {
+llm/qb.llm.md	Actor.h:2458-2461	d1b41f340749	inline ScopedCoroContext
+llm/qb.llm.md	Actor.h:2576-2596	512fb3c0c4ce	[[nodiscard]] ActorId
+llm/qb.llm.md	Actor.h:2630-2635	c49cb9aa9d68	/** @brief `get()` asserted ready in debug builds (deref-when-ready). */
 llm/qb.llm.md	Actor.h:517-540	36939744466b	/**
 llm/qb.llm.md	Actor.h:563-584	c0770292de14	static void *
 llm/qb.llm.md	Actor.h:782-802	6d433ed7aa37	/**
@@ -286,8 +286,8 @@ llm/qb.llm.md	config.h:175-175	1f710e001db3	#define QB_MAX_MESSAGE_SIZE static_c
 llm/qb.llm.md	config.h:251-251	e86da2b7a942	#define QB_MAX_READ_BUFFER_SIZE static_cast<std::size_t>(200 * 1024 *...
 llm/qb.llm.md	config.h:265-265	1dee8b30f71e	#define QB_MAX_WRITE_BUFFER_SIZE static_cast<std::size_t>(200 * 1024 ...
 llm/qb.llm.md	coroutine-detached.cpp:878-938	e89ffa7ebc88	// 16. Coroutine outlives its actor — shared_ptr RAII counter must no...
-llm/qb.llm.md	coroutine/cancellation.h:1390-1390	733ec14c540c	with_deadline_owned(task<T> operation, std::chrono::steady_clock::tim...
-llm/qb.llm.md	coroutine/cancellation.h:1448-1449	9fa685984d83	with_deadline(task<T> &&operation, std::chrono::steady_clock::time_po...
+llm/qb.llm.md	coroutine/cancellation.h:1394-1394	733ec14c540c	with_deadline_owned(task<T> operation, std::chrono::steady_clock::tim...
+llm/qb.llm.md	coroutine/cancellation.h:1452-1453	9fa685984d83	with_deadline(task<T> &&operation, std::chrono::steady_clock::time_po...
 llm/qb.llm.md	coroutine/cancellation.h:287-304	46df22c06e52	struct child_state final : state {
 llm/qb.llm.md	coroutine/cancellation.h:399-400	3d323ac75765	if (snapshot->_child_links)
 llm/qb.llm.md	coroutine/cancellation.h:417-432	f6dcf6739edf	// Every still-linked public hook is noexcept and is dispatched before
@@ -369,7 +369,7 @@ llm/qb.llm.md	metrics_registry.h:201-201	6c8382a13c3c	[[nodiscard]] qb::io::asyn
 llm/qb.llm.md	offload.h:107-130	ff79703e68d4	struct offload_stats {
 llm/qb.llm.md	offload.h:202-213	2f7b9e7ef6cd	run() noexcept override {
 llm/qb.llm.md	offload.h:24-40	d6f92fe8755f	* THE CONTRACT, IN FOUR RULES
-llm/qb.llm.md	offload.h:312-312	fec5045b6b24	offload(F &&fn, Args &&...args) {
+llm/qb.llm.md	offload.h:313-313	fec5045b6b24	offload(F &&fn, Args &&...args) {
 llm/qb.llm.md	offload.h:49-59	d8e3860f23af	* HOW THE RESUME CROSSES THREADS
 llm/qb.llm.md	patterns/request.h:325-325	fd61ad9ff46e	ask(qb::ScopedCoroContext ctx, qb::ActorId target, E req, qb::duratio...
 llm/qb.llm.md	patterns/request.h:358-358	c3c9fef2ebd3	ask(qb::ScopedCoroContext ctx, qb::ActorId target, qb::duration timeo...
@@ -442,8 +442,8 @@ llm/qb.llm.md	ssl/socket.h:97-97	c1d7b0697db7	SSL_CTX *create_server_context(con
 llm/qb.llm.md	string.h:289-289	f11444169765	_size = static_cast<size_type>(std::min(size, static_cast<std::size_t...
 llm/qb.llm.md	sys__socket.cpp:474-495	ead5d46ece8c	// SO_REUSEADDR means different things on POSIX and Windows, so guard...
 llm/qb.llm.md	sys__socket.cpp:506-513	81b92186098a	// Sharing the port is asked for by name and refused honestly: where ...
-llm/qb.llm.md	tcp/connector.h:1296-1296	e6381c56922f	connect_awaiter(const connect_awaiter &)            = delete;
-llm/qb.llm.md	tcp/connector.h:1412-1412	d4b230dd3d26	connect(std::vector<qb::io::endpoint> endpoints, std::string host, qb...
+llm/qb.llm.md	tcp/connector.h:1297-1297	e6381c56922f	connect_awaiter(const connect_awaiter &)            = delete;
+llm/qb.llm.md	tcp/connector.h:1414-1414	d4b230dd3d26	connect(std::vector<qb::io::endpoint> endpoints, std::string host, qb...
 llm/qb.llm.md	tcp/connector.h:160-199	d1fecada12c1	* **Fallback through the addresses (3.3, Huly QB-164).** A host name ...
 llm/qb.llm.md	tcp/connector.h:509-509	9a7708fc4abe	pending_handshake_events() const noexcept {
 llm/qb.llm.md	tcp/listener.h:32-46	d52de035dbc3	/**

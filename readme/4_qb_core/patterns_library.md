@@ -55,10 +55,10 @@ this page only states what the patterns depend on.
 - **`ScopedCoroContext` carries the actor's id and cancellation scope.** A coroutine launched with
   `Actor::spawn(...)` receives a `qb::ScopedCoroContext` (`qb/src/qb/core/Actor.h:1515-1517`);
   inside `onInit()` or any handler you obtain the same context from `Actor::context()`
-  (`qb/src/qb/core/Actor.h:1571`, `:2452-2456`). The context exposes the safe send surface
+  (`qb/src/qb/core/Actor.h:1571`, `:2458-2462`). The context exposes the safe send surface
   (`push`, `push_to`, `broadcast`, `id`, `time` from `CoroContext`,
   `qb/src/qb/core/Actor.h:1720,1740,1752,1761,1768,1776`) plus the scope token and cancellation-aware `sleep`
-  (`qb/src/qb/core/Actor.h:2333-2334,2346-2350,2374-2376`). **Never capture `this` past a `co_await`** — capture by
+  (`qb/src/qb/core/Actor.h:2339-2340,2352-2356,2380-2382`). **Never capture `this` past a `co_await`** — capture by
   value (`qb/src/qb/core/Actor.h:1519-1521`).
 - **Correlation via `CorrelatedEvent`.** A reply is routed back to its waiting coroutine by a
   `correlation_id` carried at a fixed base-class offset. `qb::CorrelatedEvent` holds that id
@@ -552,23 +552,23 @@ the asker drains them one at a time until end-of-stream.
 | Symbol | Signature | Source |
 |---|---|---|
 | `qb::StreamRequest<Chunk>` | `struct StreamRequest : qb::AskEvent { using chunk_type = Chunk; Chunk chunk{}; bool stream_done = false; }` | `streaming.h:59-64` |
-| `qb::stream<E>` | `class { stream(uint64_t, shared_ptr<…>, qb::duration); stream_next_awaiter<E> next(); }` (move-only) | `streaming.h:256-294` |
+| `qb::stream<E>` | `class { stream(uint64_t, shared_ptr<…>, qb::duration); stream_next_awaiter<E> next(); }` (move-only) | `streaming.h:257-295` |
 | `qb::stream_overflow_error` | `struct stream_overflow_error : std::runtime_error` | `streaming.h:90-93` |
-| `qb::ask_stream` | `stream<E> ask_stream(ScopedCoroContext, ActorId target, E req, qb::duration timeout = std::chrono::seconds{5}, std::size_t capacity = 256)` | `streaming.h:318-344` |
-| `qb::yield_answer` | `void yield_answer(Actor &self, E const &request, typename E::chunk_type chunk)` | `streaming.h:354-361` |
-| `qb::end_stream` | `void end_stream(Actor &self, E const &request)` | `streaming.h:370-376` |
+| `qb::ask_stream` | `stream<E> ask_stream(ScopedCoroContext, ActorId target, E req, qb::duration timeout = std::chrono::seconds{5}, std::size_t capacity = 256)` | `streaming.h:319-345` |
+| `qb::yield_answer` | `void yield_answer(Actor &self, E const &request, typename E::chunk_type chunk)` | `streaming.h:355-362` |
+| `qb::end_stream` | `void end_stream(Actor &self, E const &request)` | `streaming.h:371-377` |
 
 - `ask_stream` sends the request (its `correlation_id` is the stream id) and returns a `stream<E>`.
   Drain it with `while (auto c = co_await s.next()) use(c->chunk);` — `next()` yields each chunk in
-  FIFO order, then `std::nullopt` at end-of-stream (`streaming.h:296-344`).
+  FIFO order, then `std::nullopt` at end-of-stream (`streaming.h:297-345`).
 - The responder pushes chunks with `yield_answer(self, request, chunk)` and signals completion with
-  `end_stream(self, request)` (`streaming.h:346-376`). Chunks are `AskEvent`s, so the asker routes
-  them via `resolve_ask(e)` in its `on(E&)` (`streaming.h:310-316`). Live chunks enter the stream
+  `end_stream(self, request)` (`streaming.h:347-377`). Chunks are `AskEvent`s, so the asker routes
+  them via `resolve_ask(e)` in its `on(E&)` (`streaming.h:311-317`). Live chunks enter the stream
   buffer and waiter wakeups may be queued; obsolete own chunks are consumed without waking anyone.
 - `next()` throws `timeout_error` if no chunk arrives within the **per-chunk** timeout,
   `cancelled_error` on kill, and `stream_overflow_error` if the responder outran the buffer (a loud
-  failure, not a silent drop) (`streaming.h:278-288`, `:124-135`). Works inside `onInit()`
-  (`streaming.h:310-311`).
+  failure, not a silent drop) (`streaming.h:279-289`, `:124-135`). Works inside `onInit()`
+  (`streaming.h:311-312`).
 
 ### Example
 
@@ -1004,7 +1004,7 @@ qb::io::async::task<bool> onInit() override {
 | Fail fast when a dependency is down | resilience | `qb::ask_guarded` + `qb::CircuitBreaker` (`resilience.h:559,124`) |
 | Throttle call rate | resilience | `qb::rate_limiter` (`resilience.h:279`) |
 | Cap concurrent calls to a resource | resilience | `qb::bulkhead` (`resilience.h:371`) |
-| One request, many replies | streaming | `qb::ask_stream` + `qb::yield_answer` / `qb::end_stream` (`streaming.h:320,356,372`) |
+| One request, many replies | streaming | `qb::ask_stream` + `qb::yield_answer` / `qb::end_stream` (`streaming.h:321,357,373`) |
 | Fan an event to many subscribers (per core) | pub/sub | `qb::PubSub<Topic>` (`pubsub.h:268`) |
 | Restart child actors on failure | supervision | `qb::Supervisor` + `qb::SupervisedActor` (`supervisor.h:147,88`); `qb::supervision::watch` also restarts a child that died without `stop()` (`:56`) |
 | Distribute work across workers | routing | `qb::WorkerPool` (`routing.h:48`) |

@@ -1405,8 +1405,8 @@ private:
     /// What a pass tells after an event drain that failed (`_event_drain_failures`), out of line: the closes a
     /// set_backend() could not take out, else the batch a failed peer registration kept, from the event that failed --
     /// nothing is asked of the backend before it is told --, else the backend's events as any pass tells them. The
-    /// streak ends as it returns, unless a handler it told left closes owed (set_backend()), which begin one; an ordinary pass reads the streak
-    /// and writes nothing -- it read a pointer to the kept batch at every drain. Returns whether it told anything.
+    /// streak ends as it returns, unless a handler it told left closes owed (set_backend()), which begin one; an
+    /// ordinary pass reads the streak and writes nothing. Returns whether it told anything.
     QB_NOINLINE QB_COLD bool
     tell_after_a_failed_drain(const detail::endpoint_own_mark frame) {
         bool told = false;
