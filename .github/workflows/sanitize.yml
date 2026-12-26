@@ -115,7 +115,23 @@ jobs:
             address,undefined,vptr,leak,init-order,strict-init-order
 
       # The descriptor census's notes of that run: a passing test's output, read from CTest's own log (see the same
-      # step in cmake.yml). Never a failure.
+      # step in cmake.yml). Never a failure. Before the second run below, which writes the same log.
       - name: The descriptor census's notes
         if: always()
         run: bash scripts/ci-descriptor-census-notes.sh "${SANITIZE_BUILD_DIR:-}"
+
+      # The same programs once more, with the coroutine frames out of their pool (Huly QB-1325). A frame up to 4 KiB dies
+      # into the pool's free list, which AddressSanitizer reads as live memory: the run above cannot report a use of a
+      # dead frame. With QB_TEST_UNPOOLED_FRAMES=1 every frame goes back to the allocator (tests/core/shared/
+      # UnpooledFrames.cpp, which aborts where it cannot), and one is a heap-use-after-free. No lane ran the suite so: a
+      # test that failed that way was found by hand. Nothing is built again, and what drives a compiler and starts no
+      # program of the suite is left out, 21 of qb-core's 25 minutes. The judge is given the selection and the same
+      # reports: the lane's environment still ends each of those programs, in this run too.
+      - name: qb-core's tests again, each coroutine frame given back to the allocator
+        run: |
+          set -euo pipefail
+          results="${SANITIZE_BUILD_DIR}/results-unpooled.xml"
+          selection=(-L '^module:qb-core$' -E '^qb-core-test-unit-(abi-layout-modes|sanitize-refused|debug-macro-)')
+          QB_TEST_UNPOOLED_FRAMES=1 ctest --preset sanitize "${selection[@]}" --output-junit "${results}"
+          python3 scripts/check-sanitizer-run.py "${SANITIZE_BUILD_DIR}" "${results}" 130 \
+            address,undefined,vptr,leak,init-order,strict-init-order "${selection[@]}"
