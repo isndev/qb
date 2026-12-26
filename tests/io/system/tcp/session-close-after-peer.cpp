@@ -2359,6 +2359,12 @@ struct TimedNamed
     void
     on(qb::io::async::event::timer const &) {}
 };
+// Their base names the protocol's message, so the protocol is made while they are incomplete, and befriends no one
+// (async/protocol.h, AProtocol): g++ 16 warns of it here.
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 16
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsfinae-incomplete="
+#endif
 struct PrivateName : TimedNamed<PrivateName> {
     using TimedNamed::TimedNamed;
 
@@ -2369,6 +2375,9 @@ struct NoTimerName : TimedNamed<NoTimerName> {
     using TimedNamed::TimedNamed;
     using inactivity_timer_t = Forwarder; // a base that is no with_timeout: the program's
 };
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 16
+#pragma GCC diagnostic pop
+#endif
 
 template <typename Session>
 void

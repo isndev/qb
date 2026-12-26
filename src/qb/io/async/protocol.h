@@ -359,7 +359,7 @@ class AProtocol : public IProtocol {
      *        one of the program's.
      * @details No one does where that is no type, or one the protocol may not name, nor where the component is still
      *          incomplete as its protocol is instantiated: a class is instantiated once, so its friend is the one seen
-     *          there. Dispatch asks for none of it: it calls the public interface of `IProtocol`.
+     *          there (g++ 16 warns of it, -Wsfinae-incomplete). Dispatch asks for none: it calls the public interface of `IProtocol`.
      */
     friend typename decltype(qb_protocol_friend<_IO_>(0))::type;
 
