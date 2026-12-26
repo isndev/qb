@@ -420,6 +420,28 @@ matches(std::string const &got, std::string const &answer) {
     return static_cast<std::size_t>(at.first - got.begin());
 }
 
+/// Of octets that are not the answer's: how many, from where to where, the first ones beside the answer's, and where in the
+/// answer those that arrived there stand -- an octet that changed, a piece that moved and a piece told twice read apart.
+std::string
+how_it_differs(std::string const &got, std::string const &answer) {
+    const std::size_t first = matches(got, answer);
+    const std::size_t both  = std::min(got.size(), answer.size());
+    if (first >= both)
+        return "one is the beginning of the other";
+    std::size_t last = first, count = 0;
+    for (std::size_t i = first; i < both; ++i)
+        if (got[i] != answer[i]) {
+            last = i;
+            ++count;
+        }
+    const std::size_t from  = answer.find(got.substr(first, 64));
+    const std::size_t start = first < 16 ? 0 : first - 16;
+    return std::to_string(count) + " octets differ, from " + std::to_string(first) + " to " + std::to_string(last) + "; from "
+           + std::to_string(start) + " arrived \"" + got.substr(start, 64) + "\" where the answer has \"" + answer.substr(start, 64)
+           + "\"; the 64 octets from the first one stand "
+           + (from == std::string::npos ? "nowhere in the answer" : "at " + std::to_string(from) + " in the answer");
+}
+
 /// The handler of `request` builds its answer through the raw `out()` and the client only reads: the pass that handed
 /// the request over has written PART of the answer -- or the case says it proves less, where the socket took it whole
 /// --, writability is watched for the rest, and every octet arrives. Returns once the answer was read, or the budget
@@ -468,7 +490,7 @@ expect_the_answer_arrives_whole(Link<SessionOf, Transport, Accept> &io, std::str
     EXPECT_EQ(got.size(), answer.size()) << "the answer a handler built through the raw out() never arrived whole: " << got.size() << " of "
                                          << answer.size() << " octets, " << (io.session() ? io.session()->queued() : 0u)
                                          << " still queued -- the rest waits for the connection's next read";
-    EXPECT_EQ(matches(got, answer), got.size()) << "what arrived is not the answer's beginning";
+    EXPECT_EQ(matches(got, answer), got.size()) << "what arrived is not the answer's beginning: " << how_it_differs(got, answer);
 }
 
 // ---- a raw build past the send buffer arrives whole; the drain goes back to readability alone ---------------------
@@ -638,7 +660,7 @@ expect_a_disconnect_after_a_raw_build_aborts(std::string_view request, std::size
     std::string got;
     io.read_to_the_end(got, answer, 5s);
     EXPECT_EQ(got.size(), answer - g_probe.queued_at_end) << "the client read something other than what the session's one write took";
-    EXPECT_EQ(matches(got, pattern(answer)), got.size());
+    EXPECT_EQ(matches(got, pattern(answer)), got.size()) << how_it_differs(got, pattern(answer));
 }
 
 // A pin: a handler that disconnect()s after its raw build aborts -- the read pass asks writability for what it queued,
