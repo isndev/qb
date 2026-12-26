@@ -479,6 +479,20 @@ struct RegistryOf
     using session_t = SessionOn<RegistryOf, qb::uuid>;
 };
 
+/// The same, whose own `disconnected()` throws before it calls the registry's (Huly QB-1352).
+template <template <typename, typename> class SessionOn>
+struct ThrowingRegistryOf
+    : public qb::io::async::io_handler<ThrowingRegistryOf<SessionOn>, SessionOn<ThrowingRegistryOf<SessionOn>, qb::uuid>> {
+    using session_t = SessionOn<ThrowingRegistryOf, qb::uuid>;
+    int told        = 0;
+
+    void
+    disconnected(qb::uuid const &) {
+        ++told;
+        throw std::runtime_error("the registry's own disconnected() threw");
+    }
+};
+
 /// A loopback pair: `accepted` for a session to own, `peer` for the test.
 void
 accept_pair(qb::io::tcp::socket &accepted, qb::io::tcp::socket &peer) {
@@ -1086,6 +1100,41 @@ TEST_F(HeldBaseSession, AnOutputSessionsDisconnectHandlerMayReleaseItsRegistry) 
     session->disconnect();
     ASSERT_TRUE(qb::io::test::pump_until([&] { return session->disconnected_events == 1u; })) << "the session never ended";
     EXPECT_EQ(registry, nullptr);
+    EXPECT_EQ(events_in(200), 0u) << "a disposed output session was dispatched again";
+}
+
+// A `disconnected()` of the program's that throws, told the end of a session built on `input<>` alone, or on `output<>`
+// alone: the session leaves its registry as one on qb's client does (Huly QB-1352).
+TEST_F(HeldBaseSession, AnInputSessionLeavesARegistryWhoseDisconnectedThrows) {
+    using registry_t = ThrowingRegistryOf<InputSessionOn>;
+    registry_t          registry;
+    qb::io::tcp::socket accepted;
+    qb::io::tcp::socket peer;
+    ASSERT_NO_FATAL_FAILURE(accept_pair(accepted, peer));
+    const auto id      = qb::generate_random_uuid();
+    const auto session = std::make_shared<registry_t::session_t>(registry, std::move(accepted), id);
+    ASSERT_TRUE(registry.sessions().emplace(id, session).second);
+    ASSERT_NE(session->switch_protocol<NoMessageOf<registry_t::session_t>>(*session), nullptr);
+    session->start();
+    peer.close();
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return registry.told == 1; })) << "the session never read its peer's EOF";
+    EXPECT_EQ(registry.session_count(), 0u) << "the session that ended is still registered";
+    EXPECT_EQ(events_in(200), 0u) << "a disposed input session was dispatched again";
+}
+
+TEST_F(HeldBaseSession, AnOutputSessionLeavesARegistryWhoseDisconnectedThrows) {
+    using registry_t = ThrowingRegistryOf<OutputSessionOn>;
+    registry_t          registry;
+    qb::io::tcp::socket accepted;
+    qb::io::tcp::socket peer;
+    ASSERT_NO_FATAL_FAILURE(accept_pair(accepted, peer));
+    const auto id      = qb::generate_random_uuid();
+    const auto session = std::make_shared<registry_t::session_t>(registry, std::move(accepted), id);
+    ASSERT_TRUE(registry.sessions().emplace(id, session).second);
+    session->start(); // armed for writing
+    session->disconnect();
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return registry.told == 1; })) << "the session never ended";
+    EXPECT_EQ(registry.session_count(), 0u) << "the session that ended is still registered";
     EXPECT_EQ(events_in(200), 0u) << "a disposed output session was dispatched again";
 }
 

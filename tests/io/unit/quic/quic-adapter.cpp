@@ -2392,6 +2392,39 @@ public:
     }
 };
 
+class ThrowsTwiceQuicServer;
+
+class ThrowsTwiceQuicSession : public qb::io::use<ThrowsTwiceQuicSession>::quic::client<ThrowsTwiceQuicServer> {
+public:
+    using Base = qb::io::use<ThrowsTwiceQuicSession>::quic::client<ThrowsTwiceQuicServer>;
+    using Base::Base;
+
+    void
+    on(qb::io::async::event::disconnected &&event) {
+        quic_ended.push_back(event.reason);
+    }
+};
+
+/// Its first creation hook throws, and so does its own `disconnected()`, before it calls the registry's (Huly QB-1352).
+class ThrowsTwiceQuicServer : public qb::io::async::quic::server<ThrowsTwiceQuicServer, ThrowsTwiceQuicSession> {
+public:
+    using server::server;
+
+    int hooks = 0;
+    int told  = 0;
+
+    void
+    on(ThrowsTwiceQuicSession &) {
+        if (++hooks == 1)
+            throw std::runtime_error("quic server: on(StreamSession&) threw");
+    }
+    void
+    disconnected(std::uint64_t, std::uint64_t) {
+        ++told;
+        throw std::runtime_error("quic server: disconnected() threw");
+    }
+};
+
 void
 queue_stream_data(FakeQuicBackend &backend, std::uint64_t connection_id, std::uint64_t stream_id, std::string_view bytes, bool fin = false) {
     qb::io::quic::backend_event event;
@@ -2754,6 +2787,34 @@ TEST(QuicAdapterServer, ACreationHookThatThrowsRefusesItsStreamAndTheBatchGoesOn
     EXPECT_EQ(raw->reset_stream_code, 1u);
     ASSERT_NE(server.stream_session(5, 4), nullptr) << "the event after the throw in the batch was lost";
     EXPECT_EQ(server.received, "ping") << "a refused stream delivers nothing; the next one is delivered";
+}
+
+/**
+ * @test A server whose own `disconnected()` throws goes on: the session a throwing hook refuses is let go, and the batch
+ *       with it (Huly QB-1352)
+ * @brief The refused session is disposed of, and told to the server's own form, inside the frame that contains the
+ *        hook's exception, itself `noexcept`. The second exception is contained too. The session served next ends later,
+ *        outside any drain, and the registry forgets it as well.
+ */
+TEST(QuicAdapterServer, AServerWhoseHookAndDisconnectedThrowKeepsNoSessionThatEnded) {
+    quic_adapter_test::reset_quic_witnesses();
+    FakeQuicBackend                         *raw = nullptr;
+    quic_adapter_test::ThrowsTwiceQuicServer server{make_fake(raw)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+
+    quic_adapter_test::queue_stream_data(*raw, 5, 0, "okay");
+    quic_adapter_test::queue_stream_data(*raw, 5, 4, "ping");
+    server.poll();
+
+    EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-4}));
+    EXPECT_EQ(server.told, 1);
+    EXPECT_EQ(server.stream_session(5, 0), nullptr) << "the refused session is still registered";
+    EXPECT_EQ(raw->reset_stream_calls, 1);
+    const auto next = server.session_handle(5, 4);
+    ASSERT_NE(next, nullptr) << "the event after the throws in the batch was lost";
+    EXPECT_NO_THROW(next->dispose());
+    EXPECT_EQ(server.told, 2);
+    EXPECT_EQ(server.session_count(), 0u) << "the session that ended is still registered";
 }
 
 /**

@@ -3507,11 +3507,15 @@ protected:
             // Stopped first: a session somebody still holds after this must not be dispatched again (Huly QB-1270).
             this->_async_event.stop();
             // The session has ended, whole: its server is told.
-            auto &server = detail::component_of(Derived).server();
-            if constexpr (requires { detail::registry_key::at_its_end(server, Derived); })
-                server.disconnected(detail::registry_key::at_its_end(server, Derived)); // by its key there
+            using keys        = detail::registry_key;
+            auto      &server = detail::component_of(Derived).server();
+            const auto tell   = [](auto &told, auto &&key) noexcept(noexcept(told.disconnected(std::forward<decltype(key)>(key)))) {
+                told.disconnected(std::forward<decltype(key)>(key));
+            };
+            if constexpr (requires { keys::at_its_end(server, Derived); })
+                keys::tell_its_end(server, Derived, keys::at_its_end(server, Derived), tell); // by its key there
             else
-                server.disconnected(Derived.id()); // no component of qb's on this base has a server: the class is its own
+                keys::tell_its_end(server, Derived, Derived.id(), tell); // no component of qb's on this base has a server: the class is its own
         } else {
             this->_async_event.stop();
             detail::end_transport(detail::component_of(Derived).transport(), ended_by_peer, true,
@@ -4366,11 +4370,15 @@ protected:
             detail::end_cut_stream(detail::component_of(Derived).transport(),
                                    complete && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() == 0);
             // The session has ended, whole: its server is told.
-            auto &server = detail::component_of(Derived).server();
-            if constexpr (requires { detail::registry_key::at_its_end(server, Derived); })
-                server.disconnected(detail::registry_key::at_its_end(server, Derived)); // by its key there
+            using keys        = detail::registry_key;
+            auto      &server = detail::component_of(Derived).server();
+            const auto tell   = [](auto &told, auto &&key) noexcept(noexcept(told.disconnected(std::forward<decltype(key)>(key)))) {
+                told.disconnected(std::forward<decltype(key)>(key));
+            };
+            if constexpr (requires { keys::at_its_end(server, Derived); })
+                keys::tell_its_end(server, Derived, keys::at_its_end(server, Derived), tell); // by its key there
             else
-                server.disconnected(Derived.id()); // no component of qb's on this base has a server: the class is its own
+                keys::tell_its_end(server, Derived, Derived.id(), tell); // no component of qb's on this base has a server: the class is its own
         } else {
             this->_async_event.stop();
             detail::end_transport(detail::component_of(Derived).transport(), ended_by_peer,
@@ -6752,7 +6760,8 @@ protected:
      *          or `_Derived::on(event::dispose&&)` based on derived class capabilities and server association.
      *          This is the primary cleanup point before the `async::base` destructor unregisters the watcher.
      *          A hook that throws is contained and logged (`detail::run_teardown_hook`), and the teardown
-     *          completes: the watcher is stopped, or the session handed back to its server (Huly QB-256).
+     *          completes: the watcher is stopped, or the session handed back to its server (Huly QB-256). So is a
+     *          `disconnected()` of the server's that throws: the session leaves its registry all the same (Huly QB-1352).
      *
      * @note **Important: Difference between server-associated and standalone clients:**
      *       - **Server-associated clients** (`has_server = true`): Created via `accept()` on a server.
@@ -6889,13 +6898,17 @@ protected:
             }
             // The session has ended, whole: its watcher stopped, its transport ended or left to its destructor. Its
             // server manages its lifecycle and is told.
-            auto &server = detail::component_of(Derived).server();
-            if constexpr (requires { detail::registry_key::at_its_end(server, Derived); })
-                server.disconnected(detail::registry_key::at_its_end(server, Derived)); // by its key there
-            else if constexpr (requires { server.disconnected(Derived.id()); })         // no registry of qb's: the class's own, as in 3.3.0
-                server.disconnected(Derived.id());
+            using keys        = detail::registry_key;
+            auto      &server = detail::component_of(Derived).server();
+            const auto tell   = [](auto &told, auto &&key) noexcept(noexcept(told.disconnected(std::forward<decltype(key)>(key)))) {
+                told.disconnected(std::forward<decltype(key)>(key));
+            };
+            if constexpr (requires { keys::at_its_end(server, Derived); })
+                keys::tell_its_end(server, Derived, keys::at_its_end(server, Derived), tell); // by its key there
+            else if constexpr (requires { server.disconnected(Derived.id()); }) // no registry of qb's: the class's own, as in 3.3.0
+                keys::tell_its_end(server, Derived, Derived.id(), tell);
             else
-                server.disconnected(detail::component_of(Derived).id());
+                keys::tell_its_end(server, Derived, detail::component_of(Derived).id(), tell);
         } else {
             // Standalone client: must stop watcher immediately to prevent further events
             // This is critical for clients created via connect() to avoid processing events after disconnect

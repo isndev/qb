@@ -838,7 +838,7 @@ TEST(ProgramNames, ASessionBuiltOnNoneOfQbsBasesNamesItsIoBaseItself) {
     X(grow_scratch_) X(table_sparse_) X(table_dense_) X(listed_) X(unlist_) X(unthread_) X(forget_listed_) \
     X(trim_listed_) X(emplace_session_) X(erase_session_) X(snapshot_into_) X(snapshot_listed_) X(end_) \
     X(list_held_) X(end_registered_) X(end_dispatch) X(no_frame) X(frame_of_its_server) X(registry_key) X(owns_) \
-    X(key_at_its_end_) X(key_elsewhere_)
+    X(key_at_its_end_) X(key_elsewhere_) X(tell_the_program_) X(tell_its_end) X(registrys_own) X(handler_of) X(holds)
 // clang-format on
 namespace program_names_test::outside {
 #define X(NAME)        \
@@ -1924,10 +1924,121 @@ TEST(ProgramNames, ThrowingDisconnectionRestoresTheCaller) {
     registry.before_forward = [](std::uint64_t) {
         throw std::runtime_error("disconnected");
     };
-    EXPECT_THROW(first->dispose(), std::runtime_error);
-    ASSERT_NE(registry.session_handle(5, 4), nullptr);
+    EXPECT_NO_THROW(first->dispose()); // contained: the registry forgets the session that ended (Huly QB-1352)
+    const auto successor = registry.session_handle(5, 4);
+    ASSERT_NE(successor, nullptr) << "the session registered in its place was let go for it";
+    EXPECT_NE(successor, first);
     registry.unregisterSession(5, 4);
     EXPECT_EQ(registry.session_count(), 0u);
+}
+
+/// The registry's forms kept beside the class's own: a session's end goes through the object form, which calls it.
+struct wide_owner;
+struct wide_served : quic::client<wide_served, wide_owner> {
+    using client::client;
+};
+struct wide_owner : quic::io_handler<wide_owner, wide_served> {
+    using io_handler::disconnected;
+    int                                calls = 0;
+    std::function<void(std::uint64_t)> before_forward;
+    void
+    disconnected(std::uint64_t c, std::uint64_t s) {
+        ++calls;
+        if (auto const run = before_forward) // a copy: it may end this registry
+            run(s);
+        io_handler::disconnected(c, s);
+    }
+};
+
+/**
+ * @test A stream session leaves its registry when the server's own `disconnected()` throws
+ * @brief Huly QB-1352: that code runs before the registry's form it calls. Its exception is contained, and the registry
+ *        forgets the session that ended -- it alone --, whether the class hides the registry's forms or keeps them.
+ */
+template <typename Owner>
+void
+a_disconnected_that_throws_keeps_no_session() {
+    Owner registry;
+    registry.before_forward = [](std::uint64_t) {
+        throw std::runtime_error("disconnected");
+    };
+    ASSERT_NE(registry.registerSession(5, 4), nullptr);
+    ASSERT_NE(registry.registerSession(5, 8), nullptr);
+    EXPECT_NO_THROW(registry.session_handle(5, 4)->dispose());
+    EXPECT_EQ(registry.calls, 1);
+    EXPECT_EQ(registry.session_handle(5, 4), nullptr) << "the session that ended is still registered";
+    EXPECT_EQ(registry.session_count(), 1u);
+    EXPECT_NO_THROW(registry.session_handle(5, 8)->dispose());
+    EXPECT_EQ(registry.session_count(), 0u);
+}
+TEST(ProgramNames, AQuicSessionLeavesItsRegistryWhenTheServersOwnDisconnectedThrows) {
+    a_disconnected_that_throws_keeps_no_session<owner>();
+    a_disconnected_that_throws_keeps_no_session<wide_owner>();
+}
+
+/// The registry ended by that code, then the throw: nothing of it is read (AddressSanitizer sees a read of it).
+TEST(ProgramNames, AQuicRegistryThatEndsInItsOwnDisconnectedThenThrowsIsReadNoMore) {
+    auto *registry = new wide_owner;
+    ASSERT_NE(registry->registerSession(5, 4), nullptr);
+    ASSERT_NE(registry->registerSession(5, 8), nullptr);
+    registry->before_forward = [&registry](std::uint64_t) {
+        delete std::exchange(registry, nullptr);
+        throw std::runtime_error("disconnected");
+    };
+    const auto held = registry->session_handle(5, 4);
+    EXPECT_NO_THROW(held->dispose());
+    EXPECT_EQ(registry, nullptr);
+}
+
+/// A server of the program's own, on no registry of qb's: its exception is contained too.
+struct throws_when_told {
+    int told = 0;
+    void
+    disconnected(std::uint64_t, std::uint64_t) {
+        ++told;
+        throw std::runtime_error("disconnected");
+    }
+    void
+    disconnected(std::uint64_t) {
+        ++told;
+        throw std::runtime_error("disconnected");
+    }
+};
+struct served_by_ids : quic::client<served_by_ids, throws_when_told> {
+    using client::client;
+};
+TEST(ProgramNames, AServerToldByIdsThatThrowsIsContained) {
+    throws_when_told server;
+    served_by_ids    session{server, 9};
+    session.assign_connection_id(5);
+    EXPECT_NO_THROW(session.dispose());
+    EXPECT_EQ(server.told, 1);
+}
+
+/// The same told by one id: its session is the program's too, on the buffered base alone, and knows no connection.
+struct served_by_one_id : async::buffered_io<served_by_one_id> {
+    static constexpr bool has_server = true;
+
+    explicit served_by_one_id(throws_when_told &server)
+        : _server(server) {}
+
+    [[nodiscard]] throws_when_told &
+    server() noexcept {
+        return _server;
+    }
+    [[nodiscard]] std::uint64_t
+    id() const noexcept {
+        return 9;
+    }
+
+private:
+    throws_when_told &_server;
+};
+TEST(ProgramNames, AServerToldByOneIdThatThrowsIsContained) {
+    throws_when_told server;
+    served_by_one_id session{server};
+    EXPECT_NO_THROW(session.dispose());
+    EXPECT_EQ(server.told, 1);
 }
 
 TEST(ProgramNames, DisposalChecksTheRegistryAsWellAsTheKey) {
@@ -3248,13 +3359,14 @@ struct registry_words {
         end_what_a_disposal_left = 1, hand_over_kept = 1, told_disposed = 1, closes_under_its_hook = 1, cleared_under_a_hook_ = 1,
         tell_the_hooks_cleared_ = 1, opened = 1, admit_opened = 1, credit_opened = 1, make_the_counts = 1, uncounted = 1, owner_of = 1,
         _handed_out = 1, hands_out = 1, owns_itself = 1, owned_elsewhere = 1, may_outlive = 1, ends_with_the_registry = 1,
-        end_those_owned_elsewhere = 1, outlived = 1, key_place = 1, key_index = 1, _index = 1, open_close = 1, _closing = 1, _closes = 1,
-        _walks = 1, _more_walks = 1, no_owner = 1, nobody = 1, indexed_from_slots = 1, walked_ = 1, slots_an_id = 1, most_walks = 1, few_ = 1,
-        place_ = 1, after_ = 1, no_place_left_ = 1, slot_t = 1, entry_t = 1, find_from_ = 1, let_go_in_place_ = 1, close_under_another_ = 1,
-        list_for_the_close_ = 1, let_go_the_rest_ = 1, let_go_closed_ = 1, clear_walked_entries_ = 1, tell_taken_out_gone_ = 1,
-        close_in_a_large_table_ = 1, taken_ids = 1, chain_places_ = 1, take_places_ = 1, make_index_ = 1, close_by_index_ = 1, list_later_ = 1,
-        slots_a_key = 1, as_endpoint = 1, taken_out_count = 1, is_ended_stream = 1, settle_taken_out_streams = 1, open_stream_session = 1,
-        flush_session = 1, finish_session = 1, admit_stream_data = 1, forget_stream = 1, stream_end = 1;
+        end_those_owned_elsewhere = 1, let_go_of_the_disposed = 1, outlived = 1, key_place = 1, key_index = 1, _index = 1, open_close = 1,
+        _closing = 1, _closes = 1, _walks = 1, _more_walks = 1, no_owner = 1, nobody = 1, indexed_from_slots = 1, walked_ = 1, slots_an_id = 1,
+        most_walks = 1, few_ = 1, place_ = 1, after_ = 1, no_place_left_ = 1, slot_t = 1, entry_t = 1, find_from_ = 1, let_go_in_place_ = 1,
+        close_under_another_ = 1, list_for_the_close_ = 1, let_go_the_rest_ = 1, let_go_closed_ = 1, clear_walked_entries_ = 1,
+        tell_taken_out_gone_ = 1, close_in_a_large_table_ = 1, taken_ids = 1, chain_places_ = 1, take_places_ = 1, make_index_ = 1,
+        close_by_index_ = 1, list_later_ = 1, slots_a_key = 1, as_endpoint = 1, taken_out_count = 1, is_ended_stream = 1,
+        settle_taken_out_streams = 1, open_stream_session = 1, flush_session = 1, finish_session = 1, admit_stream_data = 1, forget_stream = 1,
+        stream_end = 1;
 };
 struct session_words {
     int _input_returned = 1, outlived_its_server = 1, no_frame = 1, frame_of_its_server = 1, hides_the_registrys_form = 1, end_dispatch = 1;
@@ -3288,16 +3400,16 @@ registry_words_of(Program const &program) noexcept {
            + program.closes_under_its_hook + program.cleared_under_a_hook_ + program.tell_the_hooks_cleared_ + program.opened
            + program.admit_opened + program.credit_opened + program.make_the_counts + program.uncounted + program.owner_of + program._handed_out
            + program.hands_out + program.owns_itself + program.owned_elsewhere + program.may_outlive + program.ends_with_the_registry
-           + program.end_those_owned_elsewhere + program.outlived + program.key_place + program.key_index + program._index + program.open_close
-           + program._closing + program._closes + program._walks + program._more_walks + program.no_owner + program.nobody
-           + program.indexed_from_slots + program.walked_ + program.slots_an_id + program.most_walks + program.few_ + program.place_
-           + program.after_ + program.no_place_left_ + program.slot_t + program.entry_t + program.find_from_ + program.let_go_in_place_
-           + program.close_under_another_ + program.list_for_the_close_ + program.let_go_the_rest_ + program.let_go_closed_
-           + program.clear_walked_entries_ + program.tell_taken_out_gone_ + program.close_in_a_large_table_ + program.taken_ids
-           + program.chain_places_ + program.take_places_ + program.make_index_ + program.close_by_index_ + program.list_later_
-           + program.slots_a_key + program.as_endpoint + program.taken_out_count + program.is_ended_stream + program.settle_taken_out_streams
-           + program.open_stream_session + program.flush_session + program.finish_session + program.admit_stream_data + program.forget_stream
-           + program.stream_end;
+           + program.end_those_owned_elsewhere + program.let_go_of_the_disposed + program.outlived + program.key_place + program.key_index
+           + program._index + program.open_close + program._closing + program._closes + program._walks + program._more_walks + program.no_owner
+           + program.nobody + program.indexed_from_slots + program.walked_ + program.slots_an_id + program.most_walks + program.few_
+           + program.place_ + program.after_ + program.no_place_left_ + program.slot_t + program.entry_t + program.find_from_
+           + program.let_go_in_place_ + program.close_under_another_ + program.list_for_the_close_ + program.let_go_the_rest_
+           + program.let_go_closed_ + program.clear_walked_entries_ + program.tell_taken_out_gone_ + program.close_in_a_large_table_
+           + program.taken_ids + program.chain_places_ + program.take_places_ + program.make_index_ + program.close_by_index_
+           + program.list_later_ + program.slots_a_key + program.as_endpoint + program.taken_out_count + program.is_ended_stream
+           + program.settle_taken_out_streams + program.open_stream_session + program.flush_session + program.finish_session
+           + program.admit_stream_data + program.forget_stream + program.stream_end;
 }
 template <typename Program>
 [[nodiscard]] int
@@ -3391,8 +3503,8 @@ TEST(ProgramNames, WhatTheRegistryAndTheSessionBaseKeepIsBehindOneName) {
     n::visitor                     visitor{program_names_test::fake_backend(raw)};
     auto *const                    member = league.register_stream_session(5, 0);
     ASSERT_NE(member, nullptr);
-    EXPECT_EQ(n::registry_words_of(league), 176);
-    EXPECT_EQ(n::registry_words_of(visitor), 176);
+    EXPECT_EQ(n::registry_words_of(league), 177);
+    EXPECT_EQ(n::registry_words_of(visitor), 177);
     EXPECT_EQ(n::session_words_of(*member), 6);
     auto *const guest = visitor.register_stream_session(0, 0);
     ASSERT_NE(guest, nullptr);

@@ -213,8 +213,13 @@ struct session_registry {
     /// disconnected (Huly QB-1270). Output the session still has queued dies with it -- what was queued before its
     /// extracted hook ran (`queued`), or after: a hook that empties the queue drops that output all the same. A TLS
     /// stream is marked cut first, so that its next owner's close does not tell the peer it is whole (Huly QB-1270).
+    /// The bound of a lingering close (`io::close_after_deliver()`) must not end the session under its new owner (Huly
+    /// QB-1089): it is given up here, not before the extracted hook -- one that throws leaves the session registered, and
+    /// its close bounded (Huly QB-1352).
     [[nodiscard]] static typename qb::detail::part_t<_Session, tcp::client>::transport_io_type
     take_transport_(_Session &session, bool queued) {
+        if constexpr (requires { qb::detail::part<tcp::client>(session).cancel_linger(); })
+            qb::detail::part<tcp::client>(session).cancel_linger();
         // The base's own stop(), through the base: a session may declare a `stop()` -- or a `base_io_t` -- of its own.
         if constexpr (requires { static_cast<detail::session_io_base_t<_Session> &>(session).stop(); })
             static_cast<detail::session_io_base_t<_Session> &>(session).stop();
@@ -505,6 +510,29 @@ struct session_registry {
         _sessions.erase(at); // the position it returns is not read
     }
 
+    /// A session's end told to a server whose `disconnected()` is the program's, which runs its own code, then the
+    /// registry's (`registry_key::tell_its_end()`). What it throws is contained here, logged as a teardown hook's, and
+    /// the session, which has ended, taken out if it still is in the table (Huly QB-1352): it alone, looked for under
+    /// `key`, the one it was registered by -- the program may have registered another there since. That code may also
+    /// have ended the server: nothing of the registry is read then. Out of line and cold, as the hooks of a teardown are
+    /// (`detail::run_teardown_hook()`): a session ends once.
+    template <typename Tell>
+    QB_NOINLINE QB_COLD void
+    tell_the_program_(uuid const key, linked_t const &part, Tell const &tell) noexcept {
+        detail::registry_lifetime::frame lifetime{&_registry_lifetime};
+        try {
+            tell();
+        } catch (...) {
+            if (lifetime.destroyed()) {
+                detail::log_handler_exception("a server's disconnected()", "its server was destroyed by it: nothing of the server is read");
+                return;
+            }
+            detail::log_handler_exception("a server's disconnected()", "the session leaves its registry");
+            if (const auto at = _sessions.find(key); at != _sessions.end() && owns_(at->second, part))
+                erase_session_(at);
+        }
+    }
+
     /// An id listed after the others, unless it is listed already (a session taken out through sessions() under it
     /// left its place). False when the index could not grow: it is dropped, and the broadcasts walk the table.
     bool
@@ -744,7 +772,8 @@ protected:
      * Called internally by the session's `dispose()` when a session disconnects.
      * Derived classes that override `disconnected(uuid)` to add custom logic
      * **MUST** call this base implementation to ensure the session is removed
-     * from the sessions map and its shared_ptr is released.
+     * from the sessions map and its shared_ptr is released. An override that throws
+     * is contained and logged, and the registry removes the session itself (Huly QB-1352).
      *
      * @code
      * void disconnected(qb::uuid id) {
@@ -1042,6 +1071,9 @@ public:
      * is still held somewhere is never dispatched for it again, nor timed out (its own `disconnect()` still ends it).
      * What it had read and not consumed stays in its buffer -- only the IO object leaves.
      *
+     * What the session's `on(event::extracted&&)` throws reaches the caller: nothing is extracted, and the session stays
+     * registered as it was, a lingering close with its bound (since 3.4, Huly QB-1352).
+     *
      * @param ident The UUID of the session to extract
      * @return A pair containing the IO object and a boolean indicating success
      */
@@ -1050,12 +1082,8 @@ public:
         const auto it = __registry__._sessions.find(ident);
         if (it == __registry__._sessions.cend())
             return {typename qb::detail::part_t<_Session, tcp::client>::transport_io_type{}, false};
-        auto keep_alive = it->second;
-        // A session in a lingering close (io::close_after_deliver()) leaves it: its bound must not end the
-        // session under its new owner (Huly QB-1089).
-        if constexpr (requires { qb::detail::part<tcp::client>(*keep_alive).cancel_linger(); })
-            qb::detail::part<tcp::client>(*keep_alive).cancel_linger();
-        const bool queued = __registry__.output_queued_(*keep_alive); // before a hook can empty the queue (Huly QB-1270)
+        auto       keep_alive = it->second;
+        const bool queued     = __registry__.output_queued_(*keep_alive); // before a hook can empty the queue (Huly QB-1270)
         if constexpr (qb::has_on<_Session, qb::io::async::event::extracted>) {
             // The hook may register or extract sessions: no iterator survives it (a rehash frees the
             // bucket array, an erase frees the node -- Huly QB-306). Look the session up again -- in a registry the
