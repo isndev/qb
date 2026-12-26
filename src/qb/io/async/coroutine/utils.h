@@ -169,7 +169,12 @@ wait_writable(uintptr_t handle) {
 /**
  * @brief Suspend until socket is readable or writable
  *
- * Resumes when either condition is met.
+ * Resumes when either condition is met, or when the loop gives the descriptor up. A wait kept in a local tells which:
+ * @code
+ * auto wait = qb::io::async::wait_for_io(fd, EV_READ | EV_WRITE);
+ * co_await wait;
+ * if (wait.revents_ & EV_READ) { ... } // EV_WRITE and EV_ERROR the same
+ * @endcode
  *
  * @param fd The file descriptor
  * @param events EV_READ, EV_WRITE, or EV_READ | EV_WRITE

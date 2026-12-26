@@ -1077,9 +1077,9 @@ private:
         return slot_of(hash);
     }
 
-    // An array of twice the slots, 4 at least, or as many as one entry more needs, where the factor is small. A table whose array a clear() walks is "full" for every insertion (is_full()): it parts with the array for one
-    // of as many slots. The slots the entries need are told by one product; the quotient is worked out when these are too
-    // few, under a factor lowered since.
+    // An array of twice the slots, 4 at least, or as many as one entry more needs, where the factor is small. A table whose array
+    // a clear() walks is "full" for every insertion (is_full()): it parts with the array for one of as many slots. The slots the
+    // entries need are told by one product; the quotient is worked out when these are too few, under a factor lowered since.
     SKA_NOINLINE(EntryPointer *)
     grow(size_t hash) {
         if constexpr (!qb::detail::dies_quietly_v<T>) {

@@ -39,7 +39,7 @@ flowchart TB
 
 | Property | Value | Source |
 |---|---|---|
-| Schedulers per thread | one (`thread_local`, owned by the listener) | `scheduler.h:269-273`, `utils.h:211` |
+| Schedulers per thread | one (`thread_local`, owned by the listener) | `scheduler.h:269-273`, `utils.h:216` |
 | Concurrency model | cooperative, single-threaded | `scheduler.h:269-273` |
 | Interleaving point | `co_await` only | `scheduler.h:1128-1139` (Factbook) |
 | OS mutexes / atomics on the hot path | none, within one thread | `scheduler.h:49-58`, `sync.h:33-36` |
@@ -81,7 +81,7 @@ int main() {
 `init()` is a **no-op** kept for symmetry — its whole body is a comment. `listener::current` is a `thread_local` that initializes itself on first access, so nothing needs readying; and `init()` deliberately does *not* clear existing state, because fixtures that share a thread's listener would have their already-registered watchers invalidated. For a genuinely clean loop, call `listener::current.clear()` (see [The async runtime](./async_system.md#one-loop-one-thread-no-lock)). `coro_scheduler()` returns the listener's scheduler so `spawn`, timers, and `run_ready()` all share one loop; `run_sync` spawns onto it for you, which is why the example above never names it.
 
 Prefer `run_sync(awaitable)` over `run_for(duration)` for a root task. `run_sync` returns when the work is done — it pumps the loop until the awaitable completes, then yields its value or rethrows its exception. `run_for` returns when the *duration* is up, so it burns its whole budget even when the work finished early, and the duration is a correctness guess in the other direction too: pick it too small on a loaded machine and the coroutine is abandoned mid-flight, with no diagnostic and exit code 0. Reach for `run_for` only when pumping the loop for a fixed span is genuinely what you mean. Under `qb-core`, each `VirtualCore` owns its listener and pumps the loop for you — you call neither from inside an actor (see [Safe integration with `qb::Actor`](#safe-integration-with-qbactor)).
-<!-- src: qb/src/qb/io/async/listener.h:2368 (init), qb/src/qb/io/async/coroutine/utils.h:211 (coro_scheduler), :228 (run_for), :302 (run_sync), examples/03-coroutines/01-first-coroutine.cpp:144-175 -->
+<!-- src: qb/src/qb/io/async/listener.h:2368 (init), qb/src/qb/io/async/coroutine/utils.h:216 (coro_scheduler), :228 (run_for), :302 (run_sync), examples/03-coroutines/01-first-coroutine.cpp:144-175 -->
 
 ## `task<T>` — the coroutine return type
 
@@ -162,7 +162,7 @@ std::size_t live    = coro_scheduler().active_count();   // ready + suspended
 std::size_t pending = coro_scheduler().pending_count();  // ready queue only
 bool        ready   = coro_scheduler().has_ready();
 ```
-<!-- src: qb/src/qb/io/async/coroutine/scheduler.h:815 (spawn task), :966 (spawn Callable), :1301 (active_count), :1245 (pending_count), :1211 (has_ready); utils.h:211 (coro_scheduler) -->
+<!-- src: qb/src/qb/io/async/coroutine/scheduler.h:815 (spawn task), :966 (spawn Callable), :1301 (active_count), :1245 (pending_count), :1211 (has_ready); utils.h:216 (coro_scheduler) -->
 
 `spawn(task<void>&&)` takes ownership of the handle: the coroutine runs to completion even after the original `task` object is destroyed, and the scheduler frees the frame when it finishes. `spawn(Callable)` accepts a no-argument callable returning `task<void>` and moves the closure into an owning wrapper frame — the fix for the "dangling lambda" trap described in [Lifetime footguns](#lifetime-footguns). `schedule_resume()` does *not* take ownership; it is how awaiters wake a continuation whose frame belongs to a `task<T>` object elsewhere.
 <!-- src: qb/src/qb/io/async/coroutine/scheduler.h:793-815 (spawn task), :933-969 (spawn Callable), :1033 (schedule_resume, Factbook) -->
@@ -212,24 +212,25 @@ co_await sleep(500ms);              // suspend for a duration (qb::duration)
 
 co_await wait_readable(fd);         // resume when fd is EV_READ ready
 co_await wait_writable(fd);         // resume when fd is EV_WRITE ready
-co_await wait_for_io(fd, EV_READ | EV_WRITE);
+auto wait = wait_for_io(fd, EV_READ | EV_WRITE);
+co_await wait;                      // resume on either one: wait.revents_ says which
 ```
 
-Note what `wait_readable` takes: a **raw descriptor**. It is the coroutine layer's only entry into the network stack, and it is one level below sessions and protocols — see [what has no coroutine form](./gaps.md) for the list of things that therefore have no awaiter.
+Note what `wait_readable` takes: a **raw descriptor**. A descriptor the loop gives up, a closed one say, ends the wait too, with `EV_ERROR` in `revents_`: the next call on the descriptor says why. It is the coroutine layer's only entry into the network stack, and it is one level below sessions and protocols — see [what has no coroutine form](./gaps.md) for the list of things that therefore have no awaiter.
 
 ### Bridging a callback API
 
 `async_awaiter<T>` is the generic adapter, and it is the shape every callback-based library gets wrapped in — including the three qbm modules' own hand-rolled awaiters.
 
 ```cpp
-// src: derived from qb/src/qb/io/async/coroutine/awaiter.h:688-698
+// src: derived from qb/src/qb/io/async/coroutine/awaiter.h:696-706
 // Bridge a callback-style API into a coroutine result.
 int result = co_await async_awaiter<int>([](auto cb) {
     legacy_async_op([cb](int r) { cb(r); });   // cb fires from an event handler
 });
 ```
 
-The callback must fire **exactly once**: `await_resume` asserts on a resume with no result, because the only path that schedules the frame is the callback itself, which engages the result before waking it (`awaiter.h:792-796`). The awaiter holds a `shared_ptr<bool>` liveness flag that its destructor clears, so a callback that fires after the coroutine frame is gone is a safe no-op rather than a use-after-free (`awaiter.h:755-763`, `:800-806`).
+The callback must fire **exactly once**: `await_resume` asserts on a resume with no result, because the only path that schedules the frame is the callback itself, which engages the result before waking it (`awaiter.h:800-804`). The awaiter holds a `shared_ptr<bool>` liveness flag that its destructor clears, so a callback that fires after the coroutine frame is gone is a safe no-op rather than a use-after-free (`awaiter.h:763-771`, `:808-814`).
 
 What it does **not** give you is cancellation-awareness. A coroutine parked in an `async_awaiter` registers no `on_cancel` hook, so `cancel()` neither wakes it nor unwinds it; it stays parked until the operation completes naturally. To make one interruptible inside an actor, wrap it — `ctx.cancellable(...)`, `with_deadline(...)`, or a `when_any` against `check_cancelled(tok)`.
 
@@ -426,7 +427,7 @@ Everything else. Grouped by what they park on, because that determines what *doe
 |---|---|---|
 | `co_await sleep(d)` | `timer_awaiter`, i.e. a `ev_timer` (`awaiter.h:329`); `d <= 0` is a bare re-enqueue with no timer at all | the timer |
 | `co_await wait_readable(fd)` / `wait_writable(fd)` / `wait_for_io(fd, ev)` | `socket_awaiter`, i.e. a `ev_io` watcher (`awaiter.h:539`) | fd readiness |
-| `co_await async_awaiter<T>(op)` | your callback (`awaiter.h:705`) | your callback |
+| `co_await async_awaiter<T>(op)` | your callback (`awaiter.h:713`) | your callback |
 | `co_await tcp::connect(uri, timeout)` | the callback connector (`async/tcp/connector.h:1255`) | connect success, failure, or the connector's own deadline |
 | `co_await offload(fn, args...)` | the thread's offload port: an `ev_async` the pool sends (`offload.h:49-59`) | the call returning on a pool thread — a running call is never interrupted |
 | `co_await innerTask` | the inner coroutine, by **symmetric transfer** (`task.h:875`) | the inner coroutine finishing |
@@ -783,7 +784,7 @@ The numeric source is `range_stream(start, end)` (there is no `async_stream<T>::
 <!-- src: qb/src/qb/io/async/coroutine/stream.h:172/:184/:192 (from_channel/_shared/_vector), :976 (range_stream), :925 (interval), :784 (merge_streams), :837 (zip), :230/:247/:264/:280 (map/filter/take/skip), :450/:458/:466/:497/:505/:514/:523/:532/:542 (for_each/collect/first/reduce/count/any/all/find/drain_to) -->
 
 `backpressure(max_buffer[, semaphore])` and `debounce(delay)` run their source in a producer coroutine of their own — eagerly for `backpressure`, from the first pull for `debounce`. That producer lives as long as its source or the stream, whichever ends first: the stream and every copy of it hold it, and when the last one is gone — an early terminal (`first`, `take`, `any`, `find`), a stream dropped unread — the producer is destroyed wherever it waits, pulls nothing more from the source, and a caller-supplied semaphore gets back every permit it held. Values already pulled and buffered go with the stream (Huly QB-289). The lease is the one `make_pipeline`'s handles hold on its worker ([Channels](#channels), Huly QB-981): a single mechanism, `detail::worker_lease`, which spawns the coroutine, keeps its handle in a slot the coroutine clears when it ends, and destroys it through `CoroutineScheduler::cancel_spawned()` when the last handle goes.
-<!-- src: qb/src/qb/io/async/coroutine/stream.h:118-143 (producer_lease), :351 (debounce), :564 (backpressure), :723/:749 (the two producers); qb/src/qb/io/async/coroutine/utils.h:430 (worker_lease) -->
+<!-- src: qb/src/qb/io/async/coroutine/stream.h:118-143 (producer_lease), :351 (debounce), :564 (backpressure), :723/:749 (the two producers); qb/src/qb/io/async/coroutine/utils.h:435 (worker_lease) -->
 
 ## Safe integration with `qb::Actor`
 
@@ -939,7 +940,7 @@ A parameter taken by value is copied into the coroutine frame, which is what mak
 `qb::io::async::pin_frame_copy(param)` is the shield: a memory-operand asm barrier that makes the copy a written, escaped object, so the optimiser keeps it and the frame lays it out at its declared alignment. The asm emits no instruction; the copy costs what the spill cost, plus one 64-byte stack copy the optimiser used to forward when a pattern hands the request to an inner coroutine — and the call is a no-op everywhere but clang on a `byval` ABI. Every `qb::ask*` pattern coroutine opens with it on its request (`qb::ask` itself is an awaitable, not a coroutine, since 3.2); a coroutine of yours that takes an event by value and does not assign to it before its first `co_await` should do the same while it has to build with an older clang.
 
 ```cpp
-// src: derived from qb/src/qb/io/async/coroutine/utils.h:399 (pin_frame_copy), qb/src/qb/core/patterns/resilience.h:560-561 (ask_guarded)
+// src: derived from qb/src/qb/io/async/coroutine/utils.h:404 (pin_frame_copy), qb/src/qb/core/patterns/resilience.h:560-561 (ask_guarded)
 struct Order  : qb::Event { int amount{0}; };   // every qb::Event is 64-byte aligned
 struct Placed : qb::Event { int amount{0}; };
 
@@ -949,7 +950,7 @@ qb::io::async::task<void> place(qb::ScopedCoroContext ctx, qb::ActorId book, Ord
     ctx.push_to<Placed>(book, order.amount);       // read after the suspension: the copy the frame holds
 }
 ```
-<!-- src: qb/src/qb/io/async/coroutine/utils.h:399 (pin_frame_copy); qb/src/qb/core/patterns/request.h:286 (pin_frame_copy), resilience.h:469 (pin_frame_copy), :561 (pin_frame_copy), scatter.h:60 (pin_frame_copy), streaming.h:334 (pin_frame_copy) -->
+<!-- src: qb/src/qb/io/async/coroutine/utils.h:404 (pin_frame_copy); qb/src/qb/core/patterns/request.h:286 (pin_frame_copy), resilience.h:469 (pin_frame_copy), :561 (pin_frame_copy), scatter.h:60 (pin_frame_copy), streaming.h:334 (pin_frame_copy) -->
 
 ## Compiler note — an `await_suspend` that throws under MSVC
 

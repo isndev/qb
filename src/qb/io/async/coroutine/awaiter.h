@@ -565,6 +565,14 @@ struct socket_awaiter : awaiter_base {
     bool started_ = false;
 
     /**
+     * @brief The events that ended the wait
+     *
+     * Those of `events_` that came, and `EV_ERROR` beside them when the loop gave the descriptor up, a closed one say.
+     * 0 until then, and for a coroutine resumed by anything else than its descriptor.
+     */
+    int revents_ = 0;
+
+    /**
      * @brief Construct with file descriptor and events
      * @param fd The file descriptor
      * @param events Events to wait for (EV_READ, EV_WRITE)
@@ -668,7 +676,7 @@ struct socket_awaiter : awaiter_base {
     io_callback(struct ev_loop *, ev_io *w, int revents) noexcept {
         auto *self = static_cast<socket_awaiter *>(w->data);
         if (self) {
-            (void) revents; // Could check which event fired for logging
+            self->revents_ = revents;
             self->on_event_ready();
         }
     }

@@ -77,7 +77,7 @@ llm/qb.llm.api.md	coroutine/cancellation.h:287-304	46df22c06e52	struct child_sta
 llm/qb.llm.api.md	coroutine/cancellation.h:399-400	3d323ac75765	if (snapshot->_child_links)
 llm/qb.llm.api.md	coroutine/cancellation.h:646-667	e827eda2278d	inline cancellation_token
 llm/qb.llm.api.md	coroutine/cancellation.h:974-974	ffff25485ea6	state->result.emplace(co_await state->inner_task);
-llm/qb.llm.api.md	coroutine/utils.h:399-399	28acf5a5fc82	pin_frame_copy(T &copy) noexcept {
+llm/qb.llm.api.md	coroutine/utils.h:404-404	28acf5a5fc82	pin_frame_copy(T &copy) noexcept {
 llm/qb.llm.api.md	crypto.h:1068-1068	9613fb7d2235	static std::vector<unsigned char> x25519_key_exchange(const std::vect...
 llm/qb.llm.api.md	crypto.h:1080-1080	d0e7c7fb5535	static std::vector<unsigned char> x25519_key_exchange(const std::stri...
 llm/qb.llm.api.md	crypto.h:1106-1124	b610ef2f9899	static std::string encrypt_with_metadata(const std::vector<unsigned c...
@@ -295,9 +295,9 @@ llm/qb.llm.md	coroutine/cancellation.h:417-432	f6dcf6739edf	// Every still-linke
 llm/qb.llm.md	coroutine/scheduler.h:1261-1265	26fa5d69b282	current() {
 llm/qb.llm.md	coroutine/task.h:240-240	03e5017e8c12	class CoroutineFrameAllocator {
 llm/qb.llm.md	coroutine/task.h:249-249	ff761a1dcfcc	static constexpr std::size_t kAlign     = QB_LOCKFREE_CACHELINE_BYTES;
-llm/qb.llm.md	coroutine/utils.h:228-228	c6608bac00ef	run_for(qb::duration duration) {
-llm/qb.llm.md	coroutine/utils.h:302-302	49516cd6ffac	run_sync(Awaitable &&awaitable)
-llm/qb.llm.md	coroutine/utils.h:399-399	28acf5a5fc82	pin_frame_copy(T &copy) noexcept {
+llm/qb.llm.md	coroutine/utils.h:233-233	c6608bac00ef	run_for(qb::duration duration) {
+llm/qb.llm.md	coroutine/utils.h:307-307	49516cd6ffac	run_sync(Awaitable &&awaitable)
+llm/qb.llm.md	coroutine/utils.h:404-404	28acf5a5fc82	pin_frame_copy(T &copy) noexcept {
 llm/qb.llm.md	crypto.h:105-116	51e14a279751	template <typename Step>
 llm/qb.llm.md	crypto.h:122-127	d1e0d208ae9b	inline int
 llm/qb.llm.md	crypto.h:33-44	0e90de8e08fe	// This header used to `#error "missing OpenSSL Library"` when QB_HAS...
