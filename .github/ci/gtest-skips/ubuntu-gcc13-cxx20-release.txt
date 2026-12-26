@@ -1,0 +1,18 @@
+# ubuntu-gcc13-cxx20-release: the cases this row skips, measured from a run (each reason: the run's [skip] lines)
+DeadlockRecovery.QoS1HighBackpressureNoLivelock
+QuicAdapterConnector.APacketDrainWhoseFlushFailedEndsWhereAHandlerUnderItLeftTheEndpointNoBackend
+TlsModuleUnload.AModuleThatReadsATlsErrorTextClosedLeavesOpenSslNothingToCallAtExit
+TypeIdIdentity.StorageDurationCheckIsCompiledOutHere
+ctest:qb-core-test-unit-abi-layout-modes
+ctest:qb-core-test-unit-abi-layout-modes-refusals-1-of-8
+ctest:qb-core-test-unit-abi-layout-modes-refusals-2-of-8
+ctest:qb-core-test-unit-abi-layout-modes-refusals-3-of-8
+ctest:qb-core-test-unit-abi-layout-modes-refusals-4-of-8
+ctest:qb-core-test-unit-abi-layout-modes-refusals-5-of-8
+ctest:qb-core-test-unit-abi-layout-modes-refusals-6-of-8
+ctest:qb-core-test-unit-abi-layout-modes-refusals-7-of-8
+ctest:qb-core-test-unit-abi-layout-modes-refusals-8-of-8
+ctest:qb-io-test-system-tls-module-unload
+ctest:qb-core-test-system-qos1-backpressure
+disabled:qb-io-test-unit-compression-codec:2
+disabled:qb-io-test-unit-crypto-primitives:3

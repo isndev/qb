@@ -277,6 +277,10 @@ policy.
   for a deadline never met, an instant before the clock's epoch for one already past. Why `at_ns` is no longer a date:
   under Changed.
 
+- **GCC 13 is a supported compiler: CI builds qb and runs its suite with it on every push (Huly QB-1284).** It is the
+  default of Ubuntu 24.04, and no row of the `cmake` workflow built qb with it: `ubuntu-gcc13-cxx20-release` does. QUIC is
+  built with it by `quic-static-vcpkg`.
+
 - **Where qb's own CI runs qb-io's QUIC cases: the macOS row of the `cmake` workflow, and on Linux the
   `quic-static-vcpkg` workflow alone (Huly QB-1284).** What this release says of QUIC is witnessed where QUIC is
   built. The macOS row of `cmake` builds it, with Homebrew's libngtcp2, and runs the QUIC suites; since this release

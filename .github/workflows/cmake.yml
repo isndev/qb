@@ -134,6 +134,17 @@ jobs:
             ev_timerfd: 'ON'
             benchmarks: 'OFF'
 
+          # Ubuntu 24.04's default compiler, what `apt install g++` gives there (Huly QB-1284). No row built it, and it
+          # refuses code g++ 14 takes: a comparison of `noexcept` members it does not fold left no QUIC stream session
+          # able to compile. QUIC itself is built with it by quic-static-vcpkg; this row holds the rest, tests included.
+          - name: ubuntu-gcc13-cxx20-release
+            os: ubuntu-24.04
+            c_compiler: gcc-13
+            cpp_compiler: g++-13
+            build_type: Release
+            cxx_standard: 20
+            benchmarks: 'OFF'
+
     steps:
       - uses: actions/checkout@v6
         with:
