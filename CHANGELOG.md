@@ -959,7 +959,10 @@ policy.
   x86-64. Through the sessions of `quic::server`, on arm64, a stream's data costs 843 against 770, a publish and its
   flush 358 against 309. That pays for what a handler may do: throw, close the endpoint or restart it. Destroying the
   endpoint there stops the process: hand it to `qb::io::async::defer()`. `after_dispatch_events()` is still called as
-  the outermost drain ends. `sizeof(endpoint)` is 736 bytes against 520.
+  the outermost drain ends. `sizeof(endpoint)` is 736 bytes against 520. A `reset_stream()` costs 648 instructions
+  against 600 on a client and 711 against 641 on a server, a `stop_stream()` 507 against 500 and 585 against 536 (g++
+  14, x86-64): the library is asked whether the stream is still open before its close is told, a stream reset here is
+  marked so that its close is told once, and a server keeps the connection's work and its deadline right.
 
 - **A QUIC read tells its events before it writes, and one packet drain follows each batch (Huly QB-1284).** A handler
   of a read's events now normally runs before that read's own packets are written, its acknowledgements and the

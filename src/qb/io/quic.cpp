@@ -915,7 +915,10 @@ public:
         // One stream, one whole close. A stream that closed had it -- told, or waiting among the events: a session can end
         // on the last data of a stream closed in the same read --, one a call of ours reset had it at that call, and an id
         // never opened has none to tell: nothing left to end, what was sent there since is dropped (Huly QB-1284).
-        if (_conn && (!holds_stream(stream_id) || reset_here(stream_id))) {
+        // The mark's place is looked for once: it says whether a call of ours reset the stream, and where its mark goes
+        // (Huly QB-1310).
+        std::vector<std::uint64_t>::iterator mark;
+        if (_conn && (!holds_stream(stream_id) || is_mark_of(mark = reset_mark(stream_id), stream_id))) {
             erase_queued_stream_data(stream_id);
             return;
         }
@@ -926,7 +929,10 @@ public:
         if (_conn) {
             try {
                 // Its whole close is told: nothing more of it until ngtcp2 closes it, which erases the mark.
-                _reset_here.insert(reset_mark(stream_id), stream_id);
+                if (mark == _reset_here.end()) [[likely]]
+                    _reset_here.push_back(stream_id); // streams reset in the order they were opened: no search, no call
+                else
+                    _reset_here.insert(mark, stream_id);
             } catch (...) {
                 _events.pop_back();
                 throw;
@@ -1158,6 +1164,13 @@ private:
     reset_mark(std::uint64_t id) noexcept {
         return _reset_here.empty() || _reset_here.back() < id ? _reset_here.end()
                                                               : std::lower_bound(_reset_here.begin(), _reset_here.end(), id);
+    }
+
+    /// Whether `mark`, the place `reset_mark(id)` gave, holds the mark of stream `id`: what `reset_here(id)` answers,
+    /// without a second search (Huly QB-1310).
+    [[nodiscard]] bool
+    is_mark_of(std::vector<std::uint64_t>::const_iterator mark, std::uint64_t id) const noexcept {
+        return mark != _reset_here.end() && *mark == id;
     }
 
     /// Whether this connection's close is queued (or kept, to be queued): a reset or a stop made after it -- from that
@@ -2242,15 +2255,23 @@ private:
     void
     queue_stream_close_event(std::uint64_t stream_id, stream_close_reason why, std::uint64_t code, std::string_view reason,
                              bool one_half = false) {
-        backend_event event;
+        // Built where it stays: made aside and moved in, it cost a reset or a stop a second text and a move of the
+        // whole event (Huly QB-1310). Its text is the one allocation after its room: one that fails takes the event
+        // back, and the call that throws queued nothing, as before. Appended to the empty text, which is one copy:
+        // `assign()` goes through the library's general replace with clang.
+        auto &event         = _events.emplace_back();
         event.type          = backend_event::kind::stream_closed;
         event.connection_id = _connection_id;
         event.stream_id     = stream_id;
         event.error_code    = code;
-        event.text          = std::string(reason);
         event.stream_reason = why;
         event.one_half      = one_half;
-        _events.push_back(std::move(event));
+        try {
+            event.text.append(reason);
+        } catch (...) {
+            _events.pop_back();
+            throw;
+        }
     }
 
     // Move every pending chunk of `id`, in order, out of the writer's queue; the other streams keep
