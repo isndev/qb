@@ -663,8 +663,9 @@ TEST_F(ChannelRefusal, AReturnGivenBackAgainIsNotLostToTheReaderInBetween) {
         choice->handle().resume();
         unread.reset();
         ASSERT_TRUE(ch.try_send(Value(2)));
-        if (read_between)
+        if (read_between) {
             EXPECT_EQ(ch.try_recv()->text, Value(2).text);
+        }
         choice.reset();
         auto const back = ch.try_recv();
         ASSERT_TRUE(back) << "the value was lost";
