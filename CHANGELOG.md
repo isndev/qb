@@ -1213,7 +1213,7 @@ policy.
   short count with room to write. The bound now limits the waits alone: once it has passed, what can be transferred at
   once is, and the short count that remains is told `ETIMEDOUT`. On Windows the error of a transfer that failed can now
   be read after a short count: it was read as 0, cleared by the call that makes the socket blocking again. The end of
-  the peer's data also makes `recv_n()` short, and sets no error of its own.
+  the peer's stream also makes `recv_n()` short, and is told 0.
 
 - **The end of a connection asks for one `shutdown()` (Huly QB-1270, QB-1284).** `stream::close()`, and an io object
   whose peer ended the connection, disconnect the socket, then close it, and each of the two made the same shutdown of
