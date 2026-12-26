@@ -1056,9 +1056,9 @@ TEST(SSLSocketLoopback, AReconnectAfterAnUnfinishedRenegotiationCarriesWhatThePr
         for (auto const &r : rows)
             EXPECT_TRUE(r.kept(client.ssl_handle())) << r.name << ": lost";
         EXPECT_EQ(SSL_get_session(client.ssl_handle()), negotiated) << "the session to resume: lost";
+        ASSERT_TRUE(qb::io::test::accept_within(listener, next)); // before the close: macOS drops a connect closed under way
         client.disconnect();
         client.close();
-        ASSERT_TRUE(qb::io::test::accept_within(listener, next));
         next.disconnect();
 
         ASSERT_EQ(connect(client, server, "localhost"), 1) << client.get_last_ssl_error_string();
