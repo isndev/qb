@@ -114,19 +114,22 @@ log_at(Level const level, Field const &field) {
     }
 }
 
-// What the standard output is given while `run` runs. What `run` lets out goes on, the capture over: a second one could
-// not begin inside it.
+// What the standard output is given while `run` runs, then what the error stream is: a critical line goes there. What
+// `run` lets out goes on, the captures over: a second one could not begin inside it.
 template <typename Run>
 std::string
 captured(Run const &run) {
     testing::internal::CaptureStdout();
+    testing::internal::CaptureStderr();
     try {
         run();
     } catch (...) {
         testing::internal::GetCapturedStdout();
+        testing::internal::GetCapturedStderr();
         throw;
     }
-    return testing::internal::GetCapturedStdout();
+    std::string const out = testing::internal::GetCapturedStdout();
+    return out + testing::internal::GetCapturedStderr();
 }
 
 // The text of an exception kept, "none" for none: two are compared by it, since a C++ runtime may give a copy of the one
@@ -318,6 +321,24 @@ TEST(StdoutLogFallback, EveryLevelKeepsWhateverDerivesFromStdException) {
 }
 
 /**
+ * @test A critical line goes to the error stream, every other level's to the standard output: a program that collects its
+ *       error stream alone has the line, as it has qbm-http's.
+ */
+TEST(StdoutLogFallback, ACriticalLineGoesToTheErrorStream) {
+    using namespace stdout_log_fallback_test;
+    for (Level const level : levels) {
+        SCOPED_TRACE("level " + std::to_string(static_cast<int>(level)));
+        testing::internal::CaptureStdout();
+        testing::internal::CaptureStderr();
+        log_at(level, 42);
+        std::string const out = testing::internal::GetCapturedStdout();
+        std::string const err = testing::internal::GetCapturedStderr();
+        EXPECT_EQ(out, level == Level::crit ? "" : "kept 42 after\n");
+        EXPECT_EQ(err, level == Level::crit ? "kept 42 after\n" : "");
+    }
+}
+
+/**
  * @test What a field throws that is no std::exception leaves the statement as it was thrown, for the program's own handler,
  *       at every level, in a catch block too (Huly QB-1284): 3.3.0 let it, and a catch of everything kept it.
  */
@@ -457,7 +478,9 @@ TEST(StdoutLogFallback, AThreadEndsInsideAFieldWhereverItsStatementRuns) {
                 });
                 EXPECT_EQ(result, PTHREAD_CANCELED);
                 EXPECT_FALSE(state.returned.load()) << "the statement kept the thread's end";
-                EXPECT_EQ(out, ends_by_unwinding || end == End::unwound ? "kept the thread ends [cut]\n" : "");
+                // The statement of the object destroyed is an info: on the standard output, given before the error stream.
+                std::string const ended = level == Level::crit ? "the thread ends [cut]\nkept " : "kept the thread ends [cut]\n";
+                EXPECT_EQ(out, ends_by_unwinding || end == End::unwound ? ended : "");
                 EXPECT_EQ(captured([&] { log_at(level, 42); }), "kept 42 after\n");
             }
 }

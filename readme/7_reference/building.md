@@ -139,7 +139,7 @@ toolchain is configured for that target.
 | `QB_WITH_COMPRESSION` | bool; `ON` | Compression in `qb-io` via zlib — system first, fetched as a fallback when `QB_DEPS_FETCH_FALLBACK=ON` (`qbConfig.cmake:161`). |
 | `QB_WITH_QUIC` | `AUTO` \| `ON` \| `OFF`; `AUTO` | QUIC transport via libngtcp2. `AUTO` enables it iff libngtcp2 is found (quiet when absent); `ON` requires it (warns if missing); `OFF` disables it. Requires `QB_WITH_SSL` (`qbConfig.cmake:168-169`). |
 | `QB_WITH_LOGGING` | bool; `ON` | Logging subsystem (nanolog); defines `QB_WITH_LOGGING=1` (`qbConfig.cmake:159`). |
-| `QB_STDOUT_LOGGING` | bool; `OFF` | Stdout logging fallback; defines `QB_STDOUT_LOGGING=1` (`qbConfig.cmake:199,521-523`). |
+| `QB_STDOUT_LOGGING` | bool; `OFF` | Stdout logging fallback, a critical line on the error stream; defines `QB_STDOUT_LOGGING=1` (`qbConfig.cmake:199,521-523`). |
 | `QB_WITH_PROFILING` | bool; `OFF` | Link gperftools when its CPU profiler is found (headers and `libprofiler`; `tcmalloc` is linked too when present); otherwise forced off with a warning. Incompatible with `QB_SANITIZE` (`qbConfig.cmake:194`). |
 
 ### Performance

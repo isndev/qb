@@ -235,12 +235,12 @@ public:
         } catch (std::exception const &) {    \
         }                                     \
     } while (false)
-/// @brief Critical-level log macro, through `qb::io::cout()`: an exception derived from `std::exception` stays in
+/// @brief Critical-level log macro, through `qb::io::cerr()`: an exception derived from `std::exception` stays in
 ///        the statement, which cuts the line; anything else leaves it, no handler of it entered (Huly QB-1284)
 #define QB_LOG_CRIT(X)                        \
     do {                                      \
         try {                                 \
-            qb::io::cout() << X << std::endl; \
+            qb::io::cerr() << X << std::endl; \
         } catch (std::exception const &) {    \
         }                                     \
     } while (false)

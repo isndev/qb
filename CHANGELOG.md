@@ -664,6 +664,11 @@ policy.
 
 ### Changed
 
+- **With `QB_STDOUT_LOGGING`, a critical line goes to the error stream (Huly QB-1284).** `QB_LOG_CRIT` wrote it to the
+  standard output, as every other level: a program that collects its error stream alone never saw a refused connection
+  of qbm-pgsql or a dropped link of qbm-redis, while qbm-http's critical lines were there. The four other levels, the
+  logger of `QB_WITH_LOGGING` and a build without either are as they were.
+
 - **A disabled `with_timeout` reads zero (Huly QB-1284).** After `setTimeout(-1s)`, or built with it, the timer was
   stopped and `getTimeout()` answered minus one second, where its documentation says zero.
 
