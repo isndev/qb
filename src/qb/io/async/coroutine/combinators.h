@@ -180,7 +180,9 @@ private:
     template <size_t... Is>
     void
     start_all(std::index_sequence<Is...>) {
-        ((_state->branch_handles[Is] = coro_scheduler().spawn_tracked(run_one<Is>({_state, _state->branch_handles[Is]}))), ...);
+        detail::spawn_all_or_none(_state->branch_handles, [this] {
+            ((_state->branch_handles[Is] = coro_scheduler().spawn_tracked(run_one<Is>({_state, _state->branch_handles[Is]}))), ...);
+        });
     }
 
 public:
@@ -214,9 +216,8 @@ public:
     bool
     await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        _foreign.prepare(h);
+        _foreign.start(h, [this] { start_all(std::make_index_sequence<N>{}); });
         _state->continuation = h;
-        start_all(std::make_index_sequence<N>{});
         return true;
     }
 
@@ -281,15 +282,16 @@ public:
     bool
     await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        _foreign.prepare(h);
-        _state->continuation           = h;
-        const size_t             n     = _state->tasks.size();
-        std::shared_ptr<state_t> state = _state;
-        // spawn_tracked records each run_one handle so the dtor can reclaim losing branches.
-        state->branch_handles.resize(n);
-        for (size_t i = 0; i < n; ++i) {
-            state->branch_handles[i] = coro_scheduler().spawn_tracked(run_one({state, state->branch_handles[i]}, i, n));
-        }
+        _foreign.start(h, [this] {
+            const size_t n = _state->tasks.size();
+            // spawn_tracked records each run_one handle so the dtor can reclaim losing branches.
+            _state->branch_handles.resize(n);
+            detail::spawn_all_or_none(_state->branch_handles, [this, n] {
+                for (size_t i = 0; i < n; ++i)
+                    _state->branch_handles[i] = coro_scheduler().spawn_tracked(run_one({_state, _state->branch_handles[i]}, i, n));
+            });
+        });
+        _state->continuation = h;
         return true;
     }
 
@@ -573,7 +575,9 @@ private:
         // spawn_tracked records each run_one handle so losers can be reclaimed on win.
         // All branches are spawned (queued, not resumed) before any runs, so every slot
         // is populated before a winner can be decided.
-        ((_state->branch_handles[Is] = coro_scheduler().spawn_tracked(run_one<Is>({_state, _state->branch_handles[Is]}))), ...);
+        detail::spawn_all_or_none(_state->branch_handles, [this] {
+            ((_state->branch_handles[Is] = coro_scheduler().spawn_tracked(run_one<Is>({_state, _state->branch_handles[Is]}))), ...);
+        });
     }
 
 public:
@@ -605,9 +609,8 @@ public:
     bool
     await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        _foreign.prepare(h);
+        _foreign.start(h, [this] { start_all(std::make_index_sequence<N>{}); });
         _state->continuation = h;
-        start_all(std::make_index_sequence<N>{});
         return true;
     }
 
@@ -668,16 +671,17 @@ public:
     bool
     await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        _foreign.prepare(h);
-        _state->continuation           = h;
-        const size_t             n     = _state->tasks.size();
-        std::shared_ptr<state_t> state = _state;
-        // spawn_tracked records each run_one handle so the winner (and the dtor above)
-        // can reclaim the losing branches. All are spawned before any runs.
-        state->branch_handles.resize(n);
-        for (size_t i = 0; i < n; ++i) {
-            state->branch_handles[i] = coro_scheduler().spawn_tracked(run_one({state, state->branch_handles[i]}, i, n));
-        }
+        _foreign.start(h, [this] {
+            const size_t n = _state->tasks.size();
+            // spawn_tracked records each run_one handle so the winner (and the dtor above)
+            // can reclaim the losing branches. All are spawned before any runs.
+            _state->branch_handles.resize(n);
+            detail::spawn_all_or_none(_state->branch_handles, [this, n] {
+                for (size_t i = 0; i < n; ++i)
+                    _state->branch_handles[i] = coro_scheduler().spawn_tracked(run_one({_state, _state->branch_handles[i]}, i, n));
+            });
+        });
+        _state->continuation = h;
         return true;
     }
 
@@ -934,14 +938,13 @@ public:
     bool
     await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        _foreign.prepare(h);
-        _state->continuation  = h;
-        _state->runner_handle = coro_scheduler().spawn_tracked(run_task({_state, _state->runner_handle}));
+        auto loop = detail::thread_listener_loop();
+        _foreign.start(h, [this] { _state->runner_handle = coro_scheduler().spawn_tracked(run_task({_state, _state->runner_handle})); });
+        _state->continuation = h;
         // Arm a single self-stopping ev_timer instead of spawning a `co_await sleep`
         // coroutine. `data` points at the raw state_t (kept alive by _state while the
         // timer can fire); ev_now_update refreshes libev's cached time so the timeout is
         // measured from now, not a stale loop iteration (mirrors timer_awaiter).
-        auto loop = detail::thread_listener_loop();
         ev_timer_init(&_state->timer, &timeout_awaiter::on_timeout, qb::detail::to_ev_seconds(_timeout), 0.0);
         _state->timer.data = _state.get();
         ev_now_update(static_cast<struct ev_loop *>(loop));
@@ -1100,10 +1103,9 @@ public:
     bool
     await_suspend(std::coroutine_handle<Promise> h) {
         ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-        _foreign.prepare(h);
-        _state->continuation  = h;
-        _state->runner_handle = coro_scheduler().spawn_tracked(run_task({_state, _state->runner_handle}));
-        auto loop             = detail::thread_listener_loop();
+        auto loop = detail::thread_listener_loop();
+        _foreign.start(h, [this] { _state->runner_handle = coro_scheduler().spawn_tracked(run_task({_state, _state->runner_handle})); });
+        _state->continuation = h;
         ev_timer_init(&_state->timer, &timeout_awaiter::on_timeout, qb::detail::to_ev_seconds(_timeout), 0.0);
         _state->timer.data = _state.get();
         ev_now_update(static_cast<struct ev_loop *>(loop));
