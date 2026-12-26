@@ -822,7 +822,7 @@ def check_doc(path, idx, tol, max_occ, want_ver, ver_src,
                 if confirmed_here:
                     line_confirmed = True
                     break
-                near = sorted(usable, key=lambda p: min(abs(n - lo) for n in p[1]))[:3]
+                near = sorted(usable, key=lambda p: (min(abs(n - lo) for n in p[1]), p[0]))[:3]
                 msg = (f"{spec}:{lo}{'-' + str(hi) if hi != lo else ''} holds none of them — "
                        + "; ".join(f"`{a}` is at :{','.join(map(str, occ[:3]))}"
                                    for a, occ in near))
