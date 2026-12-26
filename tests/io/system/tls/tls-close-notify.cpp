@@ -6555,6 +6555,7 @@ TEST_F(TlsCloseNotify, AStarttlsNegotiationThatFailsIsToldItsOwnCallsErrorElseAR
     }
 }
 
+#ifdef QB_WITH_LOGGING // what its case alone uses
 namespace tls_close_notify_log_test {
 
 /// A child's stderr holds `expected`: read as a substring, never a regular expression (Windows' GoogleTest has its
@@ -6628,6 +6629,7 @@ count_the_refusals_logged() {
 }
 
 } // namespace tls_close_notify_log_test
+#endif
 
 // A listener given no context refuses every connection it accepts, and a peer opens them at will: its misconfiguration
 // is one critical line, at its first refusal; every later refusal is a debug line -- one critical line per connection
