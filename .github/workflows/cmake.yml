@@ -147,7 +147,9 @@ jobs:
 
           # qb built without its logger (QB_WITH_LOGGING, ON by default): every QB_LOG_* line is then no code at all, and what
           # only such a line reads is unused. No row built it (Huly QB-1284). An unused name is all this configuration has to
-          # say of the library, and a warning is an error in it, as on every row (see Configure).
+          # say of the library, and a warning is an error in it, as on every row (see Configure). And without Argon2, which
+          # every row installs: hash_password(), verify_password() and derive_key() are then OpenSSL's PBKDF2, code that no
+          # row compiled and no test of a row ran (Huly QB-1325). One row for both: neither reads what the other changes.
           - name: ubuntu-clang-cxx20-release-nolog
             os: ubuntu-24.04
             c_compiler: clang-22
@@ -155,6 +157,7 @@ jobs:
             build_type: Release
             cxx_standard: 20
             logging: 'OFF'
+            argon2: 'OFF'
             benchmarks: 'OFF'
 
     steps:
@@ -249,6 +252,10 @@ jobs:
 
           if [ -n "${OPENSSL_EXECUTABLE:-}" ]; then
             args+=(-DOPENSSL_EXECUTABLE="${OPENSSL_EXECUTABLE}")
+          fi
+
+          if [ '${{ matrix.argon2 }}' = OFF ]; then
+            args+=(-DCMAKE_DISABLE_FIND_PACKAGE_Argon2=ON)
           fi
 
           # The rows whose compiler is clang run the layout oracle: a configuration its floors file has no row for
@@ -451,6 +458,21 @@ jobs:
             echo "::error::${lax} of ${all} units of the library compile without -Werror (5 units at least)"; exit 1
           fi
 
+      # Both senses, as for the timerfd, and from the command of the unit that holds the password functions
+      # (crypto_advanced.cpp, which io.cpp includes): the row without Argon2 must not have found one, and a row that did
+      # not find the one it installed would run the PBKDF2 path under Argon2's name.
+      - name: Assert Argon2 is what the row asked for
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          want='${{ matrix.argon2 == 'OFF' && '0' || '1' }}'
+          unit="$(grep -E ' -c [^ ]*/src/qb/io/io\.cpp' "${RUNNER_TEMP}/library-units.txt")" || {
+            echo '::error::no command compiles src/qb/io/io.cpp'; exit 1; }
+          got="$(grep -c -E ' -DQB_HAS_ARGON2=1( |$)' <<< "$unit" || true)"
+          echo "QB_HAS_ARGON2: requested ${want}, compiled in ${got}"
+          [ "$got" = "$want" ] || { echo "::error::QB_HAS_ARGON2 is ${got}, the row asked for ${want}"; exit 1; }
+
       - name: Build
         run: >
           cmake --build "${{ steps.build.outputs.dir }}"
@@ -528,6 +550,23 @@ jobs:
               print(f'::error::TLS CTest gate: missing={missing} skipped={skipped} failed={failed}')
               sys.exit(1)
           PY
+
+      # The first case holds the hash to `$pbkdf2-sha256` where the test was built without Argon2; the last is compiled
+      # there alone, and refuses verify_password() each of its allocations in turn.
+      - name: Assert the password functions were tested without Argon2
+        if: ${{ !cancelled() && steps.test.outcome != 'skipped' && matrix.argon2 == 'OFF' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in CryptoKdfAndTokensTest.PasswordHashingVerifiesAndRejects \
+                      CryptoKdfAndTokensTest.Argon2ReproducibleVariantsAndLength \
+                      CryptoRefusedAllocation.ARightPasswordIsNoWrongOneForWantOfMemory; do
+            grep -Fq "[       OK ] ${name} (" "${{ runner.temp }}/qb-cmake-results.xml" || {
+              echo "::error::${name} did not run and pass without Argon2"; missing=1; }
+          done
+          [ "$missing" -eq 0 ] || exit 1
+          echo 'the password functions ran on PBKDF2: three cases passed'
 
       - name: Assert the layout oracle's entries executed without CTest skips (clang rows)
         if: ${{ !cancelled() && steps.test.outcome != 'skipped' && startsWith(matrix.cpp_compiler, 'clang') }}
