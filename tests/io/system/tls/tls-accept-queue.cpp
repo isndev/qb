@@ -745,11 +745,13 @@ the_programs_verify_callback(int const verified, X509_STORE_CTX *) {
 // A set-up whose first attempt is in doubt is made again on another session, and that is done only where a second
 // session loses nothing. What is applied once and forgotten -- resumption forbidden, a session to resume, OCSP asked
 // for -- and a session that is the program's own -- one it gave through init(), one the socket already had and the
-// program configured -- are not made again: such a set-up is judged where nothing is done twice. Each of the five,
-// first with a step served that leaves an entry (the session the set-up makes), then with each allocation of the
+// program configured -- are not made again: such a set-up is judged where nothing is done twice. One whose last
+// connection left a renegotiation unfinished is OpenSSL's to refuse from then on: another takes all it carried. Each of
+// the six, first with a step served that leaves an entry (the session the set-up makes), then with each allocation of the
 // set-up refused in turn (a refused state among them): the set-up is refused, or it is served and the SESSION ITSELF
 // carries what the program set -- its options, its session, its status type, its verify callback and the program's
-// own datum. A set-up served on a second session answered 0 and connected without them.
+// own datum. A set-up served on a second session answered 0 and connected without them. A socket whose set-up was
+// refused makes no step, and set up again with every allocation granted it carries the same.
 TEST(TlsAcceptQueue, ASetUpServedCarriesWhatTheProgramSetOnItsSession) {
     ASSERT_EQ(allocator_taken, 1) << "OpenSSL refused the allocator: the case proves nothing";
     ASSERT_GE(served_step_index, 0) << "OpenSSL refused the callback: the case proves nothing";
@@ -818,6 +820,23 @@ TEST(TlsAcceptQueue, ASetUpServedCarriesWhatTheProgramSetOnItsSession) {
              SSL_set_verify(c.ssl_handle(), SSL_VERIFY_PEER, &the_programs_verify_callback);
          },
          [&](qb::io::tcp::ssl::socket &c) { return its_own(c.ssl_handle()); }, false},
+        {"a socket whose last connection left a renegotiation unfinished, its session configured by the program",
+         [&](qb::io::tcp::ssl::socket &c) {
+             ASSERT_TRUE(c.set_session(saved));
+             ASSERT_TRUE(c.request_ocsp_stapling(true));
+             ASSERT_EQ(c.init_client("localhost"), 0);
+             SSL_set_app_data(c.ssl_handle(), &the_programs_datum);
+             SSL_set_verify(c.ssl_handle(), SSL_VERIFY_PEER, &the_programs_verify_callback);
+             SSL_set_options(c.ssl_handle(), SSL_OP_NO_TICKET);
+             ASSERT_EQ(SSL_renegotiate(c.ssl_handle()), 1); // asked for, and never begun
+             ASSERT_EQ(SSL_renegotiate_pending(c.ssl_handle()), 1) << "the case proves nothing";
+         },
+         [&](qb::io::tcp::ssl::socket &c) {
+             SSL *const session = c.ssl_handle();
+             return its_own(session) && SSL_renegotiate_pending(session) == 0 && SSL_get_session(session) == saved._session_handle
+                    && (SSL_get_options(session) & SSL_OP_NO_TICKET) != 0 && SSL_get_tlsext_status_type(session) == TLSEXT_STATUSTYPE_ocsp;
+         },
+         false},
     };
     const auto drain = [&plain] {
         qb::io::tcp::socket peer;
@@ -857,6 +876,19 @@ TEST(TlsAcceptQueue, ASetUpServedCarriesWhatTheProgramSetOnItsSession) {
                 EXPECT_TRUE(r.kept(client)) << "allocation " << n << ": the set-up is served on a session without what the program set";
             } else {
                 ++refused;
+                char byte = 0;
+                EXPECT_EQ(client.handshake_status(), -1) << "allocation " << n;
+                EXPECT_EQ(client.connected(), -1) << "allocation " << n;
+                EXPECT_EQ(client.read(&byte, 1), -1) << "allocation " << n;
+                EXPECT_EQ(qb::io::socket::get_last_errno(), ENOTCONN) << "allocation " << n;
+                EXPECT_EQ(client.write(&byte, 1), -1) << "allocation " << n;
+                EXPECT_EQ(qb::io::socket::get_last_errno(), ENOTCONN) << "allocation " << n;
+                client.close();
+                const int again = client.n_connect(at, "localhost");
+                EXPECT_TRUE(again == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno()))
+                    << "allocation " << n << ": the set-up made again is refused with every allocation granted";
+                EXPECT_TRUE(r.kept(client)) << "allocation " << n << ": the set-up made again is served without what the program set";
+                EXPECT_EQ(client.handshake_status(), 0) << "allocation " << n << ": the first step of a handshake nobody answers waits";
             }
             ERR_clear_error();
             client.disconnect();

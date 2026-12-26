@@ -2740,6 +2740,15 @@ policy.
   (`AnAcceptedConnectionWhoseTlsSessionIsRefusedIsAbortedAndTheListenerGoesOn`,
   `AListenerGivenNoContextLogsItsMisconfigurationOnceAtTheCriticalLevel`).
 
+- **A client socket connects again after a connection that left a TLS 1.2 renegotiation unfinished (Huly QB-1270).** A
+  connect made on a `qb::io::tcp::ssl::socket` that has had a connection keeps its `SSL` object, and OpenSSL refuses the
+  next handshake of an object whose renegotiation was asked for and never completed: each connect after it failed at its
+  first step ("internal error"), as in 3.3.0. Such a connect now takes another `SSL` object, with what the last one
+  carried: the program's settings, verify callback and data, and the TLS session to resume. `ssl_handle()` answers the
+  new object. It does not have what OpenSSL cannot read back from an object the program configured itself -- its groups,
+  an ALPN list (`set_alpn_protocols()`'s is kept), a maximum fragment length, the callbacks of a pre-shared key --: those
+  belong on the `ssl::Context`. Certificate Transparency asked for on the object alone is not dropped: that connect is
+  refused. Cases: `AReconnectAfterAnUnfinishedRenegotiation*` (`qb-io-test-system-ssl-socket-loopback`).
 - **A TLS accept and a TLS client's set-up leave the thread's OpenSSL error queue as they found it, and a session
   OpenSSL could not set up is refused, not used (Huly QB-1284).** `ssl::listener::accept()` attaches the accepted
   descriptor to its new session, and the attach asked that session, which has no BIO yet, for its descriptor: OpenSSL
@@ -2754,7 +2763,8 @@ policy.
   queues an error and leaves a session without its record method, and the session's next use -- the attach, a handshake
   step -- read a null pointer inside libssl (3.5 and 4.x): the accepting call, or the client's first step, killed the
   process, as in 3.3.0. The state is now judged by the queue: the accept aborts the connection (`ECONNABORTED`), the
-  client's set-up is refused and told (`tls_failure()`), the session is let go of. It is judged by what the call
+  client's set-up is refused and told (`tls_failure()`), and the socket keeps its session, with what the program set on
+  it, for the next set-up: no step is made of it before (`ENOTCONN`). It is judged by what the call
   itself queued, so that an entry the program left fails no sound session, and one a served step left, saying what a
   refused state says, hides no refused one. On a thread whose queue is empty, the ordinary one, no mark is set: the
   accept asks the queue three times and the set-up twice, and when a question finds something the session is let go

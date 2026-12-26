@@ -58,6 +58,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -73,6 +74,7 @@
 #include <openssl/ec.h>
 #include <openssl/evp.h>
 #include <openssl/objects.h>
+#include <openssl/err.h>
 #include <openssl/pem.h>
 #include <openssl/rsa.h>
 #include <openssl/ssl.h>
@@ -862,6 +864,242 @@ TEST(SSLSocketLoopback, AReconnectAttachesAFreshSocketBio) {
     EXPECT_TRUE(rv.wait_server()) << "server handshake never completed";
     rv.client_done();
     client.disconnect();
+}
+
+// OpenSSL clears its session object for another connection, all but a renegotiation the last one left unfinished: it
+// refuses that object's next handshake then, and each after it. A client that connects again with the same socket is served
+// whatever its last connection left: a renegotiation asked for and not begun -- a peer's request read behind a record not yet
+// written --, or begun and cut before it completed. The TLS session is resumed, as after any other connection.
+TEST(SSLSocketLoopback, AReconnectAfterAnUnfinishedRenegotiationIsServed) {
+    ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
+    for (const bool begun : {false, true}) {
+        SCOPED_TRACE(begun ? "a renegotiation begun" : "a renegotiation asked for");
+        qb::io::tcp::ssl::listener listener;
+        listener.init(make_server_context());
+        ASSERT_NE(listener.ssl_handle(), nullptr);
+        ASSERT_EQ(SSL_CTX_set_max_proto_version(listener.ssl_handle(), TLS1_2_VERSION), 1); // TLS 1.3 has no renegotiation
+        ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+        const auto port = listener.local_endpoint().port();
+        ASSERT_NE(port, 0);
+
+        // Both ends on this thread, neither blocking.
+        qb::io::tcp::ssl::socket client;
+        client.set_insecure();
+        const auto connect = [&](qb::io::tcp::ssl::socket &server) {
+            const int ret = client.n_connect_v4("127.0.0.1", port);
+            ASSERT_TRUE(ret == 0 || qb::io::socket::get_last_errno() == EINPROGRESS
+                        || qb::io::socket::not_send_error(qb::io::socket::get_last_errno()));
+            ASSERT_TRUE(qb::io::test::accept_within(listener, server));
+            ASSERT_EQ(server.set_nonblocking(true), 0);
+            const auto deadline = std::chrono::steady_clock::now() + 5s;
+            int        ours = 0, theirs = 0;
+            while ((ours != 1 || theirs != 1) && std::chrono::steady_clock::now() < deadline) {
+                ours = client.handshake_status();
+                ASSERT_GE(ours, 0) << "the client's handshake failed: " << client.get_last_ssl_error_string();
+                theirs = server.handshake_status();
+                ASSERT_GE(theirs, 0) << "the server's handshake failed: " << server.get_last_ssl_error_string();
+                std::this_thread::sleep_for(1ms);
+            }
+            ASSERT_EQ(ours, 1) << "the client's handshake never completed";
+            ASSERT_EQ(theirs, 1) << "the server's handshake never completed";
+        };
+        {
+            qb::io::tcp::ssl::socket server;
+            ASSERT_NO_FATAL_FAILURE(connect(server));
+            ASSERT_EQ(SSL_version(client.ssl_handle()), TLS1_2_VERSION);
+            ASSERT_EQ(SSL_renegotiate(client.ssl_handle()), 1);
+            if (begun) {
+                EXPECT_LE(SSL_do_handshake(client.ssl_handle()), 0); // its ClientHello leaves, the answer never comes
+                ASSERT_EQ(SSL_in_init(client.ssl_handle()), 1);
+                ERR_clear_error();
+            }
+            ASSERT_EQ(SSL_renegotiate_pending(client.ssl_handle()), 1) << "the case proves nothing";
+            client.disconnect();
+            client.close();
+            server.disconnect();
+        }
+        for (int again = 0; again < 2; ++again) {
+            SCOPED_TRACE(again);
+            SSL *const last = client.ssl_handle(); // held: another object cannot have its address
+            ASSERT_EQ(SSL_up_ref(last), 1);
+            const std::unique_ptr<SSL, decltype(&SSL_free)> held(last, &SSL_free);
+            qb::io::tcp::ssl::socket                        server;
+            ASSERT_NO_FATAL_FAILURE(connect(server));
+            EXPECT_EQ(client.ssl_handle() == last, again == 1) << "a copy where one is needed, and only there";
+            EXPECT_EQ(SSL_renegotiate_pending(client.ssl_handle()), 0);
+            EXPECT_EQ(SSL_session_reused(client.ssl_handle()), 1) << "the session was not resumed";
+            char byte = 0;
+            ASSERT_EQ(client.write("x", 1), 1);
+            const auto deadline = std::chrono::steady_clock::now() + 5s;
+            int        got      = 0;
+            while ((got = server.read(&byte, 1)) == 0 && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(1ms);
+            EXPECT_EQ(got, 1);
+            EXPECT_EQ(byte, 'x');
+            client.disconnect();
+            client.close();
+            server.disconnect();
+        }
+    }
+}
+
+// The copy such a reconnect takes carries what the program set, by the socket's own calls or on the session itself: one
+// row a setting. What OpenSSL cannot read back is told at `ssl_handle()`, a check among it refused rather than dropped.
+TEST(SSLSocketLoopback, AReconnectAfterAnUnfinishedRenegotiationCarriesWhatTheProgramSet) {
+    const auto                 cert = localhost_fixture("cert.pem").string(), key = localhost_fixture("key.pem").string();
+    qb::io::tcp::ssl::listener listener;
+    listener.init(qb::io::ssl::create_server_context(TLS_server_method(), cert, key));
+    ASSERT_NE(listener.ssl_handle(), nullptr);
+    ASSERT_EQ(SSL_CTX_set_max_proto_version(listener.ssl_handle(), TLS1_2_VERSION), 1); // TLS 1.3 has no renegotiation
+    ASSERT_TRUE(listener.set_supported_alpn_protocols({"h2", "http/1.1"}));
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+    const qb::io::endpoint at("127.0.0.1", listener.local_endpoint().port());
+
+    // Both ends on this thread, neither blocking: 1 once both have shaken hands, -1 when the connect is refused.
+    const auto connect = [&](qb::io::tcp::ssl::socket &client, qb::io::tcp::ssl::socket &server, std::string const &host) {
+        const int ret = client.n_connect(at, host);
+        if (ret != 0 && !qb::io::socket_no_error(qb::io::socket::get_last_errno()))
+            return -1;
+        if (!qb::io::test::accept_within(listener, server) || server.set_nonblocking(true) != 0 || client.set_nonblocking(true) != 0)
+            return -2;
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        int        ours = 0, theirs = 0;
+        while ((ours != 1 || theirs != 1) && std::chrono::steady_clock::now() < deadline) {
+            ours   = client.handshake_status();
+            theirs = server.handshake_status();
+            if (ours < 0 || theirs < 0)
+                return -3;
+            std::this_thread::sleep_for(1ms);
+        }
+        return ours == 1 && theirs == 1 ? 1 : -4;
+    };
+    const auto leave_a_renegotiation_unfinished = [](qb::io::tcp::ssl::socket &client, qb::io::tcp::ssl::socket &server) {
+        ASSERT_EQ(SSL_renegotiate(client.ssl_handle()), 1);
+        ASSERT_EQ(SSL_renegotiate_pending(client.ssl_handle()), 1) << "the case proves nothing";
+        client.disconnect();
+        client.close();
+        server.disconnect();
+    };
+
+    static int the_programs_datum = 0;
+    const auto accepts            = [](int, X509_STORE_CTX *) {
+        return 1;
+    };
+    const auto its_name = [](SSL *const session) {
+        return std::string_view(SSL_CIPHER_get_name(SSL_get_current_cipher(session)));
+    };
+    std::string cipher; // the one the first connection settled on
+    struct row {
+        const char                *name;
+        std::function<bool(SSL *)> set;  ///< on the session itself, the connection made; null: by the socket's call, before it
+        std::function<bool(SSL *)> kept; ///< the next session carries it
+    };
+    const row rows[] = {
+        {"the name sent", nullptr, [](SSL *s) { return SSL_get_servername(s, TLSEXT_NAMETYPE_host_name) == std::string_view("localhost"); }},
+        {"the name expected of the peer", nullptr,
+         [](SSL *s) { return X509_VERIFY_PARAM_get0_host(SSL_get0_param(s), 0) == std::string_view("localhost"); }},
+        {"the peer is verified, by the program's callback",
+         [&](SSL *s) { return SSL_set_verify(s, SSL_VERIFY_PEER | SSL_VERIFY_CLIENT_ONCE, accepts), true; },
+         [&](SSL *s) {
+             return SSL_get_verify_mode(s) == (SSL_VERIFY_PEER | SSL_VERIFY_CLIENT_ONCE)
+                    && SSL_get_verify_callback(s) == static_cast<SSL_verify_cb>(accepts);
+         }},
+        {"the depth of a chain", [](SSL *s) { return SSL_set_verify_depth(s, 7), true; }, [](SSL *s) { return SSL_get_verify_depth(s) == 7; }},
+        {"a check of the chain", [](SSL *s) { return X509_VERIFY_PARAM_set_flags(SSL_get0_param(s), X509_V_FLAG_X509_STRICT) == 1; },
+         [](SSL *s) { return (X509_VERIFY_PARAM_get_flags(SSL_get0_param(s)) & X509_V_FLAG_X509_STRICT) != 0; }},
+        {"the lowest version", [](SSL *s) { return SSL_set_min_proto_version(s, TLS1_2_VERSION) == 1; },
+         [](SSL *s) { return SSL_get_min_proto_version(s) == TLS1_2_VERSION; }},
+        {"the highest version", [](SSL *s) { return SSL_set_max_proto_version(s, TLS1_2_VERSION) == 1; },
+         [](SSL *s) { return SSL_get_max_proto_version(s) == TLS1_2_VERSION; }},
+        {"the ciphers", [&](SSL *s) { return SSL_set_cipher_list(s, cipher.c_str()) == 1; },
+         [&](SSL *s) {
+             int of_tls_1_2 = 0;
+             for (int i = 0; const char *const one = SSL_get_cipher_list(s, i); ++i)
+                 of_tls_1_2 += std::string_view(one).starts_with("TLS_") ? 0 : (one == cipher ? 1 : 100);
+             return of_tls_1_2 == 1;
+         }},
+        {"the security level", [](SSL *s) { return SSL_set_security_level(s, 1), true; },
+         [](SSL *s) { return SSL_get_security_level(s) == 1; }},
+        {"an option", [](SSL *s) { return SSL_set_options(s, SSL_OP_NO_ENCRYPT_THEN_MAC), true; },
+         [](SSL *s) { return (SSL_get_options(s) & SSL_OP_NO_ENCRYPT_THEN_MAC) != 0; }},
+        {"a mode", [](SSL *s) { return SSL_set_mode(s, SSL_MODE_RELEASE_BUFFERS), true; },
+         [](SSL *s) { return (SSL_get_mode(s) & SSL_MODE_RELEASE_BUFFERS) != 0; }},
+        {"the client's certificate and its key",
+         [&](SSL *s) {
+             return SSL_use_certificate_file(s, cert.c_str(), SSL_FILETYPE_PEM) == 1
+                    && SSL_use_PrivateKey_file(s, key.c_str(), SSL_FILETYPE_PEM) == 1;
+         },
+         [](SSL *s) { return SSL_get_certificate(s) != nullptr && SSL_check_private_key(s) == 1; }},
+        {"the staple asked for", [](SSL *s) { return SSL_set_tlsext_status_type(s, TLSEXT_STATUSTYPE_ocsp) == 1; },
+         [](SSL *s) { return SSL_get_tlsext_status_type(s) == TLSEXT_STATUSTYPE_ocsp; }},
+        {"the program's data", [](SSL *s) { return SSL_set_app_data(s, &the_programs_datum) == 1; },
+         [](SSL *s) { return SSL_get_app_data(s) == &the_programs_datum; }},
+    };
+    {
+        qb::io::tcp::ssl::socket client(qb::io::ssl::Context::client().trust(cert)), server;
+        ASSERT_TRUE(client.set_alpn_protocols({"h2"}));
+        ASSERT_EQ(connect(client, server, "localhost"), 1) << client.get_last_ssl_error_string();
+        SSL *const last = client.ssl_handle();
+        cipher          = its_name(last);
+        for (auto const &r : rows)
+            ASSERT_TRUE(!r.set || r.set(last)) << r.name;
+        for (auto const &r : rows)
+            ASSERT_TRUE(r.kept(last)) << r.name << ": the case proves nothing";
+        SSL_SESSION *const negotiated = SSL_get1_session(last); // held: the one to resume
+        ASSERT_NE(negotiated, nullptr);
+        const std::unique_ptr<SSL_SESSION, decltype(&SSL_SESSION_free)> to_resume(negotiated, &SSL_SESSION_free);
+        ASSERT_NO_FATAL_FAILURE(leave_a_renegotiation_unfinished(client, server));
+
+        qb::io::tcp::ssl::socket next;
+        const int                ret = client.n_connect(at, "localhost"); // the set-up, no step made of the handshake yet
+        ASSERT_TRUE(ret == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno()));
+        for (auto const &r : rows)
+            EXPECT_TRUE(r.kept(client.ssl_handle())) << r.name << ": lost";
+        EXPECT_EQ(SSL_get_session(client.ssl_handle()), negotiated) << "the session to resume: lost";
+        client.disconnect();
+        client.close();
+        ASSERT_TRUE(qb::io::test::accept_within(listener, next));
+        next.disconnect();
+
+        ASSERT_EQ(connect(client, server, "localhost"), 1) << client.get_last_ssl_error_string();
+        EXPECT_EQ(client.get_alpn_selected_protocol(), "h2") << "the ALPN list: lost";
+        EXPECT_EQ(SSL_session_reused(client.ssl_handle()), 1);
+        for (auto const &r : rows)
+            EXPECT_TRUE(r.kept(client.ssl_handle())) << r.name << ": lost by the connection";
+        client.disconnect();
+        server.disconnect();
+    }
+    {
+        SCOPED_TRACE("a name the program gave the session itself");
+        qb::io::tcp::ssl::socket client, server;
+        client.set_insecure();
+        ASSERT_EQ(client.init_client(), 0);
+        ASSERT_EQ(SSL_set_tlsext_host_name(client.ssl_handle(), "of.the.program"), 1);
+        ASSERT_EQ(connect(client, server, ""), 1) << client.get_last_ssl_error_string();
+        ASSERT_NO_FATAL_FAILURE(leave_a_renegotiation_unfinished(client, server));
+        ASSERT_EQ(connect(client, server, ""), 1) << client.get_last_ssl_error_string();
+        EXPECT_STREQ(SSL_get_servername(client.ssl_handle(), TLSEXT_NAMETYPE_host_name), "of.the.program");
+        client.disconnect();
+        server.disconnect();
+    }
+#ifndef OPENSSL_NO_CT
+    {
+        SCOPED_TRACE("Certificate Transparency, whose callback cannot be read");
+        qb::io::tcp::ssl::socket client, server;
+        client.set_insecure();
+        ASSERT_EQ(client.init_client(), 0);
+        ASSERT_EQ(SSL_enable_ct(client.ssl_handle(), SSL_CT_VALIDATION_PERMISSIVE), 1);
+        ASSERT_EQ(connect(client, server, ""), 1) << client.get_last_ssl_error_string();
+        ASSERT_NO_FATAL_FAILURE(leave_a_renegotiation_unfinished(client, server));
+        for (int again = 0; again < 2; ++again) {
+            EXPECT_EQ(connect(client, server, ""), -1) << "served without the check the program asked for";
+            EXPECT_TRUE(client.tls_failure());
+            ASSERT_NE(client.ssl_handle(), nullptr);
+            EXPECT_EQ(SSL_ct_is_enabled(client.ssl_handle()), 1);
+            client.close();
+        }
+    }
+#endif
 }
 
 // ===========================================================================

@@ -209,6 +209,13 @@ before taking over the source, and move construction is that assignment into an 
 `SSL`'s reference to its reference-counted `SSL_CTX` is dropped by `SSL_free`, never by a direct
 `SSL_CTX_free`), so ownership of the native handle, the `SSL`, the context and the recorded
 failure (`tls_failure()`) transfers on move: the moved-from socket answers none (3.4).
+A socket that connects again keeps its `SSL` and what the program set on it. After a connection that
+left a renegotiation unfinished, which OpenSSL refuses another handshake, the connect takes a copy of
+it: ask `ssl_handle()` again after a connect (3.4, Huly QB-1270). OpenSSL cannot read back everything a
+program sets on an `SSL` itself, and the copy lacks that: its groups, an ALPN list (the one of
+`set_alpn_protocols()` is kept), a maximum fragment length, the callbacks of a pre-shared key. Set them
+on the `ssl::Context`, whose every `SSL` has them. Certificate Transparency asked for on the `SSL` alone
+is never dropped: that connect is refused.
 
 ```cpp
 class QB_API socket : public tcp::socket {

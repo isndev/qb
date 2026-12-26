@@ -34,7 +34,8 @@
 #include <openssl/dh.h>     // For Diffie-Hellman parameters
 #include <openssl/bn.h>     // For BIGNUM, needed for DH parameters file loading if not using PEM_read_bio_DHparams
 #include <openssl/asn1.h>   // For ASN1_INTEGER, ASN1_TIME
-#include <fstream>          // For reading DH parameters file if needed
+#include <atomic>
+#include <fstream> // For reading DH parameters file if needed
 #include <ctime>
 #include <vector>
 #include <string_view>
@@ -880,9 +881,9 @@ int
 socket::handCheck() noexcept {
     if (_connected)
         return 1;
+    if (!set_up_())
+        return fail_with_(ENOTCONN);
     SSL *const ssl = _ssl_handle.get();
-    if (!ssl)
-        return -1;
     // A read() or a write() that begins the handshake of a connection n_connect() opened: OpenSSL holds no descriptor yet.
     if (_read_wants_write == write_first::first_step && !SSL_get_wbio(ssl) && !qb::io::ssl::attach_socket(ssl, native_handle()))
         return not_attached_();
@@ -1131,6 +1132,37 @@ namespace {
 // where the thread's queue also holds the program's entries. Written by setup_client_ssl() right before it calls
 // setup_refused_(), read by it; null: the queue holds the set-up's entries alone, and is read as a handshake's is.
 thread_local const unsigned long *setup_reason_above_mark = nullptr;
+
+/// Another session object for the next connection, with what `last` carries -- the settings, the program's own among them,
+/// and the TLS session to resume --, null where OpenSSL refuses it; for a session whose connection ended with a
+/// renegotiation unfinished. OpenSSL clears a session object at the first step of another handshake, that alone excepted:
+/// SSL_clear() refuses the object, for good. SSL_dup() leaves out what a session was asked by calls of its own: the name it
+/// sends and the staple it asks for are carried here, and the socket's own ALPN list by apply_pending_client_settings().
+/// What OpenSSL does not give back is said at ssl_handle(); a check among it is never dropped: null then.
+SSL *
+without_its_renegotiation(SSL *const last) noexcept {
+    // The program's data (SSL_set_app_data()) are copied only where the process has made an index for a session's data:
+    // SSL_dup() fails on them otherwise.
+    static std::atomic<int> an_index{-1};
+    if (an_index.load(std::memory_order_relaxed) < 0)
+        an_index.store(SSL_get_ex_new_index(0, nullptr, nullptr, nullptr, nullptr), std::memory_order_relaxed);
+    SSL_set_connect_state(last); // at rest: SSL_dup() copies such a session, and shares any other
+    SSL *const next = SSL_dup(last);
+    if (!next)
+        return nullptr;
+    const char *const name    = SSL_get_servername(last, TLSEXT_NAMETYPE_host_name);
+    bool              carried = next != last // else shared: an allocation refused above left it as it was, not at rest
+                                && (!name || SSL_set_tlsext_host_name(next, name) == 1);
+    if (carried)
+        SSL_set_tlsext_status_type(next, SSL_get_tlsext_status_type(last));
+#ifndef OPENSSL_NO_CT
+    carried = carried && SSL_ct_is_enabled(next) == SSL_ct_is_enabled(last); // its callback cannot be read
+#endif
+    if (carried)
+        return next;
+    SSL_free(next);
+    return nullptr;
+}
 } // namespace
 
 int
@@ -1150,11 +1182,19 @@ socket::setup_client_ssl(std::string const &hostname) noexcept {
             how = _ctx.native() != nullptr && !_ctx.ok() ? setup_context_not_ok : setup_session_refused;
             return false;
         }
-        const auto h_ssl = ssl_handle();
         // A socket BIO is one connection's (its end of stream, its kernel TLS state). A reconnect that kept this SSL
         // object may get the descriptor just closed, which attach_socket() takes for attached (Huly QB-1004): a new
         // BIO at its attach.
-        SSL_set_bio(h_ssl, nullptr, nullptr);
+        SSL_set_bio(ssl_handle(), nullptr, nullptr);
+        if (SSL_renegotiate_pending(ssl_handle())) [[unlikely]] {
+            SSL *const next = without_its_renegotiation(ssl_handle());
+            if (!next) {
+                how = setup_session_refused;
+                return false;
+            }
+            _ssl_handle.reset(next);
+        }
+        const auto h_ssl  = ssl_handle();
         _connected        = false;                   // another connection: no handshake of it yet -- a close() alone left it set (QB-1284)
         _read_wants_write = write_first::first_step; // which this side begins
         _stream_cut       = false;                   // another connection, another stream
@@ -1211,10 +1251,8 @@ socket::setup_client_ssl(std::string const &hostname) noexcept {
         return 0;
     const unsigned long reason = state_queued != 0 ? state_queued : errors.code();
     errors.keep();
-    if (made) {
-        _ssl_handle.reset(nullptr); // the state OpenSSL could not set: the session is let go of
-        how = setup_session_refused;
-    }
+    if (made)
+        how = setup_session_refused; // the state OpenSSL could not set
     setup_reason_above_mark = &reason;
     const int answer        = setup_refused_(how);
     setup_reason_above_mark = nullptr;
@@ -1254,7 +1292,7 @@ socket::n_connect(endpoint const &ep, std::string const &hostname) noexcept {
 // used for async
 int
 socket::connected() noexcept {
-    if (!_ssl_handle)
+    if (!set_up_())
         return fail_with_(ENOTCONN); // no TLS session to complete
     const auto h_ssl = ssl_handle();
     if (!qb::io::ssl::attach_socket(h_ssl, native_handle()))
@@ -1264,7 +1302,7 @@ socket::connected() noexcept {
 
 int
 socket::handshake_status() noexcept {
-    if (!_ssl_handle)
+    if (!set_up_())
         return fail_with_(ENOTCONN); // no TLS session to step
     const auto h_ssl = ssl_handle();
     if (!qb::io::ssl::attach_socket(h_ssl, native_handle()))
@@ -2039,6 +2077,7 @@ socket::setup_refused_(setup_refusal const how) noexcept {
         _failure_value = queued != 0 ? static_cast<int>(static_cast<unsigned int>(queued)) : static_cast<int>(qb::io::ssl::error::setup_failed);
         _failure_detail = how;
     }
+    _read_wants_write = write_first::not_set_up;                 // the session waits for the next set-up
     disconnect();                                                // as a failed handshake ends it: shut down, the descriptor kept
     qb::io::socket::set_last_errno(qb::io::ssl::failure_marker); // after the teardown, whose answer is never read
     return -1;

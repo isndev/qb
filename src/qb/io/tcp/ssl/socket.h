@@ -381,8 +381,9 @@ class QB_API socket : public tcp::socket {
     /// What the next read writes before it reads anything (`read_wants_write()`), one octet.
     enum class write_first : std::uint8_t {
         no,
-        refused,   ///< what the last read, or the last step of the first handshake, could not write
-        first_step ///< no step was made through this socket: OpenSSL says whose is the first, and may hold no descriptor
+        refused,    ///< what the last read, or the last step of the first handshake, could not write
+        first_step, ///< no step was made through this socket: OpenSSL says whose is the first, and may hold no descriptor
+        not_set_up  ///< the set-up was refused: the session is the next one's, and no step is made of it before (set_up_())
     } _read_wants_write    = write_first::no;
     bool _write_wants_read = false; /**< `write_wants_read()`: the write that answered 0 waits for the peer. */
     bool _handshake_retry  = false; /**< handCheck() kept a socket error: `handshake_wants_write()`. */
@@ -529,6 +530,13 @@ class QB_API socket : public tcp::socket {
     }
     template <typename Socket_, typename Func_, typename Negotiator_>
     friend class qb::io::async::tcp::connector;
+
+    /// A session whose set-up was not refused. A refused one is kept, with what the program set on it, for the next set-up;
+    /// OpenSSL may have left it without its record method, which a step reads.
+    [[nodiscard]] bool
+    set_up_() const noexcept {
+        return _ssl_handle && _read_wants_write != write_first::not_set_up;
+    }
 
     /// The step a handshake under way waits for is to write: a message the socket had no room for, or this side's first,
     /// before which its peer sends nothing. OpenSSL's own state, whoever made the last step -- the program too, on the SSL.
@@ -1029,7 +1037,13 @@ public:
     /**
      * @brief Get the underlying OpenSSL `SSL` handle.
      * @return Pointer to the `SSL` object, or `nullptr` if not initialized.
-     * @note Allows direct access to the OpenSSL API for advanced configuration or inspection if needed.
+     * @note Allows direct access to the OpenSSL API for advanced configuration or inspection if needed. A socket that
+     *       connects again keeps the object, except after a connection that left a renegotiation unfinished: OpenSSL
+     *       refuses that object another handshake, and the connect takes a copy of it, settings included (3.4, Huly
+     *       QB-1270). Ask again after a connect. The copy does not have what OpenSSL cannot read back from an object the
+     *       program configured itself: its groups, an ALPN list (`set_alpn_protocols()`'s is kept), a maximum fragment
+     *       length, the callbacks of a pre-shared key. Set those on the `ssl::Context`, whose every session has them.
+     *       Certificate Transparency asked for on the object alone is not dropped: that connect is refused.
      */
     [[nodiscard]] SSL *ssl_handle() const noexcept;
 
