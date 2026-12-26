@@ -901,9 +901,11 @@ private:
     // Ready coroutines are resumed at the tail of `run()`, and a run that only a break ends has none to count on: it may
     // never return. A coroutine a timer or a socket woke there stayed queued for as long as the run lasted -- a coroutine
     // handler of a standalone server never ran. So while such a run is on the stack its loop dispatches through
-    // `_invoke_and_resume`: what is pending, then the coroutines that are ready, at the end of every iteration and on
-    // entry. No watcher does it: libev's check watchers are compiled out of the loop qb embeds, and a wake would have to
-    // feed one. Nothing is added to a non-blocking pass, a core's, nor to a wake.
+    // `_invoke_and_resume`: what is pending, then the coroutines that are ready, at the end of every iteration of that
+    // run and on entry. A turn opened within it -- a pump's pass -- only dispatches: `run()` resumes them at its tail, at
+    // the depth of the handler that pumps, as it does under any other run. No watcher does it: libev's check watchers are
+    // compiled out of the loop qb embeds, and a wake would have to feed one. Nothing is added to a non-blocking pass, a
+    // core's, nor to a wake.
     void
     _choose_dispatch() noexcept {
         ev_set_invoke_pending_cb(_loop, _break_run        ? &listener::_invoke_and_resume
@@ -918,7 +920,7 @@ private:
             return ev_invoke_pending(loop); // a pass of another listener's loop, which has such a run further out: its tail resumes
         auto *const invoke = self._dispatch_timed ? &listener::_timed_invoke_pending : &ev_invoke_pending;
         invoke(loop);
-        if (!self._has_coroutine_to_resume())
+        if (self._loop.depth() != self._break_depth || !self._has_coroutine_to_resume())
             return;
         self._resume_in_run();
         invoke(loop); // what they deferred or fed: nothing else would run it before the loop waits

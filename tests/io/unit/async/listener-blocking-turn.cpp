@@ -327,6 +327,30 @@ TEST_F(ListenerBlockingTurn, ARunOpenedUnderAnotherLeavesTheOuterOneResuming) {
     EXPECT_FALSE(watchdog.fired());
 }
 
+TEST_F(ListenerBlockingTurn, ACoroutineWokenInAPumpUnderTheRunIsResumedAtThePumpsTail) {
+    // The pump's pass only dispatches: a coroutine it wakes goes on once that pass has ended, at the depth of the handler
+    // that pumps, as under a run that a core drives.
+    Watchdog const watchdog;
+    bool           waiting = true;
+    unsigned int   depth   = 0;
+    auto           body    = [&]() -> async::task<void> {
+        co_await async::sleep(1ms);
+        depth   = listener::current.loop().depth();
+        waiting = false;
+    };
+    async::callback(
+        [&] {
+            async::coro_scheduler().spawn(body());
+            async::run_until(waiting);
+            async::break_parent();
+        },
+        1ms);
+    async::run();
+    EXPECT_EQ(depth, 1u);
+    EXPECT_FALSE(waiting);
+    EXPECT_FALSE(watchdog.fired());
+}
+
 TEST_F(ListenerBlockingTurn, ARunOfAnotherListenerLeavesThisOneResuming) {
     Watchdog const watchdog;
     bool           other_ran = false;
