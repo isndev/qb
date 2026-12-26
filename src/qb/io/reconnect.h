@@ -271,7 +271,8 @@ struct reconnect_policy {
     reconnect_policy &
     with_on_retry(std::function<void(int, qb::duration)> cb) {
         // Swapped, never assigned: an assignment ends the callback it replaces and then writes this policy -- with
-        // Microsoft's library --, and that end may be the last hold on the object the policy lives in (Huly QB-1284).
+        // Microsoft's library, and with libc++ --, and that end may be the last hold on the object the policy lives in
+        // (Huly QB-1284).
         on_retry.swap(cb);
         return *this;
     }

@@ -299,9 +299,10 @@ struct drops_the_owner {
 };
 
 // The callback replaced ends inside `with_on_retry` -- with every standard library --, and it may be the last owner of
-// the object the policy lives in. Assigned, Microsoft's library ends it and THEN writes the policy's callback: the
-// policy's own destructor has ended that same callback in between, a second time, and the owner's count is no longer
-// zero (the weak reference below keeps the storage, so this reads as a count and not as a crash; Huly QB-1284).
+// the object the policy lives in. Assigned, Microsoft's library and libc++ end it and THEN write the policy's callback:
+// with Microsoft's the policy's own destructor has ended that same callback in between, a second time, and the owner's
+// count is no longer zero (the weak reference below keeps the storage, so this reads as a count and not as a crash, and
+// as a write after the policy's end under AddressSanitizer with either library; Huly QB-1284).
 TEST(ReconnectPolicy, TheRetryCallbackReplacedMayBeTheLastOwnerOfItsPolicy) {
     auto                        owner  = std::make_shared<policy_owner>();
     qb::io::reconnect_policy   &policy = owner->policy;
@@ -312,13 +313,17 @@ TEST(ReconnectPolicy, TheRetryCallbackReplacedMayBeTheLastOwnerOfItsPolicy) {
     EXPECT_TRUE(alive.expired()) << "the owner's count is not zero: the callback replaced ended twice, or not at all";
 }
 
+#ifndef _LIBCPP_VERSION
 // A callback every end of which drops the last owner: where moving a std::function ends the closure moved from at once
-// (Microsoft's library, a small closure), the policy is gone before `with_on_retry` returns.
+// (Microsoft's library, a small closure), the policy is gone before `with_on_retry` returns. Not with libc++, whose
+// std::function::swap() copies the small closure it is given, ends it, then reads the function it writes to: there no
+// setter that is given a std::function can let such a closure end the object it is set in.
 TEST(ReconnectPolicy, ARetryCallbackWhoseEveryEndDropsTheOwnerMayEndItsPolicyInsideTheSetter) {
     auto                      owner  = std::make_shared<policy_owner>();
     qb::io::reconnect_policy &policy = owner->policy;
     policy.with_on_retry([dropped = drops_the_owner{&owner}](int, qb::duration) {});
     EXPECT_EQ(owner, nullptr) << "no end of the callback dropped the owner: the case proves nothing";
 }
+#endif
 
 } // namespace reconnect_contract_test
