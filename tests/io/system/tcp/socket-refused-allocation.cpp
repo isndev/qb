@@ -173,7 +173,9 @@ TEST(SocketRefusedAllocation, ACallByANameAnswersThatThereIsNoMemory) {
     });
     a_refused_name_answers_no_memory("tcp::socket::n_connect(uri)", [&] {
         qb::io::tcp::socket socket;
-        return taken(socket.n_connect(to));
+        const int           answer = socket.n_connect(to);
+        // On its way: what Windows answers for a local path too
+        return taken(answer != 0 && qb::io::socket::connect_in_progress(qb::io::socket::get_last_errno()) ? 0 : answer);
     });
 #ifndef _WIN32 // no AF_UNIX datagram socket there
     a_refused_name_answers_no_memory("udp::socket::bind(uri)", [&] {
@@ -413,7 +415,8 @@ server_name(qb::io::tcp::ssl::socket const &client) {
 }
 
 TEST(RefusedTlsSetting, KeepsTheOneBefore) {
-    const std::string        first = "the-first-name.of-a-server.example", second = "the-second-name.longer-than.the-first.example";
+    // The second past the room any standard library makes for the first
+    const std::string        first = "the-first-name.of-a-server.example", second = "the-second-name." + std::string(60, 'l') + "onger.example";
     qb::io::tcp::ssl::socket client{Context::client()};
     ASSERT_TRUE(client.set_sni_hostname(first));
     ASSERT_TRUE(client.set_alpn_protocols({"the-first-protocol-of-all"}));
