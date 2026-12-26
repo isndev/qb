@@ -51,7 +51,7 @@ For the full model see [The actor model](../2_core_concepts/actor_model.md); for
 | Manual `errno` / return-code propagation across threads | An error event, or an unhandled exception caught by the core | See [Error handling](./error_handling.md). |
 
 `push` and `send` differ: `push<_Event>(dest, …)` returns a reference to the queued event and guarantees ordered delivery from one source to one destination; `send<_Event>(dest, …)` is unordered and fire-and-forget, and is conventionally reserved for trivially-destructible events — a rule the compiler holds you to only for `qb::EventQOS0`-derived ones. Prefer `push`.
-_(`push` `qb/src/qb/core/Actor.h:1076-1081,1130`; `send` `:1139-1143`, `:1153`.)_
+_(`push` `qb/src/qb/core/Actor.h:1076-1081,1132`; `send` `:1141-1145`, `:1155`.)_
 
 ### Before: a hand-rolled worker
 
@@ -201,9 +201,9 @@ Cross-core `push` is delivered over a lock-free queue; the code above is unchang
 
 - **Do not block inside a handler.** A handler holds its core's event-loop thread until it returns; blocking stalls every actor on that core.
   The `callback` overloads invoke inline or schedule on the current thread's loop; neither offloads a blocking call. _(`qb/src/qb/io/async/io.h:1813-1849`)_
-  Use a non-blocking API, `co_await ctx.offload(fn, copied_values...)` from an actor coroutine, or a worker actor explicitly placed on another core that returns a result event. See [Asynchronous operations inside actors](../5_core_io_integration/async_in_actors.md). _(`qb/src/qb/core/Actor.h:2419-2449`.)_
+  Use a non-blocking API, `co_await ctx.offload(fn, copied_values...)` from an actor coroutine, or a worker actor explicitly placed on another core that returns a result event. See [Asynchronous operations inside actors](../5_core_io_integration/async_in_actors.md). _(`qb/src/qb/core/Actor.h:2421-2451`.)_
 - **Do not share an actor's state with other threads.** The no-lock guarantee holds only because one core touches the state. Reintroducing a raw pointer, a `std::shared_ptr` to mutable data, or a global shared with non-actor code reintroduces the data race. Communicate by sending events.
-- **`addActor` can fail — and *how* depends on the path.** The pre-start `Main::addActor<T>(coreId, …)` overload does **not** run `onInit()`; it returns `qb::ActorId::NotFound` (the default-constructed, invalid ID) only when the pre-start ordinary ID reservation reaches its limit or a duplicate service `Tag` is registered. An `onInit()` that returns `false` for a pre-start actor is detected at startup: the engine flags that core `VirtualCore::Error::BadActorInit`, the core fails to start, and you observe it via `hasError()` after the run — not through the returned ID. The runtime `addRefActor` / `addActor(…)` path starts `onInit()` at add time: a synchronous `false` gives an invalid result; a suspended init first yields a valid ID or handle, then can fail asynchronously (`ready_async()` returns false and `get()` becomes null). Since 3.3 a core with no actor slot left refuses construction before `onInit()`. Guard every returned ID with `is_valid()`, and gate startup with `hasError()`. _(`qb/src/qb/core/Main.h:1207-1239`, `qb/src/qb/core/Main.h:1248-1252`; `qb/src/qb/core/Main.cpp:707-741`; `qb/src/qb/core/VirtualCore.h:138`; `qb/src/qb/core/VirtualCore.cpp:1259-1293`; `qb/src/qb/core/VirtualCore.h:1489-1493`; `qb/src/qb/core/ActorId.h:435,536-537`; [Error handling](./error_handling.md).)_
+- **`addActor` can fail — and *how* depends on the path.** The pre-start `Main::addActor<T>(coreId, …)` overload does **not** run `onInit()`; it returns `qb::ActorId::NotFound` (the default-constructed, invalid ID) only when the pre-start ordinary ID reservation reaches its limit or a duplicate service `Tag` is registered. An `onInit()` that returns `false` for a pre-start actor is detected at startup: the engine flags that core `VirtualCore::Error::BadActorInit`, the core fails to start, and you observe it via `hasError()` after the run — not through the returned ID. The runtime `addRefActor` / `addActor(…)` path starts `onInit()` at add time: a synchronous `false` gives an invalid result; a suspended init first yields a valid ID or handle, then can fail asynchronously (`ready_async()` returns false and `get()` becomes null). Since 3.3 a core with no actor slot left refuses construction before `onInit()`. Guard every returned ID with `is_valid()`, and gate startup with `hasError()`. _(`qb/src/qb/core/Main.h:1207-1239`, `qb/src/qb/core/Main.h:1248-1252`; `qb/src/qb/core/Main.cpp:709-743`; `qb/src/qb/core/VirtualCore.h:138`; `qb/src/qb/core/VirtualCore.cpp:1259-1293`; `qb/src/qb/core/VirtualCore.h:1489-1493`; `qb/src/qb/core/ActorId.h:435,536-537`; [Error handling](./error_handling.md).)_
 - **Add every actor before `start()`.** Actors are constructed on their worker thread when the engine starts; `addActor` must be called beforehand.
 - **A periodic task is not a `sleep` loop.** Replace a polling thread with `qb::ICallback` (`on(qb::LoopEvent const&)` runs once per loop iteration), or schedule a one-shot callback with a **positive** `qb::duration`. Both execute on the owning core; their bodies must return quickly and never block. `callback(fn)` without a delay calls `fn` inline instead of scheduling it. _(`qb/src/qb/core/ICallback.h:170` is the `on(qb::LoopEvent const&)` hook, `:94` says it runs on every loop iteration, `:16-19` is the non-blocking contract; `qb/src/qb/io/async/io.h:1813-1834,1837-1849` distinguishes the callback overloads.)_
 
@@ -381,7 +381,7 @@ if (child.ready()) child->doWork();                    // direct call only when 
 
 The handle never dangles: `get()` resolves the live actor on demand and returns
 `nullptr` while it is Activating, after a failed init, or once it died. `operator->` requires
-`ready()` and asserts in debug when unavailable (`Actor.h:2630-2635`). Code that already used
+`ready()` and asserts in debug when unavailable (`Actor.h:2632-2637`). Code that already used
 `addRefHandle<T>()` + `RefActorHandle<T>` keeps compiling unchanged.
 
 ## Part 4 — `Event::id_type` is now one type in every build mode
@@ -543,7 +543,7 @@ Nothing changes in your source. `qb::json` is still `nlohmann::json` — qb re-e
   (`qb/cmake/qbDependencies.cmake:505-513`) that names every way out:
 
   ```
-  CMake Error at cmake/qbConfig.cmake:550 (message):
+  CMake Error at cmake/qbConfig.cmake:557 (message):
     [qb] nlohmann_json was not found on the system, so it would be fetched
     (v3.12.0, via QB_USE_SYSTEM_NLOHMANN=AUTO), but QB_INSTALL is ON.
   ```

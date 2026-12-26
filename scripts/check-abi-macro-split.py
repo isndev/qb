@@ -250,7 +250,8 @@ listed:
   __MSVC_RUNTIME_CHECKS  any /RTC option; CMake's and qb's Debug flags for MSVC hold /RTC1: READ (Microsoft's
                          documentation of /RTC; CMake's module; cmake/qbCompiler.cmake).
   _ITERATOR_DEBUG_LEVEL  MSVC's library: 2 by default in Debug, 0 in Release: READ (Microsoft's documentation of
-                         _ITERATOR_DEBUG_LEVEL; microsoft/STL's yvals.h at b0610f7b).
+                         _ITERATOR_DEBUG_LEVEL; microsoft/STL's yvals.h at b0610f7b). qb's build sets 0 in every mode
+                         unless QB_ENABLE_MSVC_ITERATOR_DEBUG is ON (cmake/qbCompiler.cmake).
   _HAS_ITERATOR_DEBUGGING, _SECURE_SCL  MSVC's library, the two it derives _ITERATOR_DEBUG_LEVEL from: the first 1
                          under _DEBUG and 0 otherwise, the second following the first: READ (<yvals.h> of MSVC 14.44
                          and 14.51; microsoft/STL's at b0610f7b).

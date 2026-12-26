@@ -322,6 +322,15 @@ policy.
 
 ### Changed
 
+- **With `cl` and `clang-cl`, qb and what links it are compiled without the iterator checks of Microsoft's Debug
+  library (Huly QB-1303).** In a Debug build that library gives each container a link back to its own address. An event
+  crosses cores as a copy of its bytes, so a handler that iterated a `std::vector` member could stop on an assertion.
+  qb defines `_ITERATOR_DEBUG_LEVEL=0`, for the targets that link it through CMake too, and its headers refuse a source
+  at another level. Compile the other C++ libraries of your program at level 0 too: in Debug a static one no longer
+  links (`LNK2038`), and a DLL links without a word, then corrupts memory where a standard container passes through it.
+  Release does not change. Debug keeps the checks that need no link. `-DQB_ENABLE_MSVC_ITERATOR_DEBUG=ON` keeps
+  Microsoft's default. See `readme/7_reference/building.md`, "Microsoft's iterator checks".
+
 - **With `QB_STDOUT_LOGGING`, a critical line goes to the error stream (Huly QB-1284).** `QB_LOG_CRIT` wrote it to the
   standard output, as every other level: a program that collects its error stream alone did not see a refused connection
   of qbm-pgsql or a dropped link of qbm-redis. The four other levels still go to the standard output. Three failures
@@ -2661,6 +2670,13 @@ policy.
   short count as the end changes nothing.
 
 ### Documentation
+
+- **The pages say which standard containers an event may hold by value (Huly QB-1303).** `std::vector` and smart
+  pointers are fine with every standard library. `std::deque` is not with Microsoft's, in Release too: iterating it
+  after it crossed cores reads its old address. `std::list`, `std::map`, `std::set` and the unordered containers are
+  not with libstdc++ and libc++, nor a `std::function` that stores a small callable with libc++ and Microsoft's.
+  `event_system.md` said that every heap-backed member is valid. Hold these behind a `std::shared_ptr` or a
+  `std::unique_ptr`. The table is in `readme/4_qb_core/messaging.md`.
 
 - **A protocol's constructor keeps its component and touches nothing of it: `AProtocol` and the protocols page say
   so.** A component that names its protocol `Protocol` has it constructed by its own base class while the component is

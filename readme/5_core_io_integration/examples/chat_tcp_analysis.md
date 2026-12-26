@@ -179,7 +179,7 @@ pipe<char>& pipe<char>::put<chat::Message>(const chat::Message& msg) {
 > member may hold no pointer into its own storage; a *short* `std::string` on libstdc++ holds
 > exactly that, because `_M_p` addresses its own inline buffer. libc++ recomputes `data()` from
 > `this`, which is why the by-value form was invisible on macOS and corrupted on Linux.
-> <!-- src: qb/src/qb/core/Actor.h:1085-1094 -->
+> <!-- src: qb/src/qb/core/Actor.h:1085-1096 -->
 > It was not hypothetical here: `ChatRoomActor` runs on core 3 and the two `ServerActor`s on core 1
 > (`examples/05-services/01-tcp-chat/server/main.cpp:72`, `:78`), and `ChatRoomActor::sendToSession()` does
 > `push<SendMessageEvent>(server_id)` (`examples/05-services/01-tcp-chat/server/ChatRoomActor.cpp:161`) — so
@@ -196,7 +196,7 @@ pipe<char>& pipe<char>::put<chat::Message>(const chat::Message& msg) {
 > before relocating an event cross-core the engine scans it for a pointer into its own storage and
 > aborts with a diagnostic; the check is compiled out under `NDEBUG`, and on libc++ there is no
 > self-pointer for it to find, which is precisely why a macOS-only workflow never saw it.
-> <!-- src: qb/src/qb/core/Actor.h:1095-1098 -->
+> <!-- src: qb/src/qb/core/Actor.h:1097-1100 -->
 
 ## Server walkthrough
 
@@ -557,7 +557,7 @@ The connect deadline (`CONNECT_TIMEOUT`) and the reconnect delay (`RECONNECT_DEL
 > (`qb/src/qb/core/Actor.h:870-873`), so on a destroyed actor the guard *is* the use-after-free.
 >
 > `spawn` registers the coroutine in the actor's cancellation scope
-> (`qb/src/qb/core/Actor.h:1538-1539`), and `Actor::kill()` cancels that scope
+> (`qb/src/qb/core/Actor.h:1540-1541`), and `Actor::kill()` cancels that scope
 > (`qb/src/qb/core/Actor.cpp:827-847`), so the wait simply stops existing. Note that this is not a
 > search-and-replace: a coroutine may not touch actor state after a `co_await`, so the body captures
 > only the delay, by value, and everything that reads `_should_reconnect` or calls `connect()` moved

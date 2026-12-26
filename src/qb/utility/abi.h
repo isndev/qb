@@ -85,8 +85,8 @@
  * Deliberately **excluded**, each for a reason that must be re-argued before it changes:
  *
  * - **`NDEBUG`** — selects **no** layout of a record qb declares, nor do `_DEBUG`, `DEBUG` and the optimizer's level. Under MSVC `_DEBUG` also
- *   picks the debug standard library (`_ITERATOR_DEBUG_LEVEL` 2), whose containers, and a qb record holding one, are laid out otherwise, and
- *   that library's `#pragma detect_mismatch` makes the linker refuse the mix (LNK2038). Two guards hold qb's part, one reads, one measures:
+ *   picks the debug standard library (`_ITERATOR_DEBUG_LEVEL` 2), whose containers, and a qb record holding one, are laid out otherwise;
+ *   qb's build sets level 0, and the linker refuses a mix (LNK2038). Two guards hold qb's part, one reads, one measures:
  *   `qb/scripts/check-abi-macro-split.py` refuses each line of qb's headers a build-mode conditional compiles that no pinned reason answers;
  *   ctest `qb-core-test-unit-abi-layout-modes` (clang) compares every record one TU lays out in seven modes, each body of qb's headers holding
  *   storage laid out but those listed (no vtable), and what a class or alias template names with defaults left out. Neither holds a width in a
@@ -122,7 +122,8 @@
  *   `defined(QB_ENABLE_UDS)`, so it cannot differ between two translation units. Verified:
  *   `-DQB_ENABLE_UDS=0` leaves `sizeof(qb::io::endpoint)` at 108.
  * - **Standard-library hardening / debug modes** (`_GLIBCXX_DEBUG`, `_LIBCPP_HARDENING_MODE`, …)
- *   — real ABI axes, but not qb's to arbitrate; the standard libraries carry their own ABI tags.
+ *   — real ABI axes, but not qb's to arbitrate; the standard libraries carry their own ABI tags. Microsoft's
+ *   `_ITERATOR_DEBUG_LEVEL` is refused at compile time instead, below: a DLL's import library carries no tag.
  * - **Architecture, pointer size, target triple** — the linker already refuses those.
  *
  * @author qb - C++ Actor Framework
@@ -149,6 +150,17 @@
 // any qb dependency (it is the *source* of two of the values it fingerprints, not a consumer
 // of them). <version> is macros only and is what advertises __cpp_lib_jthread.
 #include <version>
+
+// Microsoft's library: a source compiled at another _ITERATOR_DEBUG_LEVEL than qb lays every container out otherwise.
+// The linker compares objects and static libraries (LNK2038); an import library carries no level, so a mix through a
+// DLL links without a word. Refused here, where every source that reads qb passes. QB_MSVC_ITERATOR_DEBUG comes with
+// the targets of a qb configured with QB_ENABLE_MSVC_ITERATOR_DEBUG=ON.
+#if defined(_MSC_VER) && !defined(QB_MSVC_ITERATOR_DEBUG)
+#include <iosfwd>                                                // the level, which <version> does not define
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0 // abi-lint: allow 6b1358f06199 it refuses the source
+#error "qb is built with _ITERATOR_DEBUG_LEVEL=0 and this source is not: pass it, or set QB_ENABLE_MSVC_ITERATOR_DEBUG for qb"
+#endif
+#endif
 
 // ---------------------------------------------------------------------------------------------
 // Axis values. Each is derived here, once, from the raw knob -- and qb's own switch is then
