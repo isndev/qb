@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""check-header-linkage.py — no shipped header may define a STRONG EXTERNAL symbol.
+"""check-header-linkage.py — no shipped header may define a STRONG EXTERNAL symbol, nor open an unnamed namespace.
 
 WHY THIS EXISTS
 ---------------
@@ -37,7 +37,7 @@ WHAT IT FORBIDS  (at NAMESPACE scope, in a scanned header)
 ----------------------------------------------------------
   FUNC-DEF   a function definition that is not a template, not `inline` (nor `QB_MSVC_FORCEINLINE` or
              `QB_GNU_ALWAYS_INLINE`, which each spell it), not `constexpr`/`consteval`, not `static`,
-             and not in an anonymous namespace.
+             and not in an unnamed namespace (ANON-NS says that one, once).
              Includes an explicit *specialization* -- `template <> void f<int>() {}` is NOT
              implicitly inline and duplicates exactly like a plain function.
   VAR-DEF    a variable definition with external linkage: not `inline`, not `const`/
@@ -48,6 +48,12 @@ WHAT IT FORBIDS  (at NAMESPACE scope, in a scanned header)
              defined out of class `const` but not `inline` (`const int C::k = 5;`): `const`
              gives internal linkage to a namespace variable only (Huly QB-1246: the guard said OK
              over a strong `C::k`).
+  ANON-NS    an unnamed namespace. What it holds links, one COPY PER INCLUDING TU, each another
+             entity: an inline function or a template of the header that names one is then a
+             different definition in every translation unit, which the one-definition rule forbids
+             and no linker reports. Eight helpers of qbm-pgsql's commands.h were so, reached by
+             every program that includes the module (Huly QB-1284). A named `detail` namespace and
+             `inline` are the form.
 
 Class scope needs no separate rule for what a class DEFINES: an in-class member function
 definition is implicitly `inline`, and the two class-scope shapes that DO emit a strong symbol
@@ -90,10 +96,8 @@ WHAT IT DELIBERATELY ALLOWS
   * `inline` -- it makes the link succeed. It does NOT make the entity single: N inline
     definitions is the identity-duplication class this release spent a step fixing
     (qb/utility/abi.h). Linkable is the bar this check enforces; single is a separate one.
-  * anonymous namespaces and namespace-scope `static` -- internal linkage, so no duplicate
-    symbol, but one COPY PER INCLUDING TU. That is a known finding (8 helpers in
-    qbm/pgsql commands.h, reached by every consumer TU); it is a live, pre-existing finding
-    and turning it into a gate failure here would be a different change than this one.
+  * namespace-scope `static` -- internal linkage, so no duplicate symbol, but one COPY PER
+    INCLUDING TU, as in an unnamed namespace.
   * an explicit INSTANTIATION definition -- `template int f<int>(int);`. This was a rule
     here until it was measured and was WRONG: an explicit instantiation is still a template
     instantiation and is emitted COMDAT/weak, so it does not duplicate. Two TUs including a
@@ -542,7 +546,10 @@ def scan(path: str):
                 if not is_template and not SAFE_FUNC.search(h.split("(")[0]):
                     findings.append((line_of(head_start, i), "FUNC-DEF", h[:160]))
             cls = (*class_head(head), i) if kind == "CLASS" else None
-            stack.append((kind, head_start, kind == "NS" and bool(ANON_NS.search(norm(head))), cls))
+            unnamed = kind == "NS" and bool(ANON_NS.search(norm(head)))
+            if unnamed and not in_anonymous():
+                findings.append((line_of(head_start, i), "ANON-NS", norm(head)))
+            stack.append((kind, head_start, unnamed, cls))
             head_start = i + 1
         elif paren == 0 and c == "}":
             if stack:
@@ -747,11 +754,17 @@ def main() -> int:
         for f in findings:
             print(f)
         print(f"\n{len(findings)} finding(s). See {os.path.basename(__file__)}.")
-        if any("[THREAD-WRAP]" not in f for f in findings):
+        if any("-DEF]" in f for f in findings):
             print(
                 "A non-template, non-inline definition in a header reached by both the archive and a "
                 "consumer TU is a duplicate symbol at the consumer's link. Move it to a .cpp, or make it a "
                 "template / `inline`."
+            )
+        if any("[ANON-NS]" in f for f in findings):
+            print(
+                "An unnamed namespace in a header gives each including TU its own copy of what it holds, and "
+                "an inline function or a template that names one is another definition in each. Name the "
+                "namespace (`detail`) and make its functions `inline`."
             )
         if any("[THREAD-WRAP]" in f for f in findings):
             print(
@@ -765,7 +778,7 @@ def main() -> int:
     print(
         f"OK — {total_headers} headers, {total_constructs} namespace-scope constructs classified, "
         f"{total_wraps} thread-local member(s) paired with an inline definition; "
-        f"0 strong external definitions, 0 thread wrappers named before their definition."
+        f"0 strong external definitions, 0 unnamed namespaces, 0 thread wrappers named before their definition."
     )
     return 0
 
