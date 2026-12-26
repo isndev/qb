@@ -240,7 +240,7 @@ struct session_registry {
         if constexpr (inactivity_name_::names_a_timer_t<_Session>::value) {
             static_assert(inactivity_name_::usable_t<_Session>::value,
                           "inactivity_timer_t must name a public base of the session that is a with_timeout, or has exactly one: "
-                          "the timer io_handler::extractSession() stops");
+                          "the timer io_handler stops when the session leaves it, extracted or outliving its server");
             if constexpr (inactivity_name_::usable_t<_Session>::value) // refused above: its message the only error
                 inactivity_name_::as_timer(static_cast<typename _Session::inactivity_timer_t &>(session)).setTimeout(qb::duration::zero());
         } else if constexpr (std::is_base_of_v<with_timeout<_Session>, _Session>) {

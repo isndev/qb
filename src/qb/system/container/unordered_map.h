@@ -58,7 +58,8 @@ namespace qb {
  *
  * This is a type alias for ska::flat_hash_map which provides better performance
  * characteristics than std::unordered_map for many use cases (open addressing, robin hood hashing). A value's
- * destructor must not reach the map: an erase, clear() or ~map() destroys it in a slot still counted (Huly QB-1284).
+ * destructor may use the map in clear() and in the erase of one value, and read it in the erase of a range, when neither it
+ * nor the value's move throws and a value moved from leaves it nothing to do; any other must not reach it (Huly QB-1284).
  *
  * @tparam K The key type
  * @tparam V The value type
