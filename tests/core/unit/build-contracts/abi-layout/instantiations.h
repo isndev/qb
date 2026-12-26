@@ -318,6 +318,7 @@ inline constexpr std::size_t laid_out[] = {
     sizeof(qb::nth_type<1, int, char>),
     sizeof(qb::index_builder<1, qb::indexes_tuple<>>),
     sizeof(qb::io::async::detail::is_task<qb::io::async::task<int>>),
+    sizeof(qb::io::async::detail::made_by_call<int>),
     // A refused deduction asks the hidden friends, or a final class's own component by name.
     sizeof(qb::detail::hidden_place<final_client_stub>),
     sizeof(qb::detail::found_hidden<input_stub, qb::io::async::output>),
@@ -493,6 +494,7 @@ template class qb::router::memh<qb::Event>::EventResolver<qb_abi_reach::event_st
 template struct qb::batcher<int>::state;
 template struct qb::dedup_map<int, int>::unnamed;
 template struct qb::detail::watch_peers<int, int>::entry;
+template struct qb::detail::watcher_table<int, int, qb::unordered_map>::batch;
 template struct qb::detail::hidden_place<qb_abi_reach::input_stub>::type;
 template struct qb::io::async::cancellable_operation<int>::shared_state;
 template struct qb::io::async::cancellable_operation<int>::awaiter;

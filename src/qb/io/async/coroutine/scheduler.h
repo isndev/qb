@@ -74,6 +74,8 @@ QB_EV_CONFIG_H=<qb/ev/ev_config.h> definition, or the include directory carrying
 namespace qb::io::async {
 
 class CoroutineScheduler;
+template <typename T>
+class channel;
 
 namespace detail {
 /**

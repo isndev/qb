@@ -19,6 +19,7 @@
 # mode; scripts/abi-layout-floors.py fails on a line no configuration judges. A variable template with a default
 # template argument is refused, by name; a function template's is not held (a function has no layout here: a record its
 # default makes it return is compared only where the unit lays that record out).
+qb/core/DeathWatch.h qb::detail::watcher_table qb::detail::watcher_table<int,int,qb::unordered_map>
 qb/core/detail/ordered_table.h qb::detail::ordered_table qb::detail::ordered_table<int,int>
 qb/io/async.h qb::io::use::input qb::io::use<qb_abi_reach::input_stub>::input<>
 qb/io/async.h qb::io::use::io qb::io::use<qb_abi_reach::io_stub>::io<>
@@ -27,6 +28,7 @@ qb/io/async.h qb::io::use::quic::client qb::io::use<qb_abi_reach::quic_void_clie
 qb/io/async.h qb::io::use::quic::connector qb::io::use<qb_abi_reach::quic_void_connector_stub>::quic::connector<>
 qb/io/async.h qb::io::use::tcp::client qb::io::use<qb_abi_reach::tcp_client_stub>::tcp::client<>
 qb/io/async.h qb::io::use::tcp::ssl::client qb::io::use<qb_abi_reach::tcp_client_stub>::tcp::ssl::client<> ssl=ON
+qb/io/async/coroutine/task.h qb::io::async::detail::made_by_call qb::io::async::detail::made_by_call<int>
 qb/io/async/coroutine/task.h qb::io::async::task qb::io::async::task<>
 qb/io/async/destructible.h qb::io::async::detail::class_named_to_io qb::io::async::detail::class_named_to_io<int>
 qb/io/async/event/signal.h qb::io::async::event::signal qb::io::async::event::signal<>
