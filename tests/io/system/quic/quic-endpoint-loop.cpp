@@ -1081,8 +1081,10 @@ TEST(QuicStreamLimit, NothingOfAConnectionIsToldAfterItsClose) {
 
 namespace quic_endpoint_loop_pacing_test {
 
-/// Whether the library's pacer keeps back something `backend` has to send, after a drain of its packets: its next deadline is
-/// then a pacing instant, a fraction of the round trip away. A loss timer, what is left once all went, is more than one.
+/// Whether the library's pacer may keep back something `backend` has to send, after a drain of its packets: its next deadline
+/// is then a pacing instant, a fraction of the round trip away. A loss timer, what is left once all went, is more than one
+/// from the packet it follows: near too when the thread stopped since that packet left. So `false` says all went; `true` is
+/// no attempt, made again.
 inline bool
 holds_back(qb::io::quic::backend &backend) {
     return backend.next_timeout() <= std::chrono::steady_clock::now() + std::chrono::microseconds(backend.current_stats().smoothed_rtt_us);
@@ -1206,8 +1208,8 @@ TEST(QuicStreamLimit, AConnectionItsPeerClosedAtOnceReadsNoCreditAtItsConnected)
  *        before each pass until the client measured one -- 50 ms a pass at first --, then runs at once; the client reads
  *        one datagram a pass, so it acknowledges the first of its server's flight before it reads the last, which
  *        completes its handshake within the hold. A host too slow for that gets a longer round trip, hence a longer
- *        hold, up to four attempts; one in the shape is required. What the client reads of its pacer in its `connected`,
- *        which the cases around go by, is each time what its server is told.
+ *        hold, up to four attempts; one in the shape is required. What the cases around go by holds each time: a client that
+ *        reads no hold in its `connected` has its server told of the connection.
  */
 TEST(QuicStreamLimit, AServerIsToldTheCloseAloneOfAClientThatLeavesWhileItsLastFlightIsHeld) {
     namespace t = quic_endpoint_loop_limit_test;
@@ -1239,7 +1241,7 @@ TEST(QuicStreamLimit, AServerIsToldTheCloseAloneOfAClientThatLeavesWhileItsLastF
         EXPECT_EQ(t::spelled(client.told), "connected 0");
         std::cout << "[  LIMIT   ] a round trip of " << measured->count() / 1000000 << " ms: the server was told " << t::spelled(server.told)
                   << ", then the close, code " << server.closed[0].error_code << '\n';
-        EXPECT_EQ(client.held, server.at_connected.empty()) << "what the client read of its pacer is not what its server was told";
+        EXPECT_TRUE(client.held || !server.at_connected.empty()) << "the client read that all went, and its server was told no connected";
         if (server.at_connected.empty()) {
             ++alone;
             ASSERT_EQ(server.closed.size(), 1u);
