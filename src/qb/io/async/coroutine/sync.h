@@ -162,11 +162,11 @@ public:
         QB_NOINLINE bool
         await_suspend(std::coroutine_handle<Promise> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
-            node.wait.foreign.prepare(h);
-            node.wait.handle = h;
-            _sem_alive       = sem.park_alive();
-            _parked          = true;
-            sem._waiters.push_back(&node);
+            node.wait.start(h, [this] {
+                _sem_alive = sem.park_alive();
+                sem._waiters.push_back(&node);
+                _parked = true;
+            });
             return true;
         }
 
@@ -239,11 +239,11 @@ public:
         QB_NOINLINE bool
         await_suspend(std::coroutine_handle<Promise> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
-            node.wait.foreign.prepare(h);
-            node.wait.handle = h;
-            _sem_alive       = sem.park_alive();
-            _parked          = true;
-            sem._waiters.push_back(&node);
+            node.wait.start(h, [this] {
+                _sem_alive = sem.park_alive();
+                sem._waiters.push_back(&node);
+                _parked = true;
+            });
             // `cancel()` fires on_token_cancelled: unless a permit came first, it retracts the node so release() will
             // not hand it a permit, and wakes the coroutine, which throws `cancelled_error`.
             (void) token.link(_hook);
@@ -516,10 +516,10 @@ public:
         bool
         await_suspend(std::coroutine_handle<Promise> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
-            _parked.foreign.prepare(h);
-            _mtx_alive     = mtx.park_alive();
-            _parked.handle = h;
-            mtx._waiters.push_back(&_parked);
+            _parked.start(h, [this] {
+                _mtx_alive = mtx.park_alive();
+                mtx._waiters.push_back(&_parked);
+            });
             return true;
         }
 
@@ -759,10 +759,10 @@ public:
         bool
         await_suspend(std::coroutine_handle<Promise> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
-            _parked.foreign.prepare(h);
-            _rw_alive      = rw.park_alive();
-            _parked.handle = h;
-            rw._read_waiters.push_back(&_parked);
+            _parked.start(h, [this] {
+                _rw_alive = rw.park_alive();
+                rw._read_waiters.push_back(&_parked);
+            });
             return true;
         }
 
@@ -820,10 +820,10 @@ public:
         bool
         await_suspend(std::coroutine_handle<Promise> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
-            _parked.foreign.prepare(h);
-            _rw_alive      = rw.park_alive();
-            _parked.handle = h;
-            rw._write_waiters.push_back(&_parked);
+            _parked.start(h, [this] {
+                _rw_alive = rw.park_alive();
+                rw._write_waiters.push_back(&_parked);
+            });
             return true;
         }
 
@@ -1082,19 +1082,18 @@ public:
         bool
         await_suspend(std::coroutine_handle<Promise> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
-            _parked.foreign.prepare(h);
             // Help users spot barriers that were not reset
             // between phases — an unexpected await after all arrivals have
             // happened is almost always a missing `reset()`.
             if (b._remaining == 0) {
-                _parked.handle = h;
-                _parked.wake();
+                _parked.start(h, [this] { _parked.wake(); });
                 return true;
             }
 
-            _b_alive       = b.park_alive();
-            _parked.handle = h;
-            b._waiters.push_back(&_parked);
+            _parked.start(h, [this] {
+                _b_alive = b.park_alive();
+                b._waiters.push_back(&_parked);
+            });
 
             if (--b._remaining == 0) {
                 for (auto *waiter : b._waiters)
@@ -1255,17 +1254,16 @@ public:
         bool
         await_suspend(std::coroutine_handle<Promise> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
-            _parked.foreign.prepare(h);
-            if (_ev._signaled) {
-                if (_ev._auto_reset)
-                    _ev._signaled = false;
-                _parked.handle = h;
-                _parked.wake();
-            } else {
-                _ev_alive      = _ev.park_alive();
-                _parked.handle = h;
-                _ev._waiters.push_back(&_parked);
-            }
+            _parked.start(h, [this] {
+                if (_ev._signaled) {
+                    if (_ev._auto_reset)
+                        _ev._signaled = false;
+                    _parked.wake();
+                } else {
+                    _ev_alive = _ev.park_alive();
+                    _ev._waiters.push_back(&_parked);
+                }
+            });
             return true;
         }
 
@@ -1450,14 +1448,14 @@ public:
         bool
         await_suspend(std::coroutine_handle<Promise> h) {
             detail::track_suspension(h.address(), qb_suspension_kind);
-            _parked.foreign.prepare(h);
-            _parked.handle = h;
-            if (_latch._count == 0)
-                _parked.wake();
-            else {
-                _latch_alive = _latch.park_alive();
-                _latch._waiters.push_back(&_parked);
-            }
+            _parked.start(h, [this] {
+                if (_latch._count == 0)
+                    _parked.wake();
+                else {
+                    _latch_alive = _latch.park_alive();
+                    _latch._waiters.push_back(&_parked);
+                }
+            });
             return true;
         }
         void

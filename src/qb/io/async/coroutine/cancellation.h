@@ -907,9 +907,8 @@ public:
         QB_GNU_ALWAYS_INLINE bool
         await_suspend(std::coroutine_handle<Promise> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-            _foreign.prepare(h);
+            _foreign.start(h, [this] { state->runner_handle = coro_scheduler().spawn_tracked(task_runner({state, state->runner_handle})); });
             state->continuation.handle = h;
-            state->runner_handle       = coro_scheduler().spawn_tracked(task_runner({state, state->runner_handle}));
             if (throw_on_cancel) // the cancel wake-up goes through on_token_cancelled
                 (void) token.link(_hook);
             return true;
@@ -1061,9 +1060,8 @@ public:
         QB_GNU_ALWAYS_INLINE bool
         await_suspend(std::coroutine_handle<Promise> h) {
             ::qb::io::async::detail::track_suspension(h.address(), qb_suspension_kind);
-            _foreign.prepare(h);
+            _foreign.start(h, [this] { state->runner_handle = coro_scheduler().spawn_tracked(task_runner({state, state->runner_handle})); });
             state->continuation.handle = h;
-            state->runner_handle       = coro_scheduler().spawn_tracked(task_runner({state, state->runner_handle}));
             if (throw_on_cancel) // the cancel wake-up goes through on_token_cancelled
                 (void) token.link(_hook);
             return true;
