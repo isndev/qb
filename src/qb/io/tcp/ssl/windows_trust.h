@@ -49,8 +49,8 @@ namespace qb::io::ssl::detail {
  *          - a peer that sent more certificates than the connection takes (SSL_get_max_cert_list()) is not shown to Windows;
  *          - only a peer is judged, never the chain OpenSSL builds for a certificate of this side.
  *
- *          Where `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, what it names is trusted and nothing else. A search the
- *          program gave the store itself (X509_STORE_set_get_issuer()) is left as it is.
+ *          Where `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, Windows is not asked. A search the program gave the store
+ *          itself (X509_STORE_set_get_issuer()) is left as it is.
  * @return What SSL_CTX_set_default_verify_paths() answers.
  */
 #ifdef _WIN32

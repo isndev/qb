@@ -2734,7 +2734,7 @@ public:
      *       Messages exceeding this size will cause the protocol to be marked as invalid
      *       and trigger a disconnection with `reason = -2` (Message too large).
      *
-     * @note **Default:** The default value is `QB_MAX_MESSAGE_SIZE` (10MB by default).
+     * @note **Default:** The default value is `QB_MAX_MESSAGE_SIZE` (100 MiB unless the build defines it).
      *       This can be changed at runtime via `set_max_message_size()`.
      *
      * @note **Example Usage:**
@@ -5555,7 +5555,7 @@ public:
      *       Messages exceeding this size will cause the protocol to be marked as invalid
      *       and trigger a disconnection with `reason = -2` (Message too large).
      *
-     * @note **Default:** The default value is `QB_MAX_MESSAGE_SIZE` (10MB by default).
+     * @note **Default:** The default value is `QB_MAX_MESSAGE_SIZE` (100 MiB unless the build defines it).
      *       This can be changed at runtime via `set_max_message_size()`.
      *
      * @note **Example Usage:**

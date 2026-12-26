@@ -526,7 +526,7 @@ Windows' store `ROOT`, and verifies as it does everywhere. The limits Windows ke
 it may sign for, the date it stops -- are applied by Windows.
 
 - **Your own authorities answer first.** A chain that leads to one of them is verified as before, and Windows is not
-  asked. Where `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, what it names is trusted and nothing else.
+  asked. Where `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, Windows is not asked at all.
 - **`trust(file)` adds, on every system.** `Context::client().trust("ca.pem")` trusts that file and the system's
   authorities. Until 3.4 it trusted the file alone on Windows, because OpenSSL's default locations are empty there: **a
   program that names its own authority accepts more servers on Windows than it did**, those Windows trusts, as it always
@@ -541,7 +541,7 @@ it may sign for, the date it stops -- are applied by Windows.
 
   Without its `verify()` such a context verifies nothing. `Context::server(cert, key).trust("clients.pem")` trusts that
   file alone too, and so does a raw `SSL_CTX` given that file and nothing else. A QUIC client names no file of its own:
-  `SSL_CERT_FILE` names it, for the whole process, and is trusted alone.
+  `SSL_CERT_FILE` names it, for the whole process, and Windows is then not asked.
 - **OpenSSL's own call finds nothing on Windows, as before.** qb adds nothing to a raw `SSL_CTX` that you load with
   `SSL_CTX_set_default_verify_paths()`: `Context::adopt(raw).trust_system()` is the call that also asks Windows.
 - **A server that calls `trust_system()` and asks its clients for a certificate** now accepts, on Windows, a client that
