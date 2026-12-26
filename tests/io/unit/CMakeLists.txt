@@ -161,8 +161,11 @@ qb_add_test(MODULE qb-io TIER unit NAME crypto-random-refill
 # through the allocator OpenSSL is given before it allocates, and the program's, through the replaced global allocation
 # functions (tests/shared/qb_test_global_allocation.h). Alone in its binary: it owns both allocators. Where a sanitizer's
 # runtime keeps the global forms, or MSVC's Debug standard library allocates in noexcept members, the cases that refuse
-# the program's allocations is compiled out; the two that refuse OpenSSL's run everywhere.
-qb_add_test(MODULE qb-io TIER unit NAME crypto-refused-allocation SOURCES crypto/crypto-refused-allocation.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl)
+# the program's allocations is compiled out; the two that refuse OpenSSL's run everywhere. TIMEOUT: a call of OpenSSL 3.0
+# makes some 2500 allocations (its PEM decoder), and a signature is made again for each -- 37 s on a hosted runner, over the
+# 60 s of the tier under ThreadSanitizer.
+qb_add_test(MODULE qb-io TIER unit NAME crypto-refused-allocation SOURCES crypto/crypto-refused-allocation.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl
+            TIMEOUT 300)
 
 # --- compression (zlib gzip/deflate, link-gated on QB_HAS_COMPRESSION) ---
 qb_add_test(MODULE qb-io TIER unit NAME compression-codec SOURCES compression/compression-codec.cpp DEPENDS ${PROJECT_NAME} REQUIRES compression)
