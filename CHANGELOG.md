@@ -1692,6 +1692,13 @@ policy.
   `qb-io-test-unit-global-allocation` holds the header to its twenty forms, to the size each allocation asks for, to
   the alignment of the aligned ones and to the standard library's own allocations.
 
+- **A test weighs what an object holds through the header that replaces the global allocation functions (Huly
+  QB-1280).** A binary that defines `QB_TEST_GLOBAL_ALLOCATION_LIVE` before it includes
+  `tests/shared/qb_test_global_allocation.h` reads `qb::test::global_allocation::live()`: the octets of every block
+  the program holds, each at what its allocator gave it, whichever thread made it. A binary that does not measures no
+  block. Held by `qb-io-test-unit-global-allocation`: a block of each of the eight allocating forms is counted while it
+  is held and no longer once it is given back, and a refused allocation is not counted.
+
 - **A `CoroutineScheduler` destroys the coroutines it owns when it is destroyed, and abandons them only in the
   orders where it cannot (Huly QB-1246).** Each spawned root goes with its chain down to the awaiter parked on a
   watcher, whose destructor stops it, then the frames queued and the frames completed, sixteen passes at most. It is

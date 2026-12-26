@@ -20,7 +20,8 @@
  * and a replaced one gave back, is an alloc-dealloc mismatch. Refused, a throwing form throws std::bad_alloc and a
  * nothrow one returns nullptr. The allocations the standard library makes itself come through it too: the temporary
  * buffer of std::stable_sort() (the nothrow new; GoogleTest's sort of a suite's cases took that path), and an
- * over-aligned type's new-expressions and std::allocator (the aligned forms).
+ * over-aligned type's new-expressions and std::allocator (the aligned forms). And live(), which the header gives a binary
+ * that defines QB_TEST_GLOBAL_ALLOCATION_LIVE (Huly QB-1280): what a block of each form holds, counted while it is held.
  *
  * Alone in its binary, and registered only where a program can replace the forms: where a sanitizer's runtime defines
  * them all, the header replaces none -- the static_assert below holds that registration gate and the header's to the
@@ -39,6 +40,7 @@
 
 #include <gtest/gtest.h>
 
+#define QB_TEST_GLOBAL_ALLOCATION_LIVE // live(), asserted below
 #include "qb_test_global_allocation.h" // the replacement under test: admit() below watches it
 
 static_assert(qb::test::global_allocation::replaced,
@@ -128,7 +130,8 @@ using global_allocation_test::seen_of;
  * @test Each of the eight allocating forms reaches admit() once, with the size asked for, and gives a block of that size
  *       -- an aligned one at its alignment --, which a release of its family gives back
  * @brief Each block is written whole (AddressSanitizer reads a shorter one), and given back by the release paired with
- *        its form: the plain, nothrow and sized ones, the aligned ones with and without a size.
+ *        its form: the plain, nothrow and sized ones, the aligned ones with and without a size. live() counts it at its
+ *        size at least while it is held, and no longer once it is given back.
  */
 TEST(GlobalAllocation, EachAllocatingFormIsShownToAdmitWithItsSize) {
     struct Form {
@@ -159,15 +162,20 @@ TEST(GlobalAllocation, EachAllocatingFormIsShownToAdmitWithItsSize) {
 #endif
     };
     for (Form const &form : forms) {
-        const auto seen = seen_of(form.allocate);
+        const auto before = qb::test::global_allocation::live();
+        const auto seen   = seen_of(form.allocate);
+        const auto held   = qb::test::global_allocation::live() - before;
         EXPECT_EQ(seen.admitted, 1u) << form.name << ": the allocation was not shown to admit() once";
         EXPECT_EQ(seen.size, form.size) << form.name;
         ASSERT_NE(seen.block, nullptr) << form.name;
         if (form.over_aligned) {
             EXPECT_TRUE(aligned(seen.block)) << form.name << ": the block is not at its alignment";
         }
+        EXPECT_GE(held, form.size) << form.name << ": live() does not count the block";
+        EXPECT_LT(held, form.size + 2 * global_allocation_test::kAlign) << form.name << ": live() counts more than the block";
         std::memset(seen.block, kFill, form.size);
         form.release(seen.block);
+        EXPECT_EQ(qb::test::global_allocation::live(), before) << form.name << ": live() still counts a block given back";
     }
 }
 
@@ -185,6 +193,7 @@ TEST(GlobalAllocation, ARefusedAllocationThrowsFromAThrowingFormAndIsNullFromANo
     bool        threw[4]    = {};
     void       *returned[4] = {&threw[0], &threw[0], &threw[0], &threw[0]};
     std::size_t shown       = 0;
+    const auto  held        = qb::test::global_allocation::live();
     {
         global_allocation_test::Watch refusing{true};
         for (std::size_t i = 0; i < 4; ++i) {
@@ -201,6 +210,7 @@ TEST(GlobalAllocation, ARefusedAllocationThrowsFromAThrowingFormAndIsNullFromANo
         shown       = global_allocation_test::admitted;
     }
     EXPECT_EQ(shown, 8u) << "each refused allocation is shown to admit() once";
+    EXPECT_EQ(qb::test::global_allocation::live(), held) << "live() counts an allocation that was refused";
     for (std::size_t i = 0; i < 4; ++i) {
         EXPECT_TRUE(threw[i]) << "throwing form " << i << " did not throw std::bad_alloc";
         EXPECT_EQ(returned[i], nullptr) << "nothrow form " << i << " returned a block";

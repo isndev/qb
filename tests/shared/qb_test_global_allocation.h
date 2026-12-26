@@ -40,6 +40,11 @@
  * one. It may count the allocations or their bytes, fail the n-th, record a size; it must not allocate. On the include
  * path of every test qb_add_test() builds -- qb's own and a module's -- through qb-test-main (cmake/qbTestMain.cmake):
  * `#include "qb_test_global_allocation.h"`.
+ *
+ * A test that weighs what an object holds, rather than what it asks for, defines QB_TEST_GLOBAL_ALLOCATION_LIVE before
+ * it includes the header: qb::test::global_allocation::live() is then the octets of every block the program holds, each
+ * at what its allocator gave it (its usable size), whichever thread made it (Huly QB-1280). Without the macro no block
+ * is measured.
  */
 
 #ifndef QB_TESTS_SHARED_QB_TEST_GLOBAL_ALLOCATION_H
@@ -49,7 +54,15 @@
 #include <cstdlib>
 #include <new>
 #if defined(_WIN32)
-#include <malloc.h> // _aligned_malloc(), _aligned_free()
+#include <malloc.h> // _aligned_malloc(), _aligned_free(), _msize(), _aligned_msize()
+#endif
+#if defined(QB_TEST_GLOBAL_ALLOCATION_LIVE)
+#include <atomic>
+#if defined(__APPLE__)
+#include <malloc/malloc.h> // malloc_size()
+#elif !defined(_WIN32)
+#include <malloc.h> // malloc_usable_size()
+#endif
 #endif
 
 #if defined(__clang__) && !defined(__APPLE__) && defined(__has_feature)
@@ -73,9 +86,46 @@ bool admit(std::size_t size) noexcept;
 
 namespace detail {
 
+/// How a block came: from malloc(), or from the aligned family at the alignment asked for.
+inline constexpr std::size_t unaligned = 0;
+
+#if defined(QB_TEST_GLOBAL_ALLOCATION_LIVE)
+inline std::atomic<std::size_t> live_octets{0};
+
+inline std::size_t
+usable_size(void *const block, [[maybe_unused]] std::size_t const alignment) noexcept {
+#if defined(__APPLE__)
+    return ::malloc_size(block);
+#elif defined(_WIN32)
+    return alignment == unaligned ? ::_msize(block) : ::_aligned_msize(block, alignment, 0);
+#else
+    return ::malloc_usable_size(block);
+#endif
+}
+#endif
+
+/// Counts @p block, just made at @p alignment, among the live ones when the binary asked for live(), and returns it.
+inline void *
+made(void *const block, [[maybe_unused]] std::size_t const alignment) noexcept {
+#if defined(QB_TEST_GLOBAL_ALLOCATION_LIVE)
+    if (block != nullptr)
+        live_octets.fetch_add(usable_size(block, alignment), std::memory_order_relaxed);
+#endif
+    return block;
+}
+
+/// Counts @p block, about to be given back, no longer.
+inline void
+gone([[maybe_unused]] void *const block, [[maybe_unused]] std::size_t const alignment) noexcept {
+#if defined(QB_TEST_GLOBAL_ALLOCATION_LIVE)
+    if (block != nullptr)
+        live_octets.fetch_sub(usable_size(block, alignment), std::memory_order_relaxed);
+#endif
+}
+
 inline void *
 take(std::size_t const size) noexcept {
-    return admit(size) ? std::malloc(size == 0 ? 1 : size) : nullptr;
+    return admit(size) ? made(std::malloc(size == 0 ? 1 : size), unaligned) : nullptr;
 }
 
 inline void *
@@ -84,12 +134,12 @@ take_aligned(std::size_t const size, std::align_val_t const alignment) noexcept 
         return nullptr;
     const auto align = static_cast<std::size_t>(alignment);
 #if defined(_WIN32)
-    return _aligned_malloc(size == 0 ? 1 : size, align);
+    return made(_aligned_malloc(size == 0 ? 1 : size, align), align);
 #else
     void *block = nullptr;
     if (::posix_memalign(&block, align < sizeof(void *) ? sizeof(void *) : align, size == 0 ? 1 : size) != 0)
         return nullptr;
-    return block;
+    return made(block, align);
 #endif
 }
 
@@ -108,11 +158,13 @@ or_throw(void *const block) {
 #endif
 inline void
 give_back(void *const block) noexcept {
+    gone(block, unaligned);
     std::free(block);
 }
 
 inline void
-give_back_aligned(void *const block) noexcept {
+give_back_aligned(void *const block, std::align_val_t const alignment) noexcept {
+    gone(block, static_cast<std::size_t>(alignment));
 #if defined(_WIN32)
     _aligned_free(block);
 #else
@@ -124,6 +176,15 @@ give_back_aligned(void *const block) noexcept {
 #endif
 
 } // namespace detail
+
+#if defined(QB_TEST_GLOBAL_ALLOCATION_LIVE)
+/// The octets of the blocks the program holds now, each at its usable size: what a replaced form made and none gave back.
+/// 0 where nothing is replaced (`replaced`).
+[[nodiscard]] inline std::size_t
+live() noexcept {
+    return detail::live_octets.load(std::memory_order_relaxed);
+}
+#endif
 
 } // namespace qb::test::global_allocation
 
@@ -185,28 +246,28 @@ operator delete[](void *block, std::nothrow_t const &) noexcept {
     qb::test::global_allocation::detail::give_back(block);
 }
 void
-operator delete(void *block, std::align_val_t) noexcept {
-    qb::test::global_allocation::detail::give_back_aligned(block);
+operator delete(void *block, std::align_val_t alignment) noexcept {
+    qb::test::global_allocation::detail::give_back_aligned(block, alignment);
 }
 void
-operator delete[](void *block, std::align_val_t) noexcept {
-    qb::test::global_allocation::detail::give_back_aligned(block);
+operator delete[](void *block, std::align_val_t alignment) noexcept {
+    qb::test::global_allocation::detail::give_back_aligned(block, alignment);
 }
 void
-operator delete(void *block, std::size_t, std::align_val_t) noexcept {
-    qb::test::global_allocation::detail::give_back_aligned(block);
+operator delete(void *block, std::size_t, std::align_val_t alignment) noexcept {
+    qb::test::global_allocation::detail::give_back_aligned(block, alignment);
 }
 void
-operator delete[](void *block, std::size_t, std::align_val_t) noexcept {
-    qb::test::global_allocation::detail::give_back_aligned(block);
+operator delete[](void *block, std::size_t, std::align_val_t alignment) noexcept {
+    qb::test::global_allocation::detail::give_back_aligned(block, alignment);
 }
 void
-operator delete(void *block, std::align_val_t, std::nothrow_t const &) noexcept {
-    qb::test::global_allocation::detail::give_back_aligned(block);
+operator delete(void *block, std::align_val_t alignment, std::nothrow_t const &) noexcept {
+    qb::test::global_allocation::detail::give_back_aligned(block, alignment);
 }
 void
-operator delete[](void *block, std::align_val_t, std::nothrow_t const &) noexcept {
-    qb::test::global_allocation::detail::give_back_aligned(block);
+operator delete[](void *block, std::align_val_t alignment, std::nothrow_t const &) noexcept {
+    qb::test::global_allocation::detail::give_back_aligned(block, alignment);
 }
 #endif // QB_TEST_REPLACES_GLOBAL_ALLOCATION
 
