@@ -16,12 +16,12 @@
  * after a `co_await` in a `spawn()` body produced NO output at any log level, left
  * `Main::hasError()` false, and the engine carried on. That was the last silent failure path in
  * the actor surface — an exception out of `onInit()` has been reported since 2.x
- * (`VirtualCore.cpp:725-735`), and the two are now in line.
+ * (`VirtualCore.cpp:772-782`), and the two are now in line.
  *
  * The fix is a report, not a behaviour change, and this file pins both halves:
  *   - the diagnostic reaches `std::cerr` (via `qb::io::cerr`, which is always compiled — the
  *     structured `QB_LOG_CRIT` channel is a no-op unless the build defines QB_WITH_LOGGING or
- *     QB_STDOUT_LOGGING, `qb/io.h:282-284`), naming the actor, the API and the `what()`;
+ *     QB_STDOUT_LOGGING, `qb/io.h:283-285`), naming the actor, the API and the `what()`;
  *   - control flow is unchanged: the frame still unwinds, RAII in the body still runs, the
  *     coroutine counter still drops, the engine still keeps going, `hasError()` stays false.
  *
