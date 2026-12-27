@@ -1285,8 +1285,9 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
 - **A handler that closes its object's transport ends the object** (since 3.4, Huly QB-1424). `close()` or
   `transport().close()` in `on(message)`, `on(pending_read)`, `on(eof)`, `on(pending_write)`, `on(eos)` or the
   `with_timeout` timer: `on(event::disconnected&&)` once as the handler returns, reason `user_initiated`, no error; what
-  was queued is dropped. Prefer `disconnect()`, which closes after the peer. `stop()` first lets the transport go in
-  silence; a handler that connects again calls `start()`. From anywhere else -- an actor's event, another object's
+  was queued is dropped, and a message that waited behind reaches no handler. An object on two io bases is told on each.
+  Prefer `disconnect()`, which closes after the peer. `stop()` first lets the transport go in silence, what was queued
+  with it; a handler that connects again calls `start()`. From anywhere else -- an actor's event, another object's
   handler -- closing the transport tells the object nothing: call `disconnect()`.
 - **A server's session that ends its own connection (`disconnect()`, a framing error) is released at once and closed
   after its peer too** (Huly QB-1270): disposed at the next dispatch, its watcher stopped (a disposed session somebody still holds — `server.session(id)`

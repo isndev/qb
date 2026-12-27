@@ -1211,12 +1211,12 @@ policy.
 
 - **A handler that closes its object's transport ends the object (Huly QB-1424).** `close()` or `transport().close()`,
   called in a handler of a message, of the connection's other events or of its `with_timeout` timer, ends the object
-  when that handler returns: `on(disconnected)` once, with `user_initiated` unless a `disconnect()` gave another reason,
-  and a session goes back to its server. Nothing more is read or written: the descriptor's number may be another
-  object's by then. On Windows too, that object is served. An object the handler stopped is told nothing, and one it
-  connected and started again goes on. A transport closed from elsewhere tells its object nothing: call `disconnect()`.
-  `not_ok()` and `clear_protocols()` called outside a handler tell `protocol_error` on `io<>` as on `input<>`, and
-  `close_after_deliver()` with nothing queued tells 0.
+  when that handler returns: `on(disconnected)` once (on each base of an object on two), with `user_initiated`
+  unless a `disconnect()` gave another reason, and a session goes back to its server. Nothing more is read, written or
+  given to a handler, a message that waited behind included: the descriptor's number may be another object's by then.
+  An object the handler stopped is told nothing, and one it connected and started again goes on. A transport closed from
+  elsewhere tells its object nothing: call `disconnect()`. `not_ok()` and `clear_protocols()` called outside a handler
+  tell `protocol_error` on `io<>` as on `input<>`, and `close_after_deliver()` with nothing queued tells 0.
 
 - **A connect that fails closes the descriptor it opened (Huly QB-1424).** `connect(endpoint)`, its timed form and
   `n_connect(endpoint)`, of `tcp::socket` and of `tcp::ssl::socket`, open a descriptor when the socket has none. One

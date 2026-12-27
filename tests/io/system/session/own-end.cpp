@@ -20,10 +20,16 @@
  * A protocol ended outside a handler tells `protocol_error` on `io<>` as on `input<>`.
  */
 
+#include <algorithm>
+#include <array>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -44,6 +50,7 @@
 #include "../../shared/tls_pump.h"
 #endif
 #include "../../shared/coroutine_test_support.h"
+#include "../../shared/own_log.h"
 
 using namespace std::chrono_literals;
 using qb::io::test::pump_until;
@@ -58,6 +65,7 @@ using reasons = std::vector<int>;
 constexpr int kByItself = static_cast<int>(async::event::disconnect_reason::user_initiated);
 constexpr int kProtocol = static_cast<int>(async::event::disconnect_reason::protocol_error);
 constexpr int kPeer     = static_cast<int>(async::event::disconnect_reason::peer_closed);
+constexpr int kThrown   = static_cast<int>(async::event::disconnect_reason::handler_error);
 
 /// The bound of a wait for what must come: one only a hang reaches.
 constexpr auto kBound = 10s;
@@ -68,6 +76,8 @@ struct seen {
     reasons ends;
     texts   hooks;             ///< the notification handlers called, in order
     int     errors    = 0;     ///< ends that told an error of the system's
+    int     asks      = 0;     ///< what its watcher asked of the loop as it was told its end
+    int     dead      = 0;     ///< times an object that was destroyed already was asked for its transport
     bool    connected = false; ///< `is_connected()` in the handler of an end
     void
     ended(async::event::disconnected const &event, bool still_connected) {
@@ -86,6 +96,35 @@ inline constexpr bool is_datagram = std::is_same_v<Transport, transport::udp>;
 template <typename>
 struct Nothing {};
 
+/// A line a message, as `text::command` has them, and what starts with a '!' refused, as a framer refuses what it cannot read.
+template <typename IO>
+class Lines : public async::AProtocol<IO> {
+public:
+    static constexpr char end = '\n';
+    struct message {
+        std::string_view text;
+    };
+
+    explicit Lines(IO &io) noexcept
+        : async::AProtocol<IO>(io) {}
+    std::size_t
+    getMessageSize() noexcept final {
+        auto &in = this->_io.in();
+        if (!in.empty() && *in.begin() == '!') {
+            this->not_ok();
+            return 0;
+        }
+        const auto at = std::find(in.begin(), in.end(), end);
+        return at == in.end() ? 0u : static_cast<std::size_t>(at - in.begin()) + 1u;
+    }
+    void
+    onMessage(std::size_t size) final {
+        this->_io.on(message{{this->_io.in().begin(), size - 1u}});
+    }
+    void
+    reset() noexcept final {}
+};
+
 /// An object on the base `Io` over `Transport`. Its message handler does what its case asks.
 template <template <typename> class Io, typename Transport, template <typename> class OptIn = Nothing>
 class Object
@@ -93,7 +132,7 @@ class Object
     , public Transport
     , public OptIn<Object<Io, Transport, OptIn>> {
 public:
-    using Protocol       = qb::protocol::text::command<Object>;
+    using Protocol       = Lines<Object>;
     using transport_type = Transport;
 
     static constexpr bool reads_only = std::is_same_v<Io<Object>, async::input<Object>>;
@@ -120,6 +159,7 @@ public:
     }
     void
     on(async::event::disconnected &&event) {
+        saw.asks = this->_async_event.events & (EV_READ | EV_WRITE);
         saw.ended(event, this->is_connected());
     }
 };
@@ -145,7 +185,8 @@ public:
 template <>
 class Halves<transport::udp> : public transport::udp {};
 
-/// An object that declares every notification handler, and closes its transport in the one its case names.
+/// An object that declares every notification handler, and closes its transport in the one its case names -- or does there
+/// what its case asks.
 template <template <typename> class Io, typename Transport, template <typename> class OptIn = Nothing>
 class Hooked
     : public Io<Hooked<Io, Transport, OptIn>>
@@ -154,7 +195,11 @@ class Hooked
     void
     called(char const *hook) {
         saw.hooks.emplace_back(hook);
-        if (closes_in == hook)
+        if (closes_in != hook)
+            return;
+        if (acts)
+            acts(*this);
+        else
             this->transport().close();
     }
 
@@ -164,7 +209,9 @@ public:
 
     static constexpr bool reads_only = std::is_same_v<Io<Hooked>, async::input<Hooked>>;
 
-    static inline std::string closes_in;
+    static inline std::string                   closes_in;
+    static inline std::function<void(Hooked &)> acts;
+    static inline bool                          delivers = false; ///< its first answer is its last: `close_after_deliver()`
 
     Hooked() {
         static_cast<void>(this->template switch_protocol<Protocol>(*this));
@@ -181,8 +228,11 @@ public:
     void
     on(typename Protocol::message &&message) {
         saw.messages.emplace_back(message.text);
-        if constexpr (!reads_only)
+        if constexpr (!reads_only) {
             *this << "answered" << Protocol::end;
+            if (delivers && saw.messages.size() == 1u)
+                this->close_after_deliver();
+        }
     }
     void
     on(async::event::pending_read &&) {
@@ -218,13 +268,24 @@ public:
     using transport_type = Transport;
 
     static inline std::function<void(Timed &)> handler;
+    static inline int                          alive = 0;
 
     Timed()
         : async::with_timeout<Timed>(qb::duration::zero()) {
+        ++alive;
         static_cast<void>(this->template switch_protocol<Protocol>(*this));
     }
     ~Timed() {
         this->Io<Timed>::_async_event.stop();
+        --alive;
+    }
+
+    /// The transport, as qb asks for it: whether of an object that is no more is counted, without reading it.
+    [[nodiscard]] auto &
+    transport() noexcept {
+        if (!alive)
+            ++saw.dead;
+        return Transport::transport();
     }
 
     [[nodiscard]] bool
@@ -305,7 +366,56 @@ public:
             return ::testing::AssertionFailure() << "the peer's write took " << ret << " of " << octets.size() << " octets";
         return ::testing::AssertionSuccess();
     }
+
+    /// What the peer receives, the loop run until it has `wanted` octets or the end of the connection.
+    [[nodiscard]] std::string
+    receives(std::size_t const wanted) {
+        std::string all;
+        static_cast<void>(pump_until(
+            [&] {
+                char chunk[256];
+                int  ret = 0;
+                if constexpr (is_datagram<Transport>) {
+                    qb::io::endpoint from;
+                    ret = _theirs.read(chunk, sizeof chunk, from);
+                } else
+                    ret = _theirs.read(chunk, sizeof chunk);
+                if (ret > 0)
+                    all.append(chunk, static_cast<std::size_t>(ret));
+                return all.size() >= wanted || (ret < 0 && !qb::io::socket::not_recv_error(qb::io::socket::get_last_errno()));
+            },
+            kBound));
+        return all;
+    }
 };
+
+/// An address of this host where nothing listens, and nobody else can: a connect to it is refused.
+class Nobody {
+    qb::io::tcp::socket _holder;
+
+public:
+    Nobody() {
+        EXPECT_EQ(_holder.bind(qb::io::endpoint("127.0.0.1", 0)), 0);
+    }
+    [[nodiscard]] std::uint16_t
+    port() const {
+        return _holder.local_endpoint().port();
+    }
+};
+
+/// Runs the loop one pass at a time until `seen`: what a pass leaves is asked before the next one, however late the host
+/// serves this thread -- a wait of 30 ms begun by one is not over yet.
+template <typename Seen>
+[[nodiscard]] bool
+passes_until(Seen const &seen) {
+    for (const auto end = std::chrono::steady_clock::now() + kBound; !seen();) {
+        if (std::chrono::steady_clock::now() > end)
+            return false;
+        std::this_thread::sleep_for(1ms);
+        async::run(EVRUN_NOWAIT);
+    }
+    return true;
+}
 
 /// What a stream's peer receives, the loop run until it holds `wanted` octets.
 std::string
@@ -522,6 +632,8 @@ protected:
         object_t::handler  = nullptr;
         Of::timed::handler = nullptr;
         Of::hooked::closes_in.clear();
+        Of::hooked::acts     = nullptr;
+        Of::hooked::delivers = false;
         Loop::TearDown();
     }
 
@@ -558,6 +670,83 @@ TYPED_TEST(AnObject, WhoseHandlerClosesItsTransportEndsOnce) {
         EXPECT_EQ(saw.messages, texts{"one"});
         EXPECT_FALSE(object.transport().is_open());
     }
+}
+
+/**
+ * @test A handler that closed its transport is the last one called: the messages that wait behind its own reach nobody.
+ * @brief Whatever their handler would have done -- stopped the object, given it another reason --, the end told is that of the
+ *        close. In the pass of a read as in one that resumes a suspended reading.
+ */
+TYPED_TEST(AnObject, WhoseHandlerClosedItsTransportIsGivenNoOtherMessage) {
+    using object_t             = typename TypeParam::object;
+    constexpr bool is_a_stream = !is_datagram<typename TypeParam::transport_type>;
+    struct following {
+        char const *name;
+        void (*does)(object_t &);
+    };
+    const std::array<following, 3> cases{
+        {{"nothing", [](object_t &) {}}, {"stop()", [](object_t &object) { object.stop(); }}, {"disconnect(7)", [](object_t &object) {
+                                                                                                   object.disconnect(7);
+                                                                                               }}}
+    };
+    for (const bool resumed : {false, true})
+        for (auto const &[way, closes] : TestFixture::ways())
+            for (auto const &[name, does] : cases) {
+                if (resumed && !is_a_stream)
+                    continue; // a datagram object's reading is not suspended
+                SCOPED_TRACE(std::string(way) + ", then " + name + (resumed ? ", in a resumed pass" : ""));
+                saw                       = {};
+                const std::size_t closing = resumed ? 2u : 1u;
+                object_t::handler         = [closing, closes = closes, does = does](object_t &object) {
+                    if (saw.messages.size() < closing) {
+                        if constexpr (is_a_stream)
+                            object.pause_reading();
+                    } else if (saw.messages.size() == closing)
+                        closes(object);
+                    else
+                        does(object);
+                };
+                object_t                                 object;
+                Wire<typename TypeParam::transport_type> wire;
+                ASSERT_TRUE(wire.open(object));
+                object.start();
+                ASSERT_TRUE(wire.send("one\ntwo\nthree\n"));
+                if constexpr (is_a_stream) {
+                    if (resumed) {
+                        ASSERT_TRUE(pump_until([] { return !saw.messages.empty(); }, kBound));
+                        object.resume_reading();
+                    }
+                }
+                ASSERT_NO_FATAL_FAILURE(expect_it_ended(object));
+                EXPECT_EQ(saw.messages, resumed ? (texts{"one", "two"}) : (texts{"one"}));
+            }
+}
+
+/// @test What its framer refuses behind the message whose handler closed the transport changes nothing of the end told.
+TYPED_TEST(AnObject, WhoseHandlerClosedItsTransportIsNotToldOfWhatFollowedTheMessage) {
+    using object_t = typename TypeParam::object;
+    for (auto const &[way, closes] : TestFixture::ways())
+        for (const bool queued : {false, true}) {
+            if (queued && object_t::reads_only)
+                continue;
+            SCOPED_TRACE(std::string(way) + (queued ? ", its own output queued" : ""));
+            saw               = {};
+            object_t::handler = [queued, closes = closes](object_t &object) {
+                static_cast<void>(queued);
+                if constexpr (!object_t::reads_only) {
+                    if (queued)
+                        object << "never sent" << object_t::Protocol::end;
+                }
+                closes(object);
+            };
+            object_t                                 object;
+            Wire<typename TypeParam::transport_type> wire;
+            ASSERT_TRUE(wire.open(object));
+            object.start();
+            ASSERT_TRUE(wire.send("one\n!"));
+            ASSERT_NO_FATAL_FAILURE(expect_it_ended(object));
+            EXPECT_EQ(saw.messages, texts{"one"});
+        }
 }
 
 /**
@@ -640,45 +829,87 @@ TYPED_TEST(AnObject, WhoseTransportIsClosedFromElsewhereNeverTouchesWhoIsGivenIt
         }
 }
 
-/// @test A reason the handler gave before it closed its transport is the one told.
+/**
+ * @test A reason the handler gave before it closed its transport is the one told, by a message's handler and by a
+ *       notification's.
+ * @brief With output of its own queued too: nothing more is asked of the loop then for a number that is no longer the
+ *        object's.
+ */
 TYPED_TEST(AnObject, WhoseHandlerGaveAReasonThenClosedTellsThatReason) {
     using object_t = typename TypeParam::object;
-    for (auto const &[way, closes] : TestFixture::ways()) {
-        SCOPED_TRACE(way);
-        saw               = {};
-        object_t::handler = [closes](object_t &object) {
-            object.disconnect(7);
-            closes(object);
-        };
-        object_t                                 object;
-        Wire<typename TypeParam::transport_type> wire;
-        ASSERT_TRUE(wire.open(object));
-        object.start();
-        ASSERT_TRUE(wire.send("one\n"));
-        ASSERT_NO_FATAL_FAILURE(expect_it_ended(object, 7));
-    }
+    for (auto const &[way, closes] : TestFixture::ways())
+        for (const bool queued : {false, true}) {
+            if (queued && object_t::reads_only)
+                continue;
+            SCOPED_TRACE(std::string(way) + (queued ? ", its own output queued" : ""));
+            saw               = {};
+            object_t::handler = [queued, closes = closes](object_t &object) {
+                static_cast<void>(queued);
+                if constexpr (!object_t::reads_only) {
+                    if (queued)
+                        object.out() << "never sent" << object_t::Protocol::end; // asks nothing of the loop by itself
+                }
+                object.disconnect(7);
+                closes(object);
+            };
+            object_t                                 object;
+            Wire<typename TypeParam::transport_type> wire;
+            ASSERT_TRUE(wire.open(object));
+            object.start();
+            ASSERT_TRUE(wire.send("one\n"));
+            ASSERT_NO_FATAL_FAILURE(expect_it_ended(object, 7));
+            EXPECT_EQ(saw.asks, EV_READ) << "writability was watched on the number of a closed descriptor";
+        }
+    SCOPED_TRACE("in on(event::eof)");
+    using hooked_t      = typename TypeParam::hooked;
+    saw                 = {};
+    hooked_t::closes_in = "eof";
+    hooked_t::acts      = [](hooked_t &object) {
+        object.disconnect(7);
+        object.transport().close();
+    };
+    hooked_t                                 object;
+    Wire<typename TypeParam::transport_type> wire;
+    ASSERT_TRUE(wire.open(object));
+    object.start();
+    ASSERT_TRUE(wire.send("one\n"));
+    ASSERT_NO_FATAL_FAILURE(expect_it_ended(object, 7));
+    EXPECT_EQ(saw.hooks, texts{"eof"});
 }
 
-/// @test An object its handler stopped before it closed is told nothing: `stop()` is what lets an object go in silence.
+/**
+ * @test An object its handler stopped before it closed is told nothing: `stop()` is what lets an object go in silence.
+ * @brief Its pass is over there: what it has queued is not written, and no message that waits is given to it.
+ */
 TYPED_TEST(AnObject, WhoseHandlerStoppedItThenClosedIsToldNothing) {
     using object_t = typename TypeParam::object;
-    for (auto const &[way, closes] : TestFixture::ways()) {
-        SCOPED_TRACE(way);
-        saw               = {};
-        object_t::handler = [closes](object_t &object) {
-            object.stop();
-            closes(object);
-        };
-        object_t                                 object;
-        Wire<typename TypeParam::transport_type> wire;
-        ASSERT_TRUE(wire.open(object));
-        object.start();
-        ASSERT_TRUE(wire.send("one\n"));
-        ASSERT_TRUE(pump_until([] { return !saw.messages.empty(); }, kBound));
-        async::run_for(20ms);
-        EXPECT_EQ(saw.ends, reasons{});
-        EXPECT_FALSE(object.watched());
-    }
+    for (auto const &[way, closes] : TestFixture::ways())
+        for (const bool queued : {false, true})
+            for (const bool waits : {false, true}) {
+                if (queued && object_t::reads_only)
+                    continue;
+                SCOPED_TRACE(std::string(way) + (queued ? ", its own output queued" : "") + (waits ? ", another message waiting" : ""));
+                saw               = {};
+                object_t::handler = [queued, closes = closes](object_t &object) {
+                    static_cast<void>(queued);
+                    if constexpr (!object_t::reads_only) {
+                        if (queued)
+                            object << "never sent" << object_t::Protocol::end;
+                    }
+                    object.stop();
+                    closes(object);
+                };
+                object_t                                 object;
+                Wire<typename TypeParam::transport_type> wire;
+                ASSERT_TRUE(wire.open(object));
+                object.start();
+                ASSERT_TRUE(wire.send(waits ? "one\ntwo\n" : "one\n"));
+                ASSERT_TRUE(pump_until([] { return !saw.messages.empty(); }, kBound));
+                async::run_for(20ms);
+                EXPECT_EQ(saw.messages, texts{"one"});
+                EXPECT_EQ(saw.ends, reasons{});
+                EXPECT_FALSE(object.watched());
+            }
 }
 
 /// @test An object its handler closed, opened again and started goes on: the connection it has is not the one it closed.
@@ -776,6 +1007,68 @@ TYPED_TEST(AnObject, WhoseTimerClosesItsTransportEndsOnce) {
             });
             if (::testing::Test::HasFatalFailure())
                 return;
+        }
+}
+
+/**
+ * @test A timer's handler that closes the transport of its object, then throws, ends it once, and is not called again.
+ * @brief A connection ends for the throw. A datagram object goes on after one, its timer armed again -- not once it has no
+ *        socket: it ends for the close.
+ */
+TYPED_TEST(AnObject, WhoseTimerClosesItsTransportThenThrowsEndsOnce) {
+    using object_t    = typename TypeParam::timed;
+    int fired         = 0;
+    object_t::handler = [&](object_t &object) {
+        ++fired;
+        object.transport().close();
+        throw std::runtime_error("the timer's handler stopped part-way");
+    };
+    object_t                                 object;
+    Wire<typename TypeParam::transport_type> wire;
+    ASSERT_TRUE(wire.open(object));
+    object.start();
+    object.setTimeout(1ms);
+    ASSERT_NO_FATAL_FAILURE(expect_it_ended(object, is_datagram<typename TypeParam::transport_type> ? kByItself : kThrown));
+    EXPECT_EQ(fired, 1);
+}
+
+/// @test An object its timer's handler destroys is not read once that handler has returned, nor once it has thrown.
+TYPED_TEST(AnObject, WhoseTimerDestroysItIsNotReadAfterwards) {
+    using object_t = typename TypeParam::timed;
+    for (const bool closes : {false, true})
+        for (const bool throws : {false, true}) {
+            SCOPED_TRACE(std::string(closes ? "its transport closed" : "its transport open") + (throws ? ", the handler throws" : ""));
+            saw = {};
+#ifdef QB_WITH_LOGGING
+            qb::io::test::own_log log;
+#endif
+            int  fired        = 0;
+            auto object       = std::make_unique<object_t>();
+            object_t::handler = [&](object_t &timed) {
+                ++fired;
+                if (closes)
+                    timed.transport().close();
+                object.reset();
+                if (throws)
+                    throw std::runtime_error("the timer's handler stopped part-way");
+            };
+            Wire<typename TypeParam::transport_type> wire;
+            ASSERT_TRUE(wire.open(*object));
+            object->start();
+            object->setTimeout(1ms);
+            ASSERT_TRUE(pump_until([&] { return fired != 0; }, kBound));
+            async::run_for(20ms);
+            EXPECT_EQ(fired, 1);
+            EXPECT_EQ(saw.dead, 0) << "it was asked for its transport after its end";
+            EXPECT_EQ(saw.ends, reasons{});
+#ifdef QB_WITH_LOGGING
+            const auto logged = log.drained();
+            EXPECT_EQ(logged.find("nothing of it is read") != std::string::npos
+                          || logged.find("nothing of the object is read") != std::string::npos,
+                      throws)
+                << logged;
+            EXPECT_EQ(logged.find("the object ends"), std::string::npos) << logged;
+#endif
         }
 }
 
@@ -877,6 +1170,116 @@ TYPED_TEST(AnObject, WhoseHandlerEndsItsProtocolTellsWhatItAsked) {
     }
 }
 
+// ---- an object on a stream: the connection its handler tries to have instead -----------------------------------------
+
+using StreamKinds = ::testing::Types<io_tcp, destructible_io_tcp, input_tcp
+#ifdef QB_HAS_SSL
+                                     ,
+                                     io_tls, destructible_io_tls, input_tls
+#endif
+                                     >;
+template <typename Of>
+class AStreamObject : public AnObject<Of> {};
+TYPED_TEST_SUITE(AStreamObject, StreamKinds, ObjectName);
+
+/**
+ * @test A handler that closes its transport and is refused the connection it tries next ends its object, once.
+ * @brief The refused connect leaves no descriptor. What the object had queued goes nowhere: a TLS session speaks for the
+ *        connection it was made for, never through the number that one had.
+ */
+TYPED_TEST(AStreamObject, WhoseHandlerIsRefusedItsNextConnectionEndsOnce) {
+    using object_t = typename TypeParam::object;
+    const Nobody nobody;
+    for (const bool given : {false, true})
+        for (const bool queued : {false, true}) {
+            if (queued && object_t::reads_only)
+                continue;
+            SCOPED_TRACE(std::string(given ? "its number given to another" : "its number free") + (queued ? ", its own output queued" : ""));
+            with_a_successor(given, [&](Successor &successor) {
+                object_t::handler = [&](object_t &object) {
+                    if constexpr (!object_t::reads_only) {
+                        if (queued)
+                            object << "never sent" << object_t::Protocol::end;
+                    }
+                    const auto number = object.transport().native_handle();
+                    object.transport().close();
+                    if (given)
+                        successor.takes(number);
+                    EXPECT_NE(object.transport().connect_v4("127.0.0.1", nobody.port()), 0);
+                    EXPECT_FALSE(object.transport().is_open()) << "the refused connect left the descriptor it had opened";
+                };
+                object_t                                 object;
+                Wire<typename TypeParam::transport_type> wire;
+                ASSERT_TRUE(wire.open(object));
+                object.start();
+                ASSERT_TRUE(wire.send("one\n"));
+                ASSERT_NO_FATAL_FAILURE(expect_it_ended(object));
+                if (successor.given()) {
+                    ASSERT_NO_FATAL_FAILURE(successor.is_served());
+                }
+                EXPECT_EQ(saw.ends, reasons{kByItself});
+            });
+            if (::testing::Test::HasFatalFailure())
+                return;
+        }
+}
+
+// ---- an object that writes: the end of its delivery -----------------------------------------------------------------
+
+using IoKinds = ::testing::Types<io_tcp, destructible_io_tcp, io_udp, destructible_io_udp
+#ifdef QB_HAS_SSL
+                                 ,
+                                 io_tls, destructible_io_tls
+#endif
+                                 >;
+template <typename Of>
+class AnIoObject : public AnObject<Of> {};
+TYPED_TEST_SUITE(AnIoObject, IoKinds, ObjectName);
+
+/// @test A `close_after_deliver()` whose `eos` handler closes the transport itself ends as that handler ended it.
+TYPED_TEST(AnIoObject, WhoseHandlerOfADeliveredCloseClosesItsTransportEndsByItself) {
+    using object_t      = typename TypeParam::hooked;
+    object_t::delivers  = true;
+    object_t::closes_in = "eos";
+    object_t                                 object;
+    Wire<typename TypeParam::transport_type> wire;
+    ASSERT_TRUE(wire.open(object));
+    object.start();
+    ASSERT_TRUE(wire.send("one\n"));
+    ASSERT_NO_FATAL_FAILURE(expect_it_ended(object));
+    ASSERT_FALSE(saw.hooks.empty());
+    EXPECT_EQ(saw.hooks.back(), "eos");
+}
+
+/// @test One whose `eos` handler has the object on another connection leaves that connection alone, both its ways.
+TYPED_TEST(AnIoObject, WhoseHandlerOfADeliveredCloseOpensItsTransportAgainGoesOn) {
+    using object_t = typename TypeParam::hooked;
+    using wire_t   = Wire<typename TypeParam::transport_type>;
+    wire_t second;
+    object_t::delivers  = true;
+    object_t::closes_in = "eos";
+    object_t::acts      = [&](object_t &object) {
+        object_t::closes_in.clear();
+        object.close();
+        ASSERT_NE(object.template switch_protocol<typename object_t::Protocol>(object), nullptr);
+        ASSERT_TRUE(second.open(object));
+        object.start();
+    };
+    object_t object;
+    wire_t   first;
+    ASSERT_TRUE(first.open(object));
+    object.start();
+    ASSERT_TRUE(first.send("one\n"));
+    ASSERT_TRUE(pump_until([] { return object_t::closes_in.empty() || !saw.ends.empty(); }, kBound));
+    async::run_for(5ms);
+    EXPECT_EQ(saw.ends, reasons{}) << "the end of the first connection was told on the second";
+    ASSERT_TRUE(second.send("two\n"));
+    EXPECT_EQ(second.receives(9u), "answered\n");
+    EXPECT_EQ(saw.messages, (texts{"one", "two"}));
+    EXPECT_EQ(saw.ends, reasons{});
+    EXPECT_TRUE(object.is_connected());
+}
+
 // ---- a server's sessions, and the server ---------------------------------------------------------------------------
 
 template <typename Transport, typename Accept>
@@ -891,7 +1294,7 @@ class Session
 public:
     using Protocol = qb::protocol::text::command<Session>;
 
-    static inline std::function<void(Session &)> handler, on_timer;
+    static inline std::function<void(Session &)> handler, on_timer, on_eos;
 
     explicit Session(Server<Transport, Accept> &server)
         : base_t(server)
@@ -912,6 +1315,11 @@ public:
     on(async::event::timer const &) {
         if (on_timer)
             on_timer(*this);
+    }
+    void
+    on(async::event::eos &&) {
+        if (on_eos)
+            on_eos(*this);
     }
     void
     on(async::event::disconnected &&event) {
@@ -980,7 +1388,7 @@ protected:
     }
     void
     TearDown() override {
-        session_t::handler = session_t::on_timer = nullptr;
+        session_t::handler = session_t::on_timer = session_t::on_eos = nullptr;
         held.reset();
         Loop::TearDown();
     }
@@ -1023,6 +1431,12 @@ protected:
         EXPECT_TRUE(server.watched());
     }
 };
+#ifdef QB_HAS_SSL
+using ATlsSocket = Loop;
+/// A TLS transport no loop watches.
+struct Client : transport::stcp {};
+#endif
+
 using Servers = ::testing::Types<tcp
 #ifdef QB_HAS_SSL
                                  ,
@@ -1072,41 +1486,195 @@ TYPED_TEST(ASession, WhoseTimerClosesItsTransportIsGivenBackToItsServer) {
     ASSERT_NO_FATAL_FAILURE(this->expect_it_went_back());
 }
 
-/// @test A session whose timer's handler takes it out of its server, and with it its life, is not read afterwards.
-TYPED_TEST(ASession, WhoseTimerEndsItIsNotReadAfterwards) {
-    using session_t     = typename TypeParam::session;
+/**
+ * @test A session whose timer's handler takes it out of its server, and with it its life, ends there, its handler returned
+ *       or thrown.
+ * @brief That nothing of it is read afterwards is a sanitizer's to say, and the log's where the handler threw.
+ */
+TYPED_TEST(ASession, WhoseTimerTakesItOutOfItsServerDiesThere) {
+    using session_t = typename TypeParam::session;
+    for (const bool throws : {false, true}) {
+        SCOPED_TRACE(throws ? "the handler throws" : "the handler returns");
+        saw = {};
+#ifdef QB_WITH_LOGGING
+        qb::io::test::own_log log;
+#endif
+        int                      fired = 0;
+        std::weak_ptr<session_t> watched;
+        session_t::on_timer = [&](session_t &session) {
+            ++fired;
+            session.transport().close();
+            {
+                auto [io, taken] = session.server().extractSession(session.id()); // the last reference: the session is destroyed here
+                EXPECT_TRUE(taken);
+            }
+            EXPECT_TRUE(watched.expired());
+            if (throws)
+                throw std::runtime_error("the timer's handler stopped part-way");
+        };
+        this->peer = typename TypeParam::transport_type::transport_io_type{};
+        ASSERT_NO_FATAL_FAILURE(this->connect());
+        watched = this->held;
+        this->held->setTimeout(1ms);
+        this->held.reset();
+        ASSERT_TRUE(pump_until([&] { return fired == 1; }, kBound));
+        async::run_for(20ms);
+        EXPECT_EQ(fired, 1);
+        EXPECT_EQ(this->server.session_count(), 0u);
+        EXPECT_EQ(saw.ends, reasons{});
+#ifdef QB_WITH_LOGGING
+        const auto logged = log.drained();
+        EXPECT_EQ(logged.find("nothing of the object is read") != std::string::npos, throws) << logged;
+        EXPECT_EQ(logged.find("the object ends"), std::string::npos) << logged;
+#endif
+    }
+}
+
+/**
+ * @test A session its handler takes out of its server, its transport with it, is told no end: it was handed over.
+ * @brief Its pass is over there: what it has queued is not written, and no message that waits is given to it.
+ */
+TYPED_TEST(ASession, WhoseHandlerHandsItsTransportOverIsToldNothing) {
+    using session_t = typename TypeParam::session;
+    for (const bool queued : {false, true})
+        for (const bool waits : {false, true}) {
+            SCOPED_TRACE(std::string(queued ? "output queued" : "nothing queued") + (waits ? ", another message waiting" : ""));
+            saw = {};
+            std::optional<typename TypeParam::transport_type::transport_io_type> taken;
+            session_t::handler = [&](session_t &session) {
+                if (taken)
+                    return;
+                if (queued)
+                    session << "never sent" << session_t::Protocol::end;
+                auto [io, extracted] = session.server().extractSession(session.id());
+                EXPECT_TRUE(extracted);
+                taken.emplace(std::move(io));
+            };
+            this->peer = typename TypeParam::transport_type::transport_io_type{};
+            ASSERT_NO_FATAL_FAILURE(this->connect());
+            ASSERT_NO_FATAL_FAILURE(this->send(waits ? "one\ntwo\n" : "one\n"));
+            ASSERT_TRUE(pump_until([&] { return taken.has_value(); }, kBound));
+            async::run_for(20ms);
+            EXPECT_EQ(saw.messages, texts{"one"});
+            EXPECT_EQ(saw.ends, reasons{});
+            EXPECT_EQ(this->server.session_count(), 0u);
+            EXPECT_TRUE(taken->is_open());
+            EXPECT_FALSE(this->held->watched());
+        }
+}
+
+/**
+ * @test A session that waits for its peer after a `close_after_deliver()`, stopped and closed by its timer's handler, is told
+ *       nothing: the bound of that wait ends with it.
+ */
+TYPED_TEST(ASession, WhoseTimerStopsItWhileItLingersIsToldNothing) {
+    using session_t    = typename TypeParam::session;
+    session_t::handler = [](session_t &session) {
+        session.set_linger(20s); // no other end of that wait comes before the timer
+        session << "delivered" << session_t::Protocol::end;
+        session.close_after_deliver();
+    };
     int fired           = 0;
     session_t::on_timer = [&](session_t &session) {
         ++fired;
-        auto [io, taken] = session.server().extractSession(session.id()); // the last reference: the session is destroyed here
-        EXPECT_TRUE(taken);
-    };
-    ASSERT_NO_FATAL_FAILURE(this->connect());
-    this->held->setTimeout(1ms);
-    this->held.reset();
-    ASSERT_TRUE(pump_until([&] { return fired == 1; }, kBound));
-    async::run_for(20ms);
-    EXPECT_EQ(fired, 1);
-    EXPECT_EQ(this->server.session_count(), 0u);
-    EXPECT_EQ(saw.ends, reasons{});
-}
-
-/// @test A session its handler takes out of its server, its transport with it, is told no end: it was handed over.
-TYPED_TEST(ASession, WhoseHandlerHandsItsTransportOverIsToldNothing) {
-    using session_t = typename TypeParam::session;
-    std::optional<typename TypeParam::transport_type::transport_io_type> taken;
-    session_t::handler = [&](session_t &session) {
-        auto [io, extracted] = session.server().extractSession(session.id());
-        EXPECT_TRUE(extracted);
-        taken.emplace(std::move(io));
+        session.stop();
+        session.transport().close();
     };
     ASSERT_NO_FATAL_FAILURE(this->connect());
     ASSERT_NO_FATAL_FAILURE(this->send("one\n"));
-    ASSERT_TRUE(pump_until([&] { return taken.has_value(); }, kBound));
+    ASSERT_TRUE(passes_until([&] { return this->held->lingering(); }));
+    this->held->setTimeout(1ms);
+    ASSERT_TRUE(pump_until([&] { return fired != 0; }, kBound));
+    EXPECT_FALSE(this->held->lingering());
+    async::run_for(20ms);
+    EXPECT_EQ(fired, 1);
+    EXPECT_EQ(saw.ends, reasons{});
+    EXPECT_FALSE(this->held->watched());
+}
+
+/// @test The same of one its program stops and closes from no handler of it: the bound of that wait ends there, by itself.
+TYPED_TEST(ASession, WhichIsStoppedThenClosedWhileItLingersIsToldNothing) {
+    using session_t    = typename TypeParam::session;
+    session_t::handler = [](session_t &session) {
+        session.set_linger(30ms);
+        session << "delivered" << session_t::Protocol::end;
+        session.close_after_deliver();
+    };
+    ASSERT_NO_FATAL_FAILURE(this->connect());
+    ASSERT_NO_FATAL_FAILURE(this->send("one\n"));
+    ASSERT_TRUE(passes_until([&] { return this->held->lingering(); }));
+    this->held->stop();
+    this->held->transport().close();
+    async::run_for(100ms); // past the bound
+    EXPECT_EQ(saw.ends, reasons{});
+    EXPECT_FALSE(this->held->lingering());
+    EXPECT_FALSE(this->held->watched());
+}
+
+/// @test A session whose `eos` handler has it on another connection does not wait for the first one's peer on it: both its
+///       ways are open, and no bound of the first ends it.
+TYPED_TEST(ASession, WhoseHandlerOfADeliveredCloseOpensItsTransportAgainGoesOn) {
+    using session_t = typename TypeParam::session;
+    using wire_t    = Wire<typename TypeParam::transport_type>;
+    wire_t second;
+    int    delivered   = 0;
+    session_t::handler = [](session_t &session) {
+        session.set_linger(30ms);
+        session << "delivered" << session_t::Protocol::end;
+        if (saw.messages.size() == 1u)
+            session.close_after_deliver();
+    };
+    session_t::on_eos = [&](session_t &session) {
+        if (++delivered != 1)
+            return;
+        session.transport().close();
+        session.in().reset();
+        ASSERT_NE(session.template switch_protocol<typename session_t::Protocol>(session), nullptr);
+        ASSERT_TRUE(second.open(session));
+        session.start();
+    };
+    ASSERT_NO_FATAL_FAILURE(this->connect());
+    ASSERT_NO_FATAL_FAILURE(this->send("one\n"));
+    ASSERT_TRUE(pump_until([&] { return delivered != 0; }, kBound));
+    async::run_for(100ms); // past the bound
+    EXPECT_FALSE(this->held->lingering());
+    EXPECT_EQ(saw.ends, reasons{});
+    ASSERT_TRUE(second.send("two\n"));
+    EXPECT_EQ(second.receives(10u), "delivered\n");
+    EXPECT_EQ(saw.messages, (texts{"one", "two"}));
+    EXPECT_EQ(this->server.session_count(), 1u);
+}
+
+/// @test A session that waits for its peer, connected again from no handler of it, waits for that peer no more: its next
+///       connection is not in a wait, and has its own when it delivers its close.
+TYPED_TEST(ASession, WhichIsConnectedAgainWhileItLingersWaitsForThatPeerNoMore) {
+    using session_t    = typename TypeParam::session;
+    using wire_t       = Wire<typename TypeParam::transport_type>;
+    session_t::handler = [](session_t &session) {
+        session.set_linger(20s);
+        session << "delivered" << session_t::Protocol::end;
+        if (saw.messages.size() != 2u)
+            session.close_after_deliver();
+    };
+    ASSERT_NO_FATAL_FAILURE(this->connect());
+    ASSERT_NO_FATAL_FAILURE(this->send("one\n"));
+    ASSERT_TRUE(passes_until([&] { return this->held->lingering(); }));
+    wire_t second;
+    this->held->stop();
+    this->held->transport().close();
+    this->held->in().reset();
+    ASSERT_NE(this->held->template switch_protocol<typename session_t::Protocol>(*this->held), nullptr);
+    ASSERT_TRUE(second.open(*this->held));
+    this->held->start();
+    EXPECT_FALSE(this->held->lingering());
     async::run_for(20ms);
     EXPECT_EQ(saw.ends, reasons{});
-    EXPECT_TRUE(taken->is_open());
-    EXPECT_FALSE(this->held->watched());
+    ASSERT_TRUE(second.send("two\n"));
+    EXPECT_EQ(second.receives(10u), "delivered\n");
+    ASSERT_TRUE(second.send("three\n"));
+    EXPECT_EQ(second.receives(10u), "delivered\n");
+    EXPECT_TRUE(pump_until([&] { return this->held->lingering(); }, kBound));
+    EXPECT_EQ(saw.ends, reasons{}) << "its second connection did not wait for its peer";
 }
 
 /// @test A server whose handler of a new session closes the listening socket ends as well; the session it accepted goes on.
@@ -1122,6 +1690,39 @@ TYPED_TEST(ASession, WhoseServerClosesItsListeningSocketGoesOn) {
     EXPECT_EQ(saw.messages, texts{"one"});
     EXPECT_EQ(saw.ends, reasons{});
 }
+
+#ifdef QB_HAS_SSL
+/**
+ * @test A TLS socket whose next connect is refused, on a descriptor the program opened for it, speaks through no other one.
+ * @brief Its last session knows the number of the descriptor that was closed, which another connection has by now: nothing
+ *        is written on it, nor read from it.
+ */
+TEST_F(ATlsSocket, WhoseNextConnectIsRefusedSpeaksForNoOtherConnection) {
+    const Nobody nobody;
+    for (int tries = 0; tries < 16; ++tries) {
+        Client                        client;
+        Wire<qb::io::transport::stcp> wire;
+        ASSERT_TRUE(wire.open(client));
+        Successor  successor; // before that number is free: its listener would take it
+        const auto number = client.transport().native_handle();
+        client.transport().close();
+        successor.takes(number);
+        if (!successor.given())
+            continue;
+        ASSERT_EQ(client.transport().bind(qb::io::endpoint("127.0.0.1", 0)), 0);
+        ASSERT_NE(client.transport().native_handle(), number);
+        EXPECT_NE(client.transport().connect_v4("127.0.0.1", nobody.port()), 0);
+        EXPECT_TRUE(client.transport().is_open()) << "a descriptor the program opened is the program's";
+        client.transport().set_nonblocking(true);
+        EXPECT_LT(client.transport().write("never sent", 10), 0);
+        char chunk[16];
+        EXPECT_LT(client.transport().read(chunk, sizeof chunk), 0);
+        ASSERT_NO_FATAL_FAILURE(successor.is_served());
+        return;
+    }
+    FAIL() << "the system never gave the number again: the case proves nothing";
+}
+#endif
 
 // ---- an object that only writes ------------------------------------------------------------------------------------
 
