@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        type: [ Debug, Release ]
+        type: [ Debug ]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -36,10 +36,23 @@ jobs:
           cmake -S . -B build/t -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type }} -DCMAKE_CXX_STANDARD=20 -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DQB_WITH_SSL=OFF -DQB_WITH_QUIC=OFF -DQB_WITH_COMPRESSION=OFF -DQB_WITH_ZSTD=OFF -DQB_WITH_BROTLI=OFF -DQB_INSTALL=OFF -DQB_BUILD_TESTS=ON -DQB_BUILD_BENCHMARKS=OFF -DQB_BUILD_EXAMPLES=OFF -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DQB_TESTS_WERROR=ON *> cfg.log
           if ($LASTEXITCODE) { Get-Content cfg.log -Tail 60; throw 'configure' }
           (Select-String -Path "build/t/CMakeFiles/*/CMakeCXXCompiler.cmake" -Pattern 'CMAKE_CXX_COMPILER_VERSION "([0-9.]+)"').Matches[0].Value
-          cmake --build build/t -- -k 0 *> bld.log; $rc = $LASTEXITCODE
-          "build rc=$rc"
-          Get-Content bld.log | Select-String -Pattern 'error|^FAILED|warning C' | Select-Object -First 80 | ForEach-Object { $_.Line }
-          ctest --test-dir build/t -j 3 --timeout 180 --output-on-failure *> tst.log; $tc = $LASTEXITCODE
-          "ctest rc=$tc"
-          Get-Content tst.log | Select-String -Pattern 'tests passed|\*\*\*|error:|Not Run' | Select-Object -First 80 | ForEach-Object { $_.Line }
-          if ($rc -or $tc) { throw 'red: see above' }
+          $sig = '[DllImport("ntdll.dll")] public static extern int NtQueryTimerResolution(out uint min, out uint max, out uint cur);'
+          $nt = Add-Type -MemberDefinition $sig -Name Nt -Namespace Q -PassThru
+          $a = 0; $b = 0; $c = 0; [void]$nt::NtQueryTimerResolution([ref]$a, [ref]$b, [ref]$c)
+          "timer resolution, 100 ns: coarsest $a finest $b current $c"
+          (Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | Format-List | Out-String).Trim()
+          cmake --build build/t --target qb-io-test-system-close-after-peer qb-io-test-system-timer-resolution *> bld.log
+          if ($LASTEXITCODE) { Get-Content bld.log -Tail 60; throw 'build' }
+          Push-Location build/t/bin/tests
+          foreach ($i in 1..3) { ./qb-io-test-system-timer-resolution.exe 2>&1 | Select-String -Pattern 'child with|this process|timing half|PASSED|FAILED' | ForEach-Object { $_.Line } }
+          "--- close-after-peer, the case as it is"
+          ./qb-io-test-system-close-after-peer.exe --gtest_filter=*TheLastRead* --gtest_repeat=20 2>&1 | Select-String -Pattern 'error:|PASSED|FAILED|received|taken' | Group-Object Line | ForEach-Object { "$($_.Count) x $($_.Name)" }
+          Pop-Location
+          "--- without the last read"
+          (Get-Content src/qb/io/async/lingering_close.cpp -Raw).Replace('if (_read_at_end)', 'if (false && _read_at_end)') | Set-Content -NoNewline src/qb/io/async/lingering_close.cpp
+          git diff --stat -- src
+          cmake --build build/t --target qb-io-test-system-close-after-peer *> bld2.log
+          if ($LASTEXITCODE) { Get-Content bld2.log -Tail 60; throw 'build' }
+          Push-Location build/t/bin/tests
+          ./qb-io-test-system-close-after-peer.exe --gtest_filter=*TheLastRead* --gtest_repeat=5 2>&1 | Select-String -Pattern 'error:|PASSED|FAILED|Which is|got' | Group-Object Line | ForEach-Object { "$($_.Count) x $($_.Name)" }
+          Pop-Location

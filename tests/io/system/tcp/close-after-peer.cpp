@@ -83,6 +83,17 @@ public:
     }
 };
 
+/// The octets `socket` has received and not given yet, or -1.
+std::ptrdiff_t
+readable_now(qb::io::tcp::socket const &socket) {
+#ifdef _WIN32
+    u_long held = 0;
+#else
+    int held = 0;
+#endif
+    return ::QB_IOCTLSOCKET(socket.native_handle(), FIONREAD, &held) == 0 ? static_cast<std::ptrdiff_t>(held) : -1;
+}
+
 /// Closes a silent peer once the case has read what it judges, or after a minute: a call that blocks on that peer
 /// returns only then.
 class LateClose {
@@ -638,7 +649,6 @@ TEST_F(CloseAfterPeer, TheLastReadBeforeTheFinalCloseKeepsWhatIsStillToBeDeliver
     client.disconnect(); // what is still in the OBJECT is dropped with it, as before
     ASSERT_TRUE(pump_until_disposed(client));
     const std::size_t taken = client.bytes_written(); // what the socket took: all of it must arrive
-    ASSERT_GE(taken, 4 * payload.size()) << "the socket took too little for anything to wait behind the peer's receive buffer";
     ASSERT_EQ(closing(), 1u);
     const std::vector<char> late(4096, 'l');
     ASSERT_EQ(pair.peer.write(late.data(), late.size()), 4096); // arrives; no loop pass reads it
@@ -653,6 +663,10 @@ TEST_F(CloseAfterPeer, TheLastReadBeforeTheFinalCloseKeepsWhatIsStillToBeDeliver
             std::this_thread::sleep_for(1ms);
     }
     ASSERT_TRUE(arrived) << "the peer's late bytes never arrived";
+    // How much a socket takes is the system's: what the case needs is that the peer has not received all of it.
+    const std::ptrdiff_t received = readable_now(pair.peer);
+    ASSERT_GT(received, 0);
+    ASSERT_LT(static_cast<std::size_t>(received), taken) << "nothing waits on this side for the final close to drop";
     qb::io::async::listener::current.clear(); // the closing socket ends here, its input unread
     std::this_thread::sleep_for(100ms);
     const Read got = read_all(pair.peer, kHangBound, false);
