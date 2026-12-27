@@ -1154,8 +1154,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         [[nodiscard]] bool
         closed(std::uint64_t connection_id) const noexcept {
             if constexpr (detail::on_qbs_endpoint<Endpoint>)
-                return qbs().current_state() == detail::endpoint_of<Endpoint>::state::closed
-                       || (qbs().server_role() && connection_id != 0 && !qbs().is_connected_peer(connection_id));
+                return serves_nothing() || (qbs().server_role() && connection_id != 0 && !qbs().is_connected_peer(connection_id));
             else
                 return false;
         }
@@ -1164,7 +1163,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         [[nodiscard]] bool
         over() const noexcept {
             if constexpr (detail::on_qbs_endpoint<Endpoint>)
-                if (qbs().current_state() == detail::endpoint_of<Endpoint>::state::closed)
+                if (serves_nothing())
                     return true;
             return !(*this)();
         }
@@ -1173,6 +1172,14 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         [[nodiscard]] auto const &
         qbs() const noexcept {
             return static_cast<detail::endpoint_of<Endpoint> const &>(endpoint);
+        }
+        /// Whether its endpoint is closed and reaches no started backend. The state alone does not say it: a client that closed,
+        /// then was given a backend that the program started, opens streams there, its state still closed (Huly QB-1389). One
+        /// that closes under the admission is told by its epoch, which moves as its close is told.
+        [[nodiscard]] bool
+        serves_nothing() const noexcept {
+            return qbs().current_state() == detail::endpoint_of<Endpoint>::state::closed
+                   && (qbs().server_role() || !qbs().serves_a_started_backend());
         }
     };
     /// A registry fed with no endpoint: nothing ends under it, and a refused stream is remembered.
@@ -3657,25 +3664,26 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         }
         return {admitted.get(), resets}; // the registry's: nothing of the program ran since
     }
-    /// The credit owed on a stream just opened, then what its drain left of the stream. A refusal was marked before it. A
-    /// session the drain took out leaves its stream refused, marked now; one whose stream closed whole there, or is another
-    /// session's by now, leaves nothing to mark nor to reset. Only qb's own sessions owe: each knows whether its stream is
-    /// gone (`stream_gone()`).
+    /// The credit owed on a stream just opened, then what its drain left of the stream. A refusal was marked before it, and
+    /// its stream is reset unless it closed whole there (Huly QB-1382). A session the drain took out leaves its stream
+    /// refused, marked now; one whose stream closed whole there, or is another session's by now, leaves nothing to mark nor
+    /// to reset. Only qb's own sessions owe: each knows whether its stream is gone (`stream_gone()`).
     template <typename Endpoint>
     [[nodiscard]] QB_NOINLINE QB_COLD static opened
     credit_opened(io_handler &self, std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t owed,
                   std::shared_ptr<StreamSession> session, bool resets, its_transport<Endpoint> const &here) {
+        const stream_key   key{connection_id, stream_id};
         const kept_session admitted{self, std::move(session)}; // released under a frame
+        const making_frame crediting{self, key};               // told the stream's whole close
         if (here())
             give_back_through_facade(self, connection_id, stream_id, owed);
         if (!admitted.shared())
-            return {nullptr, resets};
+            return {nullptr, resets && !crediting.forgotten()};
         if (auto *const registered = admitted.still_registered())
             return {registered, false};
         if (stream_gone(*admitted.shared()))
             return {nullptr, false};
         if (here()) {
-            const stream_key key{connection_id, stream_id};
             forget_taken_out(self, key, admitted.shared().get()); // as one its creation hook took out: refused, reset here alone
             mark_ended(self, key, ended_stream::reset);
         }

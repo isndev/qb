@@ -20117,7 +20117,10 @@ struct Rig {
     }
 };
 
-/// Each act of a hook on the stream it runs for, through one door: refused but by the first, and no mark left.
+/// Each act of a hook on the stream it runs for, through one door: refused but by the first, no mark left, and its stream
+/// reset once -- by the hook, or by the refusal. Under a dispatch the close that the hook's reset brings is told after the
+/// data's handlers: the refusal of a hook that then throws has not heard it, and asks for the reset too, which qb's native
+/// backend drops (`QuicHandshakeNativeBackend.AStreamResetTwiceIsToldOneClose`).
 template <typename Session>
 void
 no_mark_outlives_a_refused_stream(door by) {
@@ -20134,6 +20137,14 @@ no_mark_outlives_a_refused_stream(door by) {
             static_cast<void>(rig.enter(by));
             EXPECT_EQ(rig.server.session_count(), what == act::nothing ? 1u : 0u);
             EXPECT_FALSE(rig.server.__is_ended_stream__(peer, 0)) << "the stream closed and its mark stayed";
+            // A server tells that a connection closed by its peers, and resets there: its backend, which closed it, ignores it.
+            if (what == act::closes_the_connection || what == act::closes_the_connection_then_throws)
+                continue;
+            const bool none       = what == act::nothing || what == act::closes_the_server;
+            const bool asks_twice = what == act::resets_then_throws && by == door::dispatched;
+            const bool the_hooks  = what == act::resets || (what == act::resets_then_throws && !asks_twice);
+            EXPECT_EQ(rig.raw->reset_stream_calls, none ? 0 : asks_twice ? 2 : 1) << "a stream already closed was reset again";
+            EXPECT_EQ(rig.raw->reset_stream_code, none ? 0u : the_hooks ? 5u : 1u);
         }
     }
 }
@@ -20372,6 +20383,38 @@ TEST(QuicAdapterServer, ARefusedStreamItsHookResetLeavesNoMarkWhenItsCreditAdmit
     EXPECT_EQ(rig.hooks, (std::vector<std::uint64_t>{0, 4}));
     EXPECT_FALSE(rig.server.__is_ended_stream__(quic_adapter_mark_test::peer, 0)) << "the stream closed and its mark stayed";
     EXPECT_EQ(rig.server.session_count(), 1u);
+    EXPECT_EQ(rig.raw->reset_stream_calls, 1) << "a stream already closed was reset again";
+    EXPECT_EQ(rig.raw->reset_stream_code, 5u);
+}
+
+/**
+ * @test A refused stream that closes under the registration's credit is not reset once more
+ * @brief Huly QB-1382: the open reset it by what its admission had answered, before the credit: a handler of another
+ *        stream, under that credit, had reset it, its whole close told there. The close of one half leaves ours open: that
+ *        stream is reset, as refused.
+ */
+TEST(QuicAdapterServer, ARefusedStreamThatClosesUnderItsCreditIsNotResetAgain) {
+    namespace t = quic_adapter_mark_test;
+    for (const bool whole : {true, false}) {
+        SCOPED_TRACE(whole ? "closed whole" : "one half closed");
+        t::Owing    rig;
+        auto *const session = rig.open(
+            [&rig, whole](qb::io::test::DummyQuicStreamSession &made) {
+                if (made.id() == 0)
+                    rig.server.unregisterSession(t::peer, 0);
+                else if (whole)
+                    rig.close_told(0);
+                else
+                    rig.server.stop_stream(t::peer, 0, 5);
+            },
+            [&rig] { quic_adapter_test::queue_stream_data(*rig.raw, t::peer, 4, "data"); });
+        EXPECT_EQ(session, nullptr);
+        EXPECT_EQ(rig.hooks, (std::vector<std::uint64_t>{0, 4}));
+        EXPECT_EQ(rig.server.session_count(), 1u);
+        EXPECT_FALSE(rig.server.__is_ended_stream__(t::peer, 0)) << "the stream closed and its mark stayed";
+        EXPECT_EQ(rig.raw->reset_stream_calls, 1) << "a stream already closed was reset again";
+        EXPECT_EQ(rig.raw->reset_stream_code, whole ? 5u : 1u);
+    }
 }
 
 /**
@@ -21192,6 +21235,40 @@ a_session_of_the_next_transport_is_left_alone() {
         }
 }
 
+/// A client that closed, then was given a backend that the program started: its state stays closed, and it opens streams
+/// there. The program clears the registry under a session's making: nothing closed, and the session goes on as a live
+/// client's does -- refused by a making that throws, or by its creation hook, which cleared it: its stream is then reset.
+inline void
+a_closed_client_opens_on_the_backend_given() {
+    for (const bool closed : {false, true})
+        for (const bool fails : {false, true}) {
+            SCOPED_TRACE(std::string{closed ? "a closed client" : "a live one"} + (fails ? ", throws" : ", returns"));
+            under_each_making<qb::io::async::quic::connector>([&](auto &rig) {
+                if (closed) {
+                    rig.host.close();
+                    auto next = make_fake(rig.raw);
+                    quic_adapter_started_test::start(*rig.raw);
+                    rig.raw->reset_reports_close = false;
+                    rig.host.set_backend(std::move(next));
+                    EXPECT_EQ(rig.host.current_state(), qb::io::async::quic::endpoint::state::closed);
+                }
+                rig.host.throws = fails;
+                rig.host.step   = [&rig](std::uint64_t) {
+                    rig.host.clearSessions();
+                };
+                void const *session = nullptr;
+                rig.calls([&] { session = rig.host.open_bidirectional_stream_session(); });
+                const bool kept = rig.host.at == place::constructor && !fails;
+                EXPECT_EQ(rig.raw->open_bidi_calls, 1);
+                EXPECT_EQ(session != nullptr, kept);
+                EXPECT_EQ(rig.host.session_count(), kept ? 1u : 0u);
+                EXPECT_EQ(rig.raw->reset_stream_calls, kept ? 0 : 1) << "the stream opened stays open, its id known to nobody";
+                EXPECT_EQ(rig.raw->reset_stream_code, kept ? 0u : 1u);
+                EXPECT_EQ(rig.thrown, "");
+            });
+        }
+}
+
 /// A facade that takes one session, whose first making registers another: for the next stream, or for its own.
 template <template <typename, typename> class Facade>
 void
@@ -21438,6 +21515,16 @@ TEST(QuicAdapterConnector, ASessionTheMakingOfAnotherRegisteredOnTheNextTranspor
 TEST(QuicAdapterServer, ASessionWhoseConstructorRegistersAnotherTakesNoPlacePastTheCap) {
     quic_adapter_unmade_test::the_one_place_is_taken_once<qb::io::async::quic::server>();
     quic_adapter_unmade_test::the_one_place_is_taken_once<qb::io::async::quic::connector>();
+}
+
+/**
+ * @test A stream opened on a backend that the program started is not left open with no session
+ * @brief Huly QB-1382: the state of a closed client says closed after it was given such a backend, which its opens reach
+ *        (Huly QB-1389). A session whose constructor cleared the registry was let go there as if its endpoint had closed,
+ *        and the stream, opened, was neither served nor reset.
+ */
+TEST(QuicAdapterConnector, AStreamOpenedOnABackendTheProgramStartedIsServedOrReset) {
+    quic_adapter_unmade_test::a_closed_client_opens_on_the_backend_given();
 }
 
 /// @test The close of a stream touches nothing of a transport that the release of its session started (Huly QB-1399)
