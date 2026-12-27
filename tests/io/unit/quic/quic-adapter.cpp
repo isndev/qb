@@ -22140,3 +22140,36 @@ TEST(QuicAdapterStream, ASessionsConstructorThatThrowsRefusesItsStreamInEveryFor
     quic_adapter_unmade_test::a_registry_refuses_what_its_constructor_threw_for<form::id>();
     quic_adapter_unmade_test::a_registry_refuses_what_its_constructor_threw_for<form::nothing>();
 }
+
+// =============================================================================
+// The hooks of the harnesses above belong to the test that sets them (Huly QB-1447)
+// =============================================================================
+
+namespace quic_adapter_test {
+/// As each test ends, however it ends, the hooks it set are taken off: they hold references to its locals, and the tests run in
+/// a random order.
+struct HooksEndWithTheirTest final : ::testing::EmptyTestEventListener {
+    void
+    OnTestEnd(::testing::TestInfo const &) override {
+        quic_eos_hook                        = nullptr;
+        quic_disconnected_hook               = nullptr;
+        quic_frame_hook                      = nullptr;
+        own_eos_hook                         = nullptr;
+        quic_adapter_unmade_test::at_release = nullptr;
+    }
+};
+const bool hooks_end_with_their_test = [] {
+    ::testing::UnitTest::GetInstance()->listeners().Append(new HooksEndWithTheirTest); // the framework's to delete
+    return true;
+}();
+} // namespace quic_adapter_test
+
+/// @test No hook of a harness is left set by the tests that ran before this one
+TEST(QuicAdapterHarness, NoHookOutlivesTheTestThatSetIt) {
+    ASSERT_TRUE(quic_adapter_test::hooks_end_with_their_test);
+    EXPECT_FALSE(quic_adapter_test::quic_eos_hook);
+    EXPECT_FALSE(quic_adapter_test::quic_disconnected_hook);
+    EXPECT_FALSE(quic_adapter_test::quic_frame_hook);
+    EXPECT_FALSE(quic_adapter_test::own_eos_hook);
+    EXPECT_FALSE(quic_adapter_unmade_test::at_release);
+}
