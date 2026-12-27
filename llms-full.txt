@@ -1071,7 +1071,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   `substr` throw). _(string.h:289)_ Its value is its `size()` characters: comparisons, searches and
   `operator<<` span that whole length, an interior `'\0'` included, as `std::string`'s do. A char
   buffer is read up to its first NUL; only `(ptr, len)` keeps interior NULs.
-- **DoS bounds are enforced:** read/write buffers cap at 200 MB (`QB_MAX_READ/WRITE_BUFFER_SIZE`), a
+- **DoS bounds are enforced:** read/write buffers cap at 200 MiB (`QB_MAX_READ/WRITE_BUFFER_SIZE`), a
   message at 100 MB (`QB_MAX_MESSAGE_SIZE`); exceeding them marks the protocol `not_ok()` and closes the
   connection. A protocol signals unrecoverable framing errors via `not_ok()` -- from `getMessageSize()` as from
   `onMessage()`, the connection closes on the event that carried the bad bytes, after a reply already queued

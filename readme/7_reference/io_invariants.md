@@ -652,8 +652,8 @@ peer's memory footprint (`src/qb/io/config.h:174-175`, `:250-251`, `:264-265`):
 | Constant | Default | Enforced by |
 | --- | --- | --- |
 | `QB_MAX_MESSAGE_SIZE` | 100 MB | per-message cap; over-limit marks the protocol `not_ok()` and disconnects with `message_too_large` |
-| `QB_MAX_READ_BUFFER_SIZE` | 200 MB | input buffer growth; a read takes at most the room left, and one that finds none returns `ErrBufferLimitExceeded` and disconnects with `buffer_overflow` |
-| `QB_MAX_WRITE_BUFFER_SIZE` | 200 MB | output buffer growth; over-limit makes `publish()` return `nullptr` and disconnects with `buffer_overflow` |
+| `QB_MAX_READ_BUFFER_SIZE` | 200 MiB | input buffer growth; a read takes at most the room left, and one that finds none returns `ErrBufferLimitExceeded` and disconnects with `buffer_overflow` |
+| `QB_MAX_WRITE_BUFFER_SIZE` | 200 MiB | output buffer growth; over-limit makes `publish()` return `nullptr` and disconnects with `buffer_overflow` |
 
 Setting a cap to `SIZE_MAX` disables that limit
 (`src/qb/io/stream.h:200-201`, `:596-597`); it is discouraged for any network-facing
