@@ -1929,10 +1929,11 @@ policy.
   connection id, then its own (connection 0). A handler that listens again under those closes replaces the endpoint's
   own. What was queued to write is dropped.
 
-- **A QUIC endpoint's `close()` closes only the backend it was called on (Huly QB-1398).** Called from a handler of a
-  read, `close()` first writes what that read left to write, and a handler run by that write may call `set_backend()`.
-  The backend is now read again after the write: one withdrawn there is not called, one put in its place, which no
-  start returned on, is not closed, and a transport that failed there has its close told once.
+- **A QUIC endpoint's `close()` and `close_connection()` close only the backend they were called on (Huly QB-1398).**
+  Called from a handler of a read, each first writes what that read left to write, and a handler run by that write may
+  call `set_backend()`, or start the endpoint again under a `close_connection()`. The backend is now read again after
+  the write: one withdrawn there is not called, one put in its place is not closed, nor is a connection of it, and a
+  transport that failed there has its close told once.
 
 - **The DATAGRAMs a QUIC connection received and no drain takes are bounded (Huly QB-1400).** A server refused the
   memory to list a peer keeps its events and takes no other from its backend until it can. The DATAGRAMs that its

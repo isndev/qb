@@ -2166,9 +2166,13 @@ public:
                                       reason);
         bool        ended = false; // the mark of this call
         marked_call call{*this, ended};
+        const auto  epoch = _transport_epoch;
         write_what_the_backend_owes();
         try {
-            _backend->close_connection(connection_for(connection_id), application_error_code, reason);
+            // Under that write a handler may have started another transport, withdrawn the backend or put one in its place,
+            // started or not; or the transport failed, its close told: the connection named is gone (Huly QB-1398).
+            if (_transport_epoch == epoch && !_transport_failed && serves_a_started_backend())
+                _backend->close_connection(connection_for(connection_id), application_error_code, reason);
         } catch (...) {
             // Its own failure -- an allocation building the CONNECTION_CLOSE --: held, and what it queued before it --
             // the native one queues the close past such a failure -- drained and told before the call goes on with it,
