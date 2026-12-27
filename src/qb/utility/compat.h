@@ -388,7 +388,8 @@ private:
 #endif
 
 /// `prefix`, then `value` as `<<` writes it. Whole, or `std::bad_alloc`: a stream refused the memory it grows into keeps
-/// that to itself, throws nothing, and its text comes back cut (Huly QB-1415).
+/// that to itself, throws nothing, and its text comes back cut (Huly QB-1415). A value whose `<<` sets `failbit` ends the
+/// text there: that is what it writes.
 template <typename T>
 [[nodiscard]] inline std::string
 format_message(std::string_view prefix, T const &value) {
