@@ -941,3 +941,27 @@ if((MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC") AND NOT QB_ENABLE_MSVC_ITERAT
     target_link_libraries(qb-io-test-unit-iterator-level-kept PRIVATE ${PROJECT_NAME})
     target_compile_definitions(qb-io-test-unit-iterator-level-kept PRIVATE QB_MSVC_ITERATOR_DEBUG=1)
 endif()
+
+# read-path (Huly QB-1284, QB-1415): what a client does after each read is not split out of its dispatch as cold code. The
+# object of a client that declares every handler, read with readelf beside a control that is split
+# (build-contracts/read-path/check.cmake). clang's hot-cold splitting, on by default in Apple's clang alone, is asked for
+# here. Registered where that was seen to tell the two apart, clang 19 and 22 on Linux x86-64: not for an instrumented
+# build, whose functions clang does not split, nor with link-time optimization, whose objects hold no code yet.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64"
+   AND CMAKE_READELF AND NOT QB_SANITIZE AND NOT QB_ENABLE_LTO AND NOT QB_COVERAGE_COMPILE_OPTS)
+    add_library(qb-io-test-unit-read-path-object OBJECT build-contracts/read-path/client.cpp)
+    add_library(qb-io-test-unit-read-path-control OBJECT build-contracts/read-path/control.cpp)
+    foreach(_qb_read_path_unit object control)
+        _qb_apply_target_properties(qb-io-test-unit-read-path-${_qb_read_path_unit})
+        qb_apply_test_werror(qb-io-test-unit-read-path-${_qb_read_path_unit})
+        target_link_libraries(qb-io-test-unit-read-path-${_qb_read_path_unit} PRIVATE ${PROJECT_NAME})
+        target_compile_options(qb-io-test-unit-read-path-${_qb_read_path_unit}
+                               PRIVATE -O2 -ffunction-sections "SHELL:-mllvm -hot-cold-split=true")
+    endforeach()
+    unset(_qb_read_path_unit)
+    add_test(NAME qb-io-test-unit-read-path
+             COMMAND "${CMAKE_COMMAND}" "-DOBJECT=$<TARGET_OBJECTS:qb-io-test-unit-read-path-object>"
+                     "-DCONTROL=$<TARGET_OBJECTS:qb-io-test-unit-read-path-control>" "-DREADELF=${CMAKE_READELF}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/read-path/check.cmake")
+    set_tests_properties(qb-io-test-unit-read-path PROPERTIES LABELS "tier:unit;module:qb-io" TIMEOUT 60)
+endif()
