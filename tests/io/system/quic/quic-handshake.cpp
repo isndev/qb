@@ -4686,7 +4686,8 @@ public:
         ngtcp2_cid_init(&its, bytes.data(), bytes.size());
         bytes.fill(0xb2);
         ngtcp2_cid_init(&ours, bytes.data(), bytes.size());
-        auto at = path();
+        ngtcp2_path_storage at;
+        set_path(at);
         EXPECT_EQ(ngtcp2_conn_client_new(&_connection, &its, &ours, &at.path, NGTCP2_PROTO_VER_V1, &calls, &settings, &params, nullptr, this),
                   0);
         ngtcp2_conn_set_tls_native_handle(_connection, _crypto);
@@ -4703,8 +4704,9 @@ public:
     void
     exchange_with(qb::io::quic::backend &server) {
         std::array<std::uint8_t, NGTCP2_MAX_UDP_PAYLOAD_SIZE> buffer;
+        ngtcp2_path_storage                                   at;
         while (!_closed) {
-            auto       at      = path();
+            set_path(at);
             const auto written = ngtcp2_conn_write_pkt(_connection, &at.path, nullptr, buffer.data(), buffer.size(), now());
             ASSERT_GE(written, 0) << ngtcp2_strerror(static_cast<int>(written));
             if (written == 0)
@@ -4714,7 +4716,7 @@ public:
         for (auto const &packet : server.drain_packets()) {
             if (_closed)
                 break;
-            auto            at = path();
+            set_path(at);
             ngtcp2_pkt_info info{};
             const int answer = ngtcp2_conn_read_pkt(_connection, &at.path, &info, reinterpret_cast<std::uint8_t const *>(packet.payload.data()),
                                                     packet.payload.size(), now());
@@ -4729,12 +4731,11 @@ private:
         return static_cast<ngtcp2_tstamp>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
     }
-    [[nodiscard]] ngtcp2_path_storage
-    path() const {
-        ngtcp2_path_storage at;
+    /// In place, in the caller's: its pointers name its own addresses, and a copy's would name the original's.
+    void
+    set_path(ngtcp2_path_storage &at) const {
         ngtcp2_path_storage_init(&at, reinterpret_cast<ngtcp2_sockaddr const *>(&_local.sa_), _local.len(),
                                  reinterpret_cast<ngtcp2_sockaddr const *>(&_remote.sa_), _remote.len(), nullptr);
-        return at;
     }
 
     qb::io::endpoint                          _local{"127.0.0.1", kClientPort};
