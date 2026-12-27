@@ -53,6 +53,24 @@ using namespace std::chrono_literals;
 
 namespace spawn_on_test {
 
+/// How long an idle core of these cases parks. An event, a timer or a deadline ends a park at once; a stop of the engine
+/// does not -- it is read when the park ends -- hence a short one.
+inline constexpr qb::duration idle_park = 10ms;
+
+/// The kit of these cases: every core it runs parks when it is idle (Huly QB-1430). Where more cores spin than the host has
+/// processors, every event between two of them waits for a time slice. A case that needs a core that spins, or one that
+/// parks for longer, takes a `qb::test::TestKit` and says why.
+class KitOfParkingCores : public qb::test::TestKit {
+public:
+    template <typename... Asks, typename Scenario>
+    qb::test::RunResult
+    run(Scenario &&scenario, qb::duration watchdog = 10s, qb::CoreId core = 0) {
+        (void) engine().core(core); // the driver's: a case may add no other actor there
+        engine().setLatency(idle_park);
+        return qb::test::TestKit::run<Asks...>(std::forward<Scenario>(scenario), watchdog, core);
+    }
+};
+
 /// What a spawned actor reports from its `onInit()`: where it runs and what it was built with.
 struct Hello : qb::Event {
     qb::CoreId     core = 0;
@@ -806,7 +824,7 @@ hello_then_pause(qb::ScopedCoroContext ctx, qb::ActorId probe, qb::duration d) {
 /// core is held from inside the request, past the timeout and the grace the caller's own deadline used to add.
 void
 an_answer_delayed_by_a_stall_is_the_spawners(qb::CoreId spawner_core) {
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     (void) kit.add<qb::Spawner>(spawner_core);
     const auto run = kit.run<qb::SpawnRequest>(
         [spawner_core](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
@@ -824,7 +842,7 @@ an_answer_delayed_by_a_stall_is_the_spawners(qb::CoreId spawner_core) {
 using namespace spawn_on_test;
 
 TEST(SpawnOn, CreatesAnActiveActorOnAnotherCoreThatRunsThere) {
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe = kit.probe<Hello, Pong>(0);
     (void) kit.add<qb::Spawner>(1);
     const auto run = kit.run<qb::SpawnRequest>(
@@ -849,7 +867,7 @@ TEST(SpawnOn, CreatesAnActiveActorOnAnotherCoreThatRunsThere) {
 }
 
 TEST(SpawnOn, TheCallersOwnCoreWorksToo) {
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe = kit.probe<Hello>(0);
     (void) kit.add<qb::Spawner>(0);
     const auto run = kit.run<qb::SpawnRequest>([probe](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
@@ -866,7 +884,7 @@ TEST(SpawnOn, AnAsyncInitIsWaitedForBeforeTheAnswer) {
     // No deadline of the Spawner's and none of the core's: a host that stalls for seconds under this case changes
     // nothing of what it reads.
     qb::test::ScopedDeadline none{0u};
-    qb::test::TestKit        kit;
+    KitOfParkingCores        kit;
     (void) kit.add<qb::Spawner>(1);
     (void) kit.add<Idle>(0);
     const auto run = kit.run<qb::SpawnRequest>(
@@ -881,7 +899,7 @@ TEST(SpawnOn, AnAsyncInitIsWaitedForBeforeTheAnswer) {
 }
 
 TEST(SpawnOn, AnInitThatFailsIsRefusedOrNotReadyByWhenItFails) {
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     (void) kit.add<qb::Spawner>(1);
     const auto run = kit.run<qb::SpawnRequest>(
         [](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
@@ -902,7 +920,7 @@ TEST(SpawnOn, AnInitThatFailsIsRefusedOrNotReadyByWhenItFails) {
 }
 
 TEST(SpawnOn, AConstructorThatThrowsIsRefusedAndTheCoreKeepsServing) {
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe = kit.probe<Hello>(0);
     (void) kit.add<qb::Spawner>(1);
     const auto run = kit.run<qb::SpawnRequest>(
@@ -918,7 +936,7 @@ TEST(SpawnOn, AConstructorThatThrowsIsRefusedAndTheCoreKeepsServing) {
 }
 
 TEST(SpawnOn, ATimeoutOfZeroWaitsWithoutADeadline) {
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     (void) kit.add<qb::Spawner>(1);
     const auto run = kit.run<qb::SpawnRequest>(
         [](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
@@ -932,7 +950,7 @@ TEST(SpawnOn, ATimeoutOfZeroWaitsWithoutADeadline) {
 }
 
 TEST(SpawnOn, AServiceAlreadyOnTheCoreIsRefused) {
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     (void) kit.add<qb::Spawner>(1);
     (void) kit.add<Registry>(1);
     const auto run = kit.run<qb::SpawnRequest>(
@@ -949,7 +967,7 @@ TEST(SpawnOn, ACoreWithoutSpawnerOrThatDoesNotExistIsUnreachable) {
     // `unreachable` is a fact read before anything is sent, not the end of a wait: a timeout of zero -- no deadline at
     // all -- gets it too, where it used to wait until its caller was killed.
     std::atomic<int>  letters{0};
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     (void) kit.add<Idle>(1);                                     // core 1 runs, but no spawner there
     for (const qb::CoreId core : {qb::CoreId{0}, qb::CoreId{1}}) // an event for a core the engine does not run is its sender's dead letter
         kit.engine().core(core).setDeadLetterHandler([&letters](qb::DeadLetter const &) { ++letters; });
@@ -969,7 +987,7 @@ TEST(SpawnOn, ACoreWithoutSpawnerOrThatDoesNotExistIsUnreachable) {
 }
 
 TEST(SpawnOn, ManySpawnsInFlightEachGetTheirOwnActor) {
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe = kit.probe<Hello>(0);
     (void) kit.add<qb::Spawner>(1);
     const auto run = kit.run<qb::SpawnRequest>(
@@ -999,7 +1017,7 @@ TEST(SpawnOn, ManySpawnsInFlightEachGetTheirOwnActor) {
 TEST(SpawnOn, ACallerThatDoesNotRegisterSpawnRequestNeverSeesTheAnswer) {
     // The answer is a dead letter at the driver, so spawn_on has nothing to return -- and it returns nothing: it used
     // to call the core unreachable 350 ms later, with the actor alive on it.
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe = kit.probe<Hello>(0);
     (void) kit.add<qb::Spawner>(1);
     const auto run = kit.run(
@@ -1018,7 +1036,7 @@ TEST(SpawnOn, ACallerThatDoesNotRegisterSpawnRequestNeverSeesTheAnswer) {
 
 TEST(SpawnOn, ATimeoutOfMaxIsNoDeadlineNotAnOverflow) {
     // The caller's own deadline, timeout + a grace, overflowed for qb::duration::max() (UBSan): it has none now.
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     (void) kit.add<qb::Spawner>(1);
     const auto run = kit.run<qb::SpawnRequest>([](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
         const auto w = co_await qb::spawn_on<SlowInit>(ctx, 1, qb::duration::max(), qb::duration{std::chrono::milliseconds(50)});
@@ -1031,7 +1049,7 @@ TEST(SpawnOn, TheCoresActivationDeadlineStillBoundsAZeroTimeout) {
     // A zero timeout sets no deadline of the Spawner's, and the caller has none; the target core still fails an onInit() that
     // outlasts its activation deadline, and the answer is not_ready (the docs said "no deadline").
     qb::test::ScopedDeadline deadline{300u * 1000u * 1000u}; // 300 ms, before start(), restored after the run
-    qb::test::TestKit        kit;
+    KitOfParkingCores        kit;
     (void) kit.add<qb::Spawner>(1);
     const auto run = kit.run<qb::SpawnRequest>(
         [](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
@@ -1061,7 +1079,7 @@ TEST(SpawnOn, AnAnswerDelayedByAStallOfTheCallersOwnCoreIsNotReadAsUnreachable) 
 TEST(SpawnOn, ASpawnerKilledUnderARequestAnswersNotReadyWithTheId) {
     // The actor exists and its init runs when the Spawner is killed: the Spawner's wait died with it, and the caller,
     // which times nothing, would have waited for ever. A killed Spawner answers what waits on it.
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe = kit.probe<Hello>(0);
     (void) kit.add<qb::Spawner>(1);
     const auto run = kit.run<qb::SpawnRequest>(
@@ -1080,8 +1098,11 @@ TEST(SpawnOn, ASpawnerKilledUnderARequestAnswersNotReadyWithTheId) {
 }
 
 TEST(SpawnOn, ARequestSentBehindAKillOfItsSpawnerIsUnreachable) {
+    // The Spawner's core spins: one that parks wakes to the kill and to the request behind it together more often, and
+    // the killed Spawner answers (`ARequestThatReachesAKilledSpawnerCreatesNothing`) where this caller must read it gone.
     qb::test::TestKit kit;
     (void) kit.add<qb::Spawner>(1);
+    kit.engine().core(0).setLatency(idle_park);
     const auto run = kit.run<qb::SpawnRequest>(
         [](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             ctx.push_to<qb::KillEvent>(qb::Actor::getServiceId<qb::Spawner>(1));
@@ -1097,7 +1118,7 @@ TEST(SpawnOn, ASpawnerWhoseCoreStopsOnAnErrorIsReadAsGone) {
     // The end that answers nobody: an exception out of a handler ends the Spawner's core, and what its pipes held is
     // not sent. The caller reads that the Spawner is gone -- a fact it samples, not a deadline -- and the request it
     // shares with the Spawner says an actor was created: `not_ready`, with the id. `unreachable` would lose it.
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe   = kit.probe<Hello>(0);
     const auto        thrower = kit.add<Thrower>(1);
     (void) kit.add<qb::Spawner>(1);
@@ -1121,7 +1142,7 @@ TEST(SpawnOn, ASpawnFromAnOnInitWaitsForTheTargetsSpawnerToBeBuilt) {
     // onInit() runs while the other cores still build their actors: the target's Spawner does not exist yet -- its
     // core is building, for 400 ms, the actor added ahead of it. spawn_on lets its core take a turn first.
     const qb::test::ScopedDeadline off{0}; // no bound of the core's on the init either: only the run's
-    qb::test::TestKit              kit;
+    KitOfParkingCores              kit;
     const auto                     told = kit.probe<Spawned>(0);
     (void) kit.add<SlowToBuild>(1, 400ms);
     (void) kit.add<qb::Spawner>(1);
@@ -1147,7 +1168,7 @@ TEST(SpawnOn, AnAnswerOfASpawnerEndedAtOnceIsReadBeforeItIsReadAsGone) {
     // `not_ready`, of an actor the Spawner had said was active. (An init that ends outside the hold -- 250 ms into a
     // hold from 150 to 550 -- proves less, and cannot fail for it.)
     const qb::test::ScopedDeadline off{0}; // no bound of the core's on the init either: only the run's
-    qb::test::TestKit              kit;
+    KitOfParkingCores              kit;
     const auto                     staller = kit.add<Staller>(0);
     const auto                     stopper = kit.add<EndAfterPasses>(1, qb::Actor::getServiceId<qb::Spawner>(1), SIGINT);
     (void) kit.add<qb::Spawner>(1);
@@ -1174,7 +1195,7 @@ TEST(SpawnOn, AnAnswerOfASpawnerEndedAtOnceIsReadBeforeItIsReadAsGone) {
 TEST(SpawnOn, ARequestThatReachesAKilledSpawnerCreatesNothing) {
     // A request in the same batch as the kill, behind it -- a raw ask, sent at once: the Spawner still stands, for one
     // pass, and must not create an actor it will never report. It answers `unreachable`.
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe = kit.probe<Hello>(0);
     (void) kit.add<qb::Spawner>(1);
     const auto run = kit.run<qb::SpawnRequest>(
@@ -1230,7 +1251,7 @@ TEST(SpawnOn, AWaitThatEndsInAKilledSpawnersLastPassIsNoDeadLetter) {
     // the kill, in the batch that carries both. A settlement pushed then would be read once the Spawner is dead: a
     // dead letter of its core, counted, logged and handed to the user's handler, for an event no user sent.
     std::atomic<int>  letters{0};
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe  = kit.probe<Hello>(0);
     const auto        keeper = kit.add<GateKeeper>(0);
     (void) kit.add<qb::Spawner>(0);
@@ -1265,7 +1286,7 @@ TEST(SpawnOn, ASettlementReadBehindTheKillThatAnsweredItsRequestAnswersNobody) {
     // that has answered the request and is still alive, it finds none, and answers nobody. The kill's answer says what
     // the actor is when it is written: active.
     std::atomic<int>  letters{0};
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe  = kit.probe<Hello>(0);
     const auto        keeper = kit.add<GateKeeper>(1);
     (void) kit.add<qb::Spawner>(1);
@@ -1298,7 +1319,7 @@ TEST(SpawnOn, ASpawnedAnswerBehindABacklogOutlivesTheKillOfItsSpawner) {
     // has said it exists, to a probe on a third core, which the flood does not reach. A Spawner that left the census
     // a pass after its kill was read as gone long before its answer was: `unreachable`, of an actor that is active.
     // It leaves once the caller's core has read what it was sent.
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe   = kit.probe<Hello, Pong>(2);
     const auto        sink    = kit.add<SlowSink>(0, qb::duration{150us});
     const auto        flooder = kit.add<Flooder>(1, sink);
@@ -1328,7 +1349,7 @@ TEST(SpawnOn, ASpawnFromAnOnInitIsNotSentByAPumpOfItsCoresLoop) {
     // for 400 ms, the actor added ahead of its Spawner -- and returned `unreachable` for good. A pass of the core is
     // what it waits for, and no pump stands in for one.
     const qb::test::ScopedDeadline off{0}; // no bound of the core's on the init either: only the run's
-    qb::test::TestKit              kit;
+    KitOfParkingCores              kit;
     const auto                     told = kit.probe<Spawned>(0);
     (void) kit.add<SlowToBuild>(1, 400ms);
     (void) kit.add<qb::Spawner>(1);
@@ -1349,7 +1370,7 @@ TEST(SpawnOn, ASpawnerBuiltAfterARequestWasSentCreatesNothingForIt) {
     // A core's Spawner is killed and another built in its place. A request stamped before the second was born was
     // sent to the first: its caller reads the first gone and returns `unreachable`, whatever becomes of the request.
     // The second must create nothing for it -- an actor nobody would ever hear of -- and serves what is sent to it.
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe     = kit.probe<Hello, Spawned>(0);
     const auto        rebuilder = kit.add<Rebuilder>(1, probe);
     (void) kit.add<qb::Spawner>(1);
@@ -1392,6 +1413,7 @@ TEST(SpawnOn, ASpawnerBornLaterAtTheSameIdDoesNotStandForTheOneThatWasAsked) {
             std::this_thread::sleep_for(1ms);
         qb::Main engine;
         engine.addActor<qb::Spawner>(1);
+        engine.setLatency(idle_park);
         engine.start(); // returns once its core has built the Spawner
         built = true;
         while (!done.load())
@@ -1400,7 +1422,7 @@ TEST(SpawnOn, ASpawnerBornLaterAtTheSameIdDoesNotStandForTheOneThatWasAsked) {
         engine.join();
     });
     {
-        qb::test::TestKit kit;
+        KitOfParkingCores kit;
         const auto        probe   = kit.probe<Hello>(0);
         const auto        thrower = kit.add<Thrower>(1);
         (void) kit.add<qb::Spawner>(1);
@@ -1440,6 +1462,7 @@ TEST(SpawnOn, AnActorCreatedByASpawnerThatEndsWithItsEngineIsNotReadAsUnreachabl
     qb::Main engine;
     engine.addActor<Survivor>(0, report);
     engine.addActor<qb::Spawner>(1);
+    engine.setLatency(idle_park);
     engine.start();
     for (const auto until = steady::now() + 10s; !report->exists.load() && steady::now() < until;)
         std::this_thread::sleep_for(1ms); // the request waits at the Spawner: its actor exists, and activates
@@ -1460,7 +1483,7 @@ TEST(SpawnOn, ATargetCoreHeldPastTheSpawnersTimeoutDoesNotReportAnActiveActorNot
     // an actor that is, an instant later. The answer says what the actor is when it is written. Three spawns at most, the
     // first that is told `spawned` being the last: a host that stops the core for the 300 ms before the init's own sleep
     // is armed makes one `not_ready` true, a wait taken at its word makes every one of them so.
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe   = kit.probe<Hello>(0);
     const auto        staller = kit.add<Staller>(1);
     (void) kit.add<qb::Spawner>(1);
@@ -1489,7 +1512,7 @@ TEST(SpawnOn, ARequestBehindTheEventThatStopsItsSpawnersCoreIsUnreachable) {
     // The other end that answers nobody, with nothing created: the request is stamped while the Spawner lives, and
     // leaves behind the event that stops its core -- both wait for this core's next pass, the event first. Nothing
     // took the request: `unreachable`, a fact.
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe   = kit.probe<Hello>(0);
     const auto        thrower = kit.add<Thrower>(1);
     (void) kit.add<qb::Spawner>(1);
@@ -1518,7 +1541,7 @@ TEST(SpawnOn, ARequestCopiedToTwoSpawnersCreatesOneActor) {
     // `qb::SpawnRequest` is public and can be copied: two requests that share one factory, sent to the Spawners of two
     // cores. The arguments are moved out by the first construction; the factory builds once, whichever core asks
     // first, and the other Spawner answers `refused`.
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe = kit.probe<Hello>(0);
     (void) kit.add<qb::Spawner>(1);
     (void) kit.add<qb::Spawner>(2);
@@ -1553,7 +1576,7 @@ TEST(SpawnOn, ASpawnerKilledTwiceWaitsForEveryCoreItAnsweredToHaveRead) {
     // started a second ending, an ending at the first core to answer, or a `DownEvent` from anybody counted as a
     // core's answer -- one is pushed behind the kills -- left the census with this caller's answer unread.
     std::atomic<int>  letters{0};
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe   = kit.probe<Hello, Pong, Spawned>(2);
     const auto        sink    = kit.add<SlowSink>(0, qb::duration{150us});
     const auto        flooder = kit.add<Flooder>(1, sink);
@@ -1591,7 +1614,7 @@ TEST(SpawnOn, ASpawnerKilledBesideACoreThatStoppedStillEnds) {
     // 3000 events for it that will never leave. Killed, the Spawner asks core 2 whether it has read its answer, and
     // is told the core has stopped: it ends. A Spawner that waited for its own core to have nothing left to send
     // never did -- and an engine shut down by kills never ended.
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe   = kit.probe<Hello, Spawned>(0);
     const auto        mourner = kit.add<Mourner>(1, probe);
     (void) kit.add<qb::Spawner>(1);
@@ -1618,7 +1641,7 @@ TEST(SpawnOn, ASpawnerEndedByASignalInThePassItsActorBecameActiveLeavesNoDeadLet
     // actor's init: the wait for that actor resumes one pass later, the Spawner reaped. It settles nothing: a
     // settlement pushed then was a dead letter of the core. The caller reads the Spawner gone, and the actor created.
     std::atomic<int>  letters{0};
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe     = kit.probe<Hello>(0);
     const auto        signaller = kit.add<Signaller>(1);
     (void) kit.add<qb::Spawner>(1);
@@ -1650,7 +1673,7 @@ TEST(SpawnOn, ACallerKilledBeforeItsRequestLeavesIsCancelledWhateverTheCensusSay
     // must be told so when it resumes: with no Spawner on the target core it was told `unreachable` instead -- a
     // result, to a coroutine whose actor is gone, and a loop that retries on it never ended.
     auto              ended = std::make_shared<std::atomic<int>>(0);
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     (void) kit.add<Idle>(1);
     (void) kit.add<KilledCaller>(1, ended);
     const auto run = kit.run(
@@ -1667,7 +1690,7 @@ TEST(SpawnOn, ADeathNobodyAskedAboutDoesNotEndAServingSpawner) {
     // A killed Spawner ends on the answers of the cores it asked. One that serves asked nobody: a `DownEvent` pushed
     // to it, and one forwarded to it from a watch of its own core's broadcast id -- a core's answer in everything
     // but who asked -- are not its to act on. It ended at once, with nobody answered.
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe = kit.probe<Hello, Spawned>(0);
     (void) kit.add<qb::Spawner>(1);
     const auto forwarder = kit.add<Forwarder>(2, qb::Actor::getServiceId<qb::Spawner>(1), probe);
@@ -1693,7 +1716,7 @@ TEST(SpawnOn, ARefusalLostWithItsSpawnersCoreIsStillReadAsARefusal) {
     // A Spawner takes the request and its core admits nothing -- a service of that tag is there already. The refusal
     // waits behind a backlog, and the core stops on an error a pass behind the request: the refusal never leaves.
     // `unreachable` would say nobody took the request; the request itself says one did, and refused.
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        sink    = kit.add<SlowSink>(0, qb::duration{150us});
     const auto        flooder = kit.add<Flooder>(1, sink);
     const auto        thrower = kit.add<Thrower>(1);
@@ -1725,7 +1748,7 @@ TEST(SpawnOn, ASpawnerWaitingForACoreThatStopsUnderItEnds) {
     // The other way a core stops: after the Spawner asked it. Core 2 is held when the Spawner is killed, and stops
     // on an error once the hold ends, in the batch that carried both -- it never reads the question. A core that
     // stops tells those that watch it: the Spawner ends.
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        told    = kit.probe<Spawned>(0);
     const auto        staller = kit.add<Staller>(2);
     const auto        thrower = kit.add<Thrower>(2);
@@ -1751,11 +1774,13 @@ TEST(SpawnOn, AParkingCallerReadsAnAnswerThatLeftBeforeItsSpawnerEndedAtOnce) {
     // The same on a caller's core that parks, with the thread held from a timer due when the watch's first reading
     // is: a timer may fire while the core parks, behind that pass's receive -- a reading made there, and a verdict
     // at the head of the next pass, would have no receive between them. The readings are made at the head of a pass.
+    // The caller's core parks for a second, not for `idle_park`: one park lasts until that timer.
     const qb::test::ScopedDeadline off{0}; // no bound of the core's on the init either: only the run's
     qb::test::TestKit              kit;
     const auto                     stopper = kit.add<EndAfterPasses>(1, qb::Actor::getServiceId<qb::Spawner>(1), SIGINT);
     (void) kit.add<qb::Spawner>(1);
     kit.engine().core(0).setLatency(1s);
+    kit.engine().core(1).setLatency(idle_park);
     const auto run = kit.run<qb::SpawnRequest>(
         [stopper](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             auto hold_from_a_timer = [](qb::ScopedCoroContext c) -> qb::io::async::task<bool> {
@@ -1781,7 +1806,7 @@ TEST(SpawnOn, ACallerWhoseLoopAHandlerRunsReadsAnAnswerThatLeftBeforeItsSpawners
     // Spawner's ring was read: a reading made there would be followed by its verdict before the answer is read. (A
     // pump that ends before the actor's init does -- a host that stalls -- proves less, and cannot fail for it.)
     const qb::test::ScopedDeadline off{0}; // no bound of the core's on the init either: only the run's
-    qb::test::TestKit              kit;
+    KitOfParkingCores              kit;
     const auto                     runner  = kit.add<LoopRunner>(0);
     const auto                     thrower = kit.add<Thrower>(1);
     (void) kit.add<qb::Spawner>(1);
@@ -1810,7 +1835,7 @@ TEST(SpawnOn, ACallerWhoseLoopAHandlerRunsReadsAnAnswerThatLeftBeforeItsSpawners
 TEST(SpawnOn, ASettlementNobodysWaitSentDoesNotAnswerARequest) {
     // A settlement is the Spawner's own wait telling it to look: one pushed by anybody else, for a request whose
     // wait still runs, would answer `not_ready` an actor that is about to be active. The gate opens behind it.
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe  = kit.probe<Hello>(0);
     const auto        keeper = kit.add<GateKeeper>(1);
     (void) kit.add<qb::Spawner>(1);
@@ -1837,7 +1862,7 @@ TEST(SpawnOn, AnActorThatEndsItselfBeforeItsAnswerIsWrittenIsNotSaidSpawned) {
     // The wait sees the actor active; the actor is gone by the first event it reads, which is ahead of the wait's
     // settlement. The answer says what the actor is when it is written: `not_ready`, with the id of an actor that
     // was. `spawned` would hand the caller an id nobody holds, as that of an actor to talk to.
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     (void) kit.add<qb::Spawner>(1);
     const auto run = kit.run<qb::SpawnRequest>(
         [](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
@@ -1854,7 +1879,7 @@ TEST(SpawnOn, ASpawnerKilledThenEndedAtOnceInThatPassLeavesNoDeadLetter) {
     // in the pass of its kill. What the ending waits for must not be an event of the Spawner's own, read by the
     // next pass with nobody there -- a dead letter of the core, as at an engine stopped just after a kill.
     std::atomic<int>  letters{0};
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     (void) kit.add<qb::Spawner>(1);
     (void) kit.add<Idle>(1); // core 1 runs on once its Spawner is gone
     kit.engine().core(1).setDeadLetterHandler([&letters](qb::DeadLetter const &) { ++letters; });
@@ -1877,7 +1902,7 @@ TEST(SpawnOn, ARequestAnsweredByAKillIsNotAnsweredAgainByItsSettlement) {
     // `qb::SpawnRequest`, not two -- the second would be discarded by `resolve_ask`, and seen by nobody but it.
     auto              answers = std::make_shared<Answers>();
     auto              gate    = std::make_shared<std::atomic<bool>>(false);
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe  = kit.probe<Hello>(0);
     const auto        keeper = kit.add<GateKeeper>(1);
     (void) kit.add<qb::Spawner>(1);
@@ -1904,7 +1929,7 @@ TEST(SpawnOn, ARequestAnsweredByItsSettlementIsNotAnsweredAgainByAKill) {
     // still waits, and nothing that was answered.
     auto              answers = std::make_shared<Answers>();
     auto              gate    = std::make_shared<std::atomic<bool>>(true); // open: the init ends at its first reading
-    qb::test::TestKit kit;
+    KitOfParkingCores kit;
     const auto        probe = kit.probe<Hello>(0);
     (void) kit.add<qb::Spawner>(1);
     const auto caller = kit.add<CountingCaller>(2, answers, probe, gate);
