@@ -31,7 +31,7 @@ The interesting part is not the aliasing. It is that **there are two instant typ
 
 ### `qb::duration` rejects a bare integer
 
-A parameter typed `qb::duration` — `qb::CoreInitializer::setLatency(qb::duration latency = qb::duration::zero())` is the canonical one (`src/qb/core/Main.h:318`) — accepts any `std::chrono` literal whose period is finer than or equal to a nanosecond, implicitly:
+A parameter typed `qb::duration` — `qb::CoreInitializer::setLatency(qb::duration latency = qb::duration::zero())` is the canonical one (`src/qb/core/Main.h:318`) — implicitly accepts integer durations whose tick is a whole number of nanoseconds, such as the following.
 
 ```cpp
 #include <qb/system/time.h>

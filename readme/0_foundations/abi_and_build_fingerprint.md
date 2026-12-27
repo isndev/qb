@@ -168,11 +168,11 @@ struct QB_LOCKFREE_EVENT_BUCKET_ALIGNMENT EventBucket { uint32_t __raw__[…]; }
 | `SharedCoreCommunication::MaxRingEvents` = `uint16_t::max() / bucket` | **1023** | 511 |
 | `VirtualCore::kMaxDeliverableBuckets` (widest event that can cross a core) | 1023 buckets | 511 buckets |
 | that ceiling, in bytes | 65 472 | 65 408 |
-| a default `pipe<EventBucket>` at rest | 256 KiB | 512 KiB |
+| one standard event pipe segment | 256 KiB | 256 KiB |
 
 An event wider than the ceiling can never be enqueued into a peer mailbox, because the ring enqueue is all-or-nothing. The flush does not retry it: it logs at `LOG_CRIT`, disposes the event and skips it (`src/qb/core/VirtualCore.cpp:650-653`). That is the practical face of "keep events small" — the number is 1023 buckets, and it comes from here.
 
-Doubling the cache line also doubles every pipe's resting allocation, which is the other half of the [pipe memory profile](./buffers.md#memory-it-grows-and-it-does-not-come-back).
+A new event pipe has no segment. Its first ordinary allocation takes a 256 KiB segment. A 128-byte bucket halves the number of buckets that fit in those bytes. See the [pipe memory profile](./buffers.md#memory-it-grows-and-it-does-not-come-back).
 
 ## The rest of `qb/utility/`
 
@@ -188,7 +188,7 @@ Four small headers round out the layer. None of them is a facility you go lookin
 
 ## Pitfalls
 
-- **`KNOWN_L1_CACHE_LINE_SIZE` is a public ABI axis, not a tuning flag.** Setting it on the consumer and not on the library is a link error by design; setting it on both re-lays out `qb::Event`, halves the mailbox event ceiling *in buckets* (1023 → 511; in bytes it barely moves) and doubles every pipe's resting allocation. If you set it, set it for the whole build.
+- **`KNOWN_L1_CACHE_LINE_SIZE` is a public ABI axis, not a tuning flag.** Setting it on the consumer and not on the library is a link error by design; setting it on both re-lays out `qb::Event`, halves the mailbox event ceiling *in buckets* (1023 → 511; in bytes it barely moves) and leaves the standard event pipe segment at 256 KiB. If you set it, set it for the whole build.
 - **A hand-written `-I`/`-l` line will not link.** You get `qb_abi_version_unknown__compile_with_qb_s_cmake_usage_requirements_actor64`, which is the intended outcome: without qb's CMake usage requirements you are also missing the feature macros, and the resulting program's inline answers contradict the archive's (`qb/src/qb/utility/abi.h:249-255`).
 - **Do not mix `NDEBUG` across translation units.** It is deliberately *not* in the fingerprint, so nothing will tell you; the residual is documented above and in [Building qb](../7_reference/building.md).
 - **Do not move a `QB_ABI_ANCHOR` entity out of a header into a `.cpp`.** It silently changes a weak-external TLS descriptor into a private one, and two images then get two copies of something that must be one (`qb/src/qb/utility/abi.h:333-344`).
