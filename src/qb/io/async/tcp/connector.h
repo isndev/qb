@@ -393,9 +393,21 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
         self->self_hold_.reset(); // last strong ref -> reclaim the connector + its callback
     }
 
+    /// Ends the connection of a connect that failed, its watcher released. One this side ended by a TLS alert -- it refused the
+    /// server -- goes to the loop, which closes it after the server, as an io object's does: the server can read the alert
+    /// (Huly QB-1426). Any other is shut down, and closes with the connector.
+    void
+    end_connection() noexcept {
+        if constexpr (qb::io::async::detail::tls_transport<Socket_>) {
+            if (qb::io::async::detail::ended_by_alert(socket_))
+                return qb::io::async::detail::end_transport(socket_, true, true, qb::io::async::detail::default_linger, true);
+        }
+        socket_.disconnect();
+    }
+
     void
     deliver_failure() {
-        socket_.disconnect();
+        end_connection();
         if (mark_completed_once())
             deliver_failed();
     }
@@ -865,9 +877,9 @@ public:
                     break;
             }
             // Past the TCP connect (the TLS handshake): final -- the next address would present the same server.
-            socket_.disconnect();
             listener::release(event._interface);
             io_iface_ = nullptr;
+            end_connection();
             if (!mark_completed_once())
                 return;
             QB_LOG_DEBUG("Failed to finalize the connect to " << host_);
@@ -958,7 +970,7 @@ public:
         listener::release(event._interface);
         io_iface_ = nullptr;
         if (!ok)
-            socket_.disconnect();
+            end_connection();
         if (!mark_completed_once())
             return;
         if (ok)

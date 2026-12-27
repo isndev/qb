@@ -1290,9 +1290,17 @@ policy.
   descriptor to its loop, as for a connection it ends itself: the loop closes it at the client's EOF, at the end of
   `linger()` (2 s by default) or past 16 MiB, and a `linger()` of zero closes at once. The session is released at once.
   A refused client that stays connected holds a descriptor until then, and counts among the 64 closing sockets of the
-  loop: one more closes the oldest. A socket that you drive yourself waits for nothing: `close()` it after the failed
-  `connected()` or `handshake_status()`. The connection was reset when the client had more to send, and on Windows the
-  alert was lost with it.
+  loop. A socket that you drive yourself waits for nothing: `close()` it after the failed `connected()` or
+  `handshake_status()`. The connection was reset when the client had more to send, and on Windows the alert was lost
+  with it.
+
+- **A server can read why its client refused it, and either side why the other ended an established connection (Huly
+  QB-1426).** A client that refuses the server's certificate, and a side that finds a TLS error after the handshake,
+  now end as a server that refuses its client does: the alert, the sending side shut alone, then the loop closes the
+  descriptor after the peer, within the same bounds. A connector, STARTTLS included, gives the descriptor to its loop
+  for 2 s at most: its completion runs at once and once, with the same error, and a blocking `async::run()` returns
+  when that descriptor is closed. When a loop holds its 64 closing sockets, one more closes the oldest that ended by a
+  TLS alert, or the oldest of all when none did. An error found after this side sent its `close_notify` closes at once.
 
 - **`configure_mtls()` and `configure_mtls_server_context()` keep the `on_verify` hook of their context (Huly
   QB-1414).** They change the verification mode as `Context::verify()` does: a hook set before the call judges the

@@ -40,7 +40,8 @@ inline constexpr qb::duration default_linger = std::chrono::seconds(2);
  *          nothing: its owner is free, or connects again, at once. What is readable is dropped in the call: a peer that
  *          has already closed costs no allocation and no watcher. Otherwise one loop-owned node (a read watcher and the
  *          bound's timer) holds the descriptor; at most `closing_sockets_cap()` of them exist on a loop -- one more
- *          closes the oldest at once -- and `listener::clear()` and the listener's destruction close what is left. The
+ *          closes one at once: the oldest that ended by a TLS alert, else the oldest (Huly QB-1426) -- and
+ *          `listener::clear()` and the listener's destruction close what is left. The
  *          bound runs on the loop: a thread that stops running its loop keeps the descriptor until the loop runs again,
  *          is cleared or dies. Never throws: when the node cannot be made, or once the thread's loop is gone (a static
  *          object ending its connection after its thread's listener), the socket is closed in the call.
@@ -55,15 +56,17 @@ inline constexpr qb::duration default_linger = std::chrono::seconds(2);
  * @param nonblocking Whether the caller made `socket` non-blocking already (`detail::end_transport`): it is not set
  *                    again. Its reads never wait whatever the mode: `MSG_DONTWAIT` on POSIX, the mode set on Windows,
  *                    where a read takes no such flag (Huly QB-1284).
- * @param ended       Whether `end_sending()` shut its sending side already: it is not shut again, which macOS refuses.
+ * @param by_alert    Whether this side ended the connection by a TLS alert (`detail::ended_by_alert`). `end_sending()` shut
+ *                    its sending side then, and macOS refuses it twice. Where the loop holds its most, it is the first to
+ *                    go for another.
  */
-void close_after_peer(::socket_type socket, qb::duration bound, bool nonblocking = false, bool ended = false) noexcept;
+void close_after_peer(::socket_type socket, qb::duration bound, bool nonblocking = false, bool by_alert = false) noexcept;
 
 /**
  * @brief Shut the sending side of `socket` and drop what its peer has sent so far: the start of a close after the peer, for
  *        a socket its owner keeps (Huly QB-1414).
- * @details What `ssl::socket` does as a server when it refuses a handshake: its alert is the client's to read, and a close
- *          with the client's octets unread is a reset, which can drop it. Nothing waits, no loop is asked for, and a client
+ * @details What `ssl::socket` does when it ends a connection by an alert: the alert is the peer's to read, and a close
+ *          with the peer's octets unread is a reset, which can drop it. Nothing waits, no loop is asked for, and a peer
  *          that goes on sending holds the call for eight reads. An io object then gives the descriptor to its loop
  *          (`end_transport()`, `close_after_peer()`); a program that drives the socket itself closes it when it likes.
  * @param socket A connected, non-blocking stream socket.

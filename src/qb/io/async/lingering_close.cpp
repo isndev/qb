@@ -62,13 +62,14 @@ class closing_socket;
 /**
  * @brief This thread's closing sockets, oldest first, and how many.
  * @details Constant-initialised and trivially destructible on purpose: the nodes are destroyed by the thread's
- *          listener -- its `clear()`, its own thread-local destructor -- and these three words must be readable then,
+ *          listener -- its `clear()`, its own thread-local destructor -- and these four words must be readable then,
  *          whichever thread-local the thread ends first.
  */
 struct closing_list {
-    closing_socket *oldest = nullptr;
-    closing_socket *newest = nullptr;
-    std::size_t     count  = 0;
+    closing_socket *oldest   = nullptr;
+    closing_socket *newest   = nullptr;
+    std::size_t     count    = 0;
+    std::size_t     by_alert = 0; ///< How many of them ended by a TLS alert.
 };
 thread_local constinit closing_list closing;
 
@@ -114,6 +115,7 @@ class closing_socket {
     closing_socket *_newer = nullptr;
     ::socket_type   _socket;
     std::size_t     _dropped;
+    const bool      _by_alert;           ///< Its connection ended by a TLS alert: the first to go when the loop holds its most.
     bool            _read_at_end = true; ///< False once its peer's end was read, or the byte budget ended it.
 
 public:
@@ -121,12 +123,14 @@ public:
      * @param socket  The descriptor, already shut down for sending and non-blocking.
      * @param bound   The longest wait, positive.
      * @param dropped What the caller's own first pass dropped: it counts towards the budget.
+     * @param by_alert As for `close_after_peer()`.
      * @throws std::bad_alloc when a watcher's record cannot be allocated: nothing is left registered, and the caller
      *         still owns `socket` (the destructor does not run).
      */
-    closing_socket(::socket_type socket, qb::duration bound, std::size_t dropped)
+    closing_socket(::socket_type socket, qb::duration bound, std::size_t dropped, bool by_alert)
         : _socket(socket)
-        , _dropped(dropped) {
+        , _dropped(dropped)
+        , _by_alert(by_alert) {
         _io = &listener::current.registerEvent<event::io>(*this);
         try {
             _timer = &listener::current.registerEvent<event::timer>(*this);
@@ -140,6 +144,7 @@ public:
         (_older ? _older->_newer : closing.oldest) = this;
         closing.newest                             = this;
         ++closing.count;
+        closing.by_alert += _by_alert;
         // The native handle, unchanged: on Windows a SOCKET selects the handle overload of ev::io::start; an `int`
         // would select the descriptor one, and the watcher would die at once with EV_ERROR.
         _io->start(_socket, EV_READ);
@@ -159,6 +164,7 @@ public:
         (_older ? _older->_newer : closing.oldest) = _newer;
         (_newer ? _newer->_older : closing.newest) = _older;
         --closing.count;
+        closing.by_alert -= _by_alert;
         // Whatever ended it -- the bound, the cap, a descriptor the process ran out of, the loop cleared or destroyed
         // with the close still pending -- what is readable now is dropped first: a close with input unread is a reset,
         // which drops what is still in OUR send queue and, on Windows, what the peer has received and not read yet.
@@ -169,10 +175,21 @@ public:
         ::QB_CLOSESOCKET(_socket);
     }
 
-    /// The oldest closing socket of this thread's loop is closed at once: the cap, or a descriptor the process needs.
+    /// The oldest closing socket of this thread's loop is closed at once: a descriptor the process needs.
     static void
     close_oldest() noexcept {
         delete closing.oldest;
+    }
+
+    /// The loop holds its most: one is closed at once for the next -- the oldest that ended by a TLS alert, else the oldest.
+    /// The peer of an alert has one reason to read, any other the last octets of what it asked for (Huly QB-1426).
+    static void
+    make_room() noexcept {
+        closing_socket *first = closing.oldest;
+        if (closing.by_alert != 0)
+            while (!first->_by_alert)
+                first = first->_newer;
+        delete first;
     }
 
     void
@@ -194,7 +211,7 @@ public:
 } // namespace
 
 QB_NOINLINE QB_COLD void
-close_after_peer(::socket_type socket, qb::duration bound, [[maybe_unused]] bool nonblocking, bool const ended) noexcept {
+close_after_peer(::socket_type socket, qb::duration bound, [[maybe_unused]] bool nonblocking, bool const by_alert) noexcept {
     if (socket == qb::io::invalid_socket)
         return;
     // Closed at once, nothing registered on the loop: a bound of zero is the caller's "at once".
@@ -202,8 +219,9 @@ close_after_peer(::socket_type socket, qb::duration bound, [[maybe_unused]] bool
         ::QB_CLOSESOCKET(socket);
         return;
     }
-    // The FIN leaves after what is queued; a socket that refuses it has no connection left to end gracefully.
-    if (!ended && ::shutdown(socket, QB_SD_SEND) != 0) {
+    // The FIN leaves after what is queued; a socket that refuses it has no connection left to end gracefully -- or has
+    // sent it already, as the TLS socket does with its alert, which macOS answers so.
+    if (::shutdown(socket, QB_SD_SEND) != 0 && !by_alert) {
         ::QB_CLOSESOCKET(socket);
         return;
     }
@@ -226,9 +244,9 @@ close_after_peer(::socket_type socket, qb::duration bound, [[maybe_unused]] bool
         return;
     }
     if (closing.count >= sockets_cap)
-        closing_socket::close_oldest();
+        closing_socket::make_room();
     try {
-        static_cast<void>(new closing_socket(socket, bound, dropped));
+        static_cast<void>(new closing_socket(socket, bound, dropped, by_alert));
     } catch (...) {
         ::QB_CLOSESOCKET(socket); // no node, no linger: closing at once is what is left
     }

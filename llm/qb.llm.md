@@ -1206,7 +1206,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   when the last one is gone — up to `linger()` later against a silent peer, at once when the peer closes or
   `linger()` is zero; an engine never waits (its cores stop, the sockets close with them). The bound runs on the
   loop: a thread that stops running it keeps the descriptor until a pass, `listener::clear()` or its end. At most 64
-  per loop (one more closes the oldest), 16 MiB read per socket (a standalone object's `close_after_deliver()` included); a TCP connect or `accept()` refused for lack of
+  per loop (one more closes the oldest that ended by a TLS alert, else the oldest), 16 MiB read per socket (a standalone object's `close_after_deliver()` included); a TCP connect or `accept()` refused for lack of
   descriptors (`EMFILE`, `ENFILE`) closes them all and is made again (not an `accept()` on macOS, which has dropped
   the refused connection: its error is returned). A TLS socket detaches its `SSL` object from the
   descriptor it gives away: a `write()` on the transport afterwards fails. To let a peer that is STILL SENDING read
@@ -1240,13 +1240,15 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   Windows: `error().message()` reads one on every platform. Names: Boost.Asio's
   (`boost::asio::ssl::error`), `handshake_not_completed` qb's. _(ssl/error.h, the enum `error`; teardown.h,
   `disconnected_of`; ssl/socket.h, `tls_failure`; tcp/connector.h, `deliver_failed`)_
-- **A server that refuses a TLS handshake lets its client read the alert** (3.4, Huly QB-1414): no certificate where one
-  is required, one it does not trust, no version in common. It shuts its sending side alone, drops what the client sent,
-  and its io object gives the descriptor to the loop as `disconnect()` does (the client's EOF, `linger()`, 16 MiB, 64 per
-  loop, shared with every other close: many refusals close the oldest at once); the session is released at once, and a
-  `linger()` of zero closes at once. A socket driven by hand (`connected()`, `handshake_status()`) waits for nothing:
-  `close()` it. A handshake the CLIENT refused, or a TLS error after the handshake, closes at once.
-  _(ssl/socket.cpp, `handshake_failed_`, `refused_its_client_`; teardown.h, `refused_client`)_
+- **A side that ends a connection by a TLS alert lets its peer read it** (3.4, Huly QB-1414, QB-1426): a server that
+  refuses its client, a client that refuses the server's certificate, either side on a TLS error after the handshake. It
+  shuts its sending side alone, drops what the peer sent, and its io object gives the descriptor to the loop as
+  `disconnect()` does (the peer's EOF, `linger()`, 16 MiB, 64 per loop shared with every other close, the first to yield
+  there); a session is released at once, and a `linger()` of zero closes at once. A connector, STARTTLS too: 2 s at most,
+  its completion at once, once, with the same error; a blocking `async::run()` returns when that descriptor is closed. A
+  socket driven by hand waits for nothing: `close()` it. The PEER's alert, or an error after this side's
+  `close_notify`, closes at once.
+  _(ssl/socket.cpp, `leave_by_alert_`, `its_alert_is_the_last_word_`; teardown.h, `ended_by_alert`; tcp/connector.h, `end_connection`)_
 - **A TLS connection this side ends sends `close_notify` before the FIN and never waits for the peer's** (3.4,
   Huly QB-1270): one alert, one write on a non-blocking socket, on every own-ended close whose output was written --
   a standalone object's `dispose()` (before the descriptor goes to the loop), a session's `disconnect()`, its

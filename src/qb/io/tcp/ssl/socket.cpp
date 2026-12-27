@@ -1504,6 +1504,7 @@ socket::read(void *data, std::size_t size) noexcept {
                 // OpenSSL queued it, its queue emptied before the read.
                 if (ERR_peek_error() != 0) [[unlikely]] {
                     record_failure_(err);
+                    static_cast<void>(leave_by_alert_());
                     qb::io::socket::set_last_errno(qb::io::ssl::failure_marker);
                     return -1;
                 }
@@ -1580,6 +1581,7 @@ socket::write(const void *data, std::size_t size) noexcept {
                     // as one. A refusal after this side's end stays a write after a shutdown, below.
                     if (err == SSL_ERROR_SSL && !(SSL_get_shutdown(ssl_handle()) & SSL_SENT_SHUTDOWN) && ERR_peek_error() != 0) [[unlikely]] {
                         record_failure_(err);
+                        static_cast<void>(leave_by_alert_());
                         qb::io::socket::set_last_errno(qb::io::ssl::failure_marker);
                         return -1;
                     }
@@ -1919,14 +1921,29 @@ socket::record_failure_(int const answer) noexcept {
     }
 }
 
-// The record tells it: an error of OpenSSL's own, and not one it read in the client's alert, whose reasons are the
-// alerts' numbers from SSL_AD_REASON_OFFSET up. A failure after the handshake leaves `_connected` set.
+// OpenSSL ended the session, and not on an alert it read, whose reasons are the alerts' numbers from
+// SSL_AD_REASON_OFFSET up. An error it goes on after -- a write not made again as it was -- wrote no alert; nor does one
+// met once this side has ended its stream (SSL_SENT_SHUTDOWN): the close_notify was its last word.
 QB_NOINLINE QB_COLD bool
-socket::refused_its_client_() const noexcept {
-    if (_failure_kind != failure_openssl || _connected || !_ssl_handle || SSL_is_server(_ssl_handle.get()) != 1)
-        return false;
+socket::its_alert_is_the_last_word_() const noexcept {
     const auto code = static_cast<unsigned int>(_failure_value);
-    return ERR_GET_LIB(code) != ERR_LIB_SSL || ERR_GET_REASON(code) < SSL_AD_REASON_OFFSET;
+    return set_up_() && ended_by_openssl(_ssl_handle.get()) && !(SSL_get_shutdown(_ssl_handle.get()) & SSL_SENT_SHUTDOWN)
+           && (ERR_GET_LIB(code) != ERR_LIB_SSL || ERR_GET_REASON(code) < SSL_AD_REASON_OFFSET);
+}
+
+// The alert OpenSSL wrote is the peer's to read, and the peer may still be sending: over TLS 1.3 a client is done before
+// its server has judged it, a client that refuses its server has the rest of the server's flight unread, and an
+// established connection has data on its way. A socket shut both ways with octets unread, or to come, resets the
+// connection: Windows then drops the alert the peer has not read, and the peer's next write fails on every system. The
+// sending side alone is shut; the loop of the io object closes the descriptor after the peer (Huly QB-1414, QB-1426).
+QB_NOINLINE QB_COLD bool
+socket::leave_by_alert_() noexcept {
+    if (!ended_by_its_alert_())
+        return false;
+    if (test_nonblocking() != 1)
+        static_cast<void>(set_nonblocking(true)); // as disconnect() does: the connection is over, and nothing waits
+    qb::io::async::detail::end_sending(native_handle());
+    return true;
 }
 
 // A handshake that did not complete: the error of the call that failed is read BEFORE the close
@@ -1949,15 +1966,7 @@ socket::handshake_failed_(int const answer) noexcept {
         record_failure_(answer);
         told = qb::io::ssl::failure_marker;
     }
-    if (refused_its_client_()) {
-        // The alert OpenSSL wrote is the client's to read, and the client may still be sending: over TLS 1.3 it is done
-        // before this side has judged it. A socket shut both ways with octets unread, or to come, resets the connection:
-        // Windows then drops the alert the client has not read, and the client's next write fails on every system. The
-        // sending side alone is shut; the io object's loop closes the descriptor after the client (Huly QB-1414).
-        if (test_nonblocking() != 1)
-            static_cast<void>(set_nonblocking(true)); // as disconnect() does: the connection is over, and nothing waits
-        qb::io::async::detail::end_sending(native_handle());
-    } else
+    if (!leave_by_alert_())
         disconnect();
     qb::io::socket::set_last_errno(told);
     return -1;

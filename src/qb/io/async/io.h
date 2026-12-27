@@ -7039,11 +7039,11 @@ protected:
             // reset that on Windows destroys what the peer has not read yet (Huly QB-1270). Not a session that
             // already waited for its peer (a lingering close_after_deliver(), whatever ended it), not one with output still queued
             // (dropped with the session, as before: a peer that does not read cannot hold anything), nor an "at once" (close_bound).
-            // And one whose client's handshake was refused, whatever it had queued: nothing of it could leave (Huly QB-1414).
+            // And one that ended by its own TLS alert, whatever it had queued: nothing of it could leave (Huly QB-1414, QB-1426).
             detail::end_cut_stream(detail::component_of(Derived).transport(),
                                    complete && qb_all_is_written()); // TLS's last word
             if constexpr (detail::has_socket_transport<_Derived> && !detail::resets_input_per_read<_Derived>) {
-                if (detail::refused_client(detail::component_of(Derived).transport())
+                if (detail::ended_by_alert(detail::component_of(Derived).transport())
                     || (!ended_by_peer && !lingered && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() == 0)) {
                     const qb::duration bound = detail::close_bound(false, _reason, _linger);
                     if (bound > qb::duration::zero())

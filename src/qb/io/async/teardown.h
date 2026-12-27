@@ -292,22 +292,23 @@ template <typename Transport>
 concept tls_transport = qb::detail::on_tls_socket<Transport>;
 
 /**
- * @brief Whether the connection ended because this side, a server, refused the TLS handshake of its client (Huly QB-1414).
+ * @brief Whether this side ended the connection by a TLS alert: a handshake it refused, a TLS error it found after it (Huly
+ *        QB-1414, QB-1426).
  * @details The call that failed is the transport's own, as for a reset or the peer's end, but it is this side that ended the
- *          connection, and the client has an alert to read: it is closed after its peer, as one its object ended. False on
+ *          connection, and the peer has the alert to read: it is closed after its peer, as one its object ended. False on
  *          any other transport.
  */
-struct refused_client_fn {
+struct ended_by_alert_fn {
     template <typename Transport>
     [[nodiscard]] constexpr bool
     operator()([[maybe_unused]] Transport &transport) const noexcept {
         if constexpr (tls_transport<Transport>)
-            return qb::detail::tls_part(transport).refused_its_client_();
+            return qb::detail::tls_part(transport).ended_by_its_alert_();
         else
             return false;
     }
 };
-inline constexpr refused_client_fn refused_client{};
+inline constexpr ended_by_alert_fn ended_by_alert{};
 
 /**
  * @brief End without a word the TLS stream of a connection that does not end as a whole one; nothing on any other
@@ -384,8 +385,8 @@ shutdown_send([[maybe_unused]] Transport &transport, std::remove_cv_t<decltype(q
  *            with one and nothing queued is dropped (`complete`); no `close_notify` follows the peer's bare EOF or a
  *            fatal error (OpenSSL holds no session to end, and wrote the fatal alert the error called for itself),
  *            and nothing at all a reset (the socket recorded its end when it met it). One failure of the transport is
- *            this object's end, the case below: a server that refused its client's TLS handshake (`refused_client`,
- *            Huly QB-1414), whose alert a close with the client's octets unread can destroy.
+ *            this object's end, the case below: the TLS error this side found (`ended_by_alert`, Huly QB-1414,
+ *            QB-1426), whose alert a close with the peer's octets unread can destroy.
  *          - This object: `disconnect()`, a framing error, a size guard, the end of `close_after_deliver()`.
  *            Closing here would reset a peer whose bytes are still unread: its next send fails, and on Windows it
  *            also drops what it received and has not read yet -- the tail of the very reply
@@ -433,8 +434,8 @@ QB_NOINLINE QB_COLD void
 end_transport(Transport &transport, bool ended_by_peer, [[maybe_unused]] bool complete, qb::duration linger,
               [[maybe_unused]] bool nonblocking = false) noexcept {
     detail::end_cut_stream(transport, complete); // output dropped since the stream was judged (a hook that queued more)
-    const bool refused = detail::refused_client(transport);
-    if (ended_by_peer && !refused) {
+    const bool by_alert = detail::ended_by_alert(transport);
+    if (ended_by_peer && !by_alert) {
         if constexpr (requires { transport.close(); })
             qb::detail::end_and_close(transport);
         else if constexpr (qb::has_disconnect<Transport>)
@@ -478,7 +479,7 @@ end_transport(Transport &transport, bool ended_by_peer, [[maybe_unused]] bool co
                 static_cast<void>(transport.disconnect());
             if constexpr (requires { transport.close(); })
                 transport.close();
-            close_after_peer(released, linger, nonblocking, refused); // a refusal shut the sending side as it was made
+            close_after_peer(released, linger, nonblocking, by_alert);
         } else {
             static_cast<void>(::shutdown(handle, QB_SD_SEND)); // the FIN leaves after what is queued
         }

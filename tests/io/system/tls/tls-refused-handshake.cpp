@@ -1,21 +1,22 @@
 /**
  * @file qb/tests/io/system/tls/tls-refused-handshake.cpp
- * @brief A client whose TLS handshake a server refuses reads the server's alert, whatever it was sending (Huly QB-1414).
+ * @brief A side that ends a connection by a TLS alert lets its peer read it: a refused handshake, on either side, and an
+ *        error after the handshake (Huly QB-1414, QB-1426).
  *
- * OpenSSL writes the alert that says why, and the connection then ends. What the client had sent by then is still
- * unread at the server: the rest of its own flight, and with TLS 1.3, where the client is done before the server has
- * judged it, the request it sent at once. A close with input unread is a reset, which on Windows drops what the client
- * has received and not read, and on every system fails the write the client is making. So the server shuts its sending
- * side only, and its loop closes the descriptor after the client, as it closes a connection the server ended itself
+ * OpenSSL writes the alert that says why, and the connection then ends. What the peer had sent by then is still
+ * unread: the rest of its own flight, and with TLS 1.3, where a client is done before its server has judged it, the
+ * request it sent at once. A close with input unread is a reset, which on Windows drops what the peer has received and
+ * not read, and on every system fails the write the peer is making. So the side that ends it shuts its sending side
+ * only, and its loop closes the descriptor after the peer, as it closes a connection its object ended itself
  * (`detail::close_after_peer`, Huly QB-1270), with the same bounds.
  *
  * Every io object that carries a handshake is a row: a server's session, one that queued output before the handshake,
- * a standalone object, one that only reads and one that only writes. The bounds follow: how many descriptors a loop
- * holds for clients that never close, for how long, and how much of a client that goes on sending it reads. Then what
- * is not held: a session whose linger() is zero, a client that refused the server, a failure after the handshake. Last, a
- * refusal outside a loop: nothing waits, and no loop is built.
+ * a standalone object, one that only reads and one that only writes; and for a client every form of the connector. The
+ * bounds follow: how many descriptors a loop holds for peers that never close and which of them goes first, for how
+ * long, and how much of a peer that goes on sending it reads. Then what is not held: a linger() of zero, a connection
+ * whose alert was the peer's, or whose stream this side had ended. Last, outside a loop: nothing waits, no loop is built.
  *
- * The cases drive their clients by hand, so that what has reached the server when it judges is known.
+ * The cases drive the other side by hand, so that what has reached the object when it judges is known.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -43,7 +44,9 @@
 #include <gtest/gtest.h>
 
 #include <qb/io/async.h>
+#include <qb/io/async/coroutine.h>
 #include <qb/io/async/lingering_close.h>
+#include <qb/io/async/tcp/connector.h>
 #include <qb/io/protocol/text.h>
 #include <qb/io/tcp/ssl/listener.h>
 #include <qb/io/tcp/ssl/socket.h>
@@ -51,6 +54,7 @@
 #include <qb/system/allocator/pipe.h>
 
 #include "../../shared/close_after_peer_support.h"
+#include "../../shared/coroutine_test_support.h"
 #include "../../shared/tls_pump.h"
 
 using namespace std::chrono_literals;
@@ -236,7 +240,7 @@ public:
     }
 };
 
-/// The server's side of one connection: an io object of one of the shapes above, on this thread's loop.
+/// One side of a connection: an io object of one of the shapes above, on this thread's loop.
 class End {
 public:
     enum class shape { session, speaking_session, standalone, writer, reader };
@@ -257,6 +261,10 @@ public:
         }
     }
 
+    /// A client's side: `give()` it its socket.
+    explicit End(shape s)
+        : _shape(s) {}
+
     /// The connection that is waiting is accepted, and its object started.
     void
     take() {
@@ -268,11 +276,17 @@ public:
         qb::io::tcp::ssl::socket accepted;
         ASSERT_TRUE(qb::io::test::wait_acceptable_within(_listener.native_handle()));
         ASSERT_EQ(_listener.accept(accepted), 0);
-        g_state->handle = accepted.native_handle();
-        g_state->ssl    = accepted.ssl_handle();
+        give(std::move(accepted));
+    }
+
+    /// An object of the shape takes `socket` and starts.
+    void
+    give(qb::io::tcp::ssl::socket &&socket) {
+        g_state->handle = socket.native_handle();
+        g_state->ssl    = socket.ssl_handle();
         const auto run  = [&](auto &object) {
             object              = std::make_unique<typename std::remove_reference_t<decltype(object)>::element_type>();
-            object->transport() = std::move(accepted);
+            object->transport() = std::move(socket);
             if constexpr (requires { object->set_linger(g_state->linger); })
                 object->set_linger(g_state->linger);
             if constexpr (std::is_same_v<decltype(object), std::unique_ptr<Reader> &>)
@@ -298,37 +312,30 @@ private:
     std::unique_ptr<Reader>     _reader;
 };
 
-/// What the client was told: why the server refused it, or the error of the call that failed.
+/// What the side the case drives was told: why the other ended the connection, or the error of the call that failed.
 struct Told {
     int         reason = 0;
     int         error  = 0;
     std::string call   = "nothing";
 };
 
-/// A client, driven by the case: it does what a program does, and stops at the first call that fails.
-class TlsClient {
+/// A side driven by the case: it does what a program does, and stops at the first call that fails.
+class Driven {
 public:
     qb::io::tcp::ssl::socket socket;
     Told                     told;
 
-    explicit TlsClient(Context context)
+    Driven() = default;
+    explicit Driven(Context context)
         : socket(std::move(context)) {}
 
-    void
-    open(std::uint16_t port) {
-        const int ret = socket.n_connect(qb::io::endpoint{"127.0.0.1", port}, "localhost");
-        const int err = qb::io::socket::get_last_errno();
-        ASSERT_TRUE(ret == 0 || qb::io::socket_no_error(err)) << "n_connect: error " << err;
-    }
-
-    /// One step; whether the whole of the client's side is sent: over TLS 1.3 its handshake is complete then, over
-    /// TLS 1.2 it waits for the server's last word.
-    [[nodiscard]] bool
-    sent_its_side() {
+    /// One step of its handshake; whether it is complete.
+    bool
+    step() {
         const int status = socket.handshake_status();
         if (status < 0)
             fail("handshake");
-        return status == 1 || SSL_get_state(socket.ssl_handle()) == TLS_ST_CW_FINISHED;
+        return status == 1;
     }
 
     /// Writes what is left of `request`, as far as the socket takes it.
@@ -359,6 +366,22 @@ public:
             fail("read");
     }
 
+    /// The octets of its TLS stream the system has taken.
+    [[nodiscard]] std::uint64_t
+    written() const {
+        return BIO_number_written(SSL_get_wbio(socket.ssl_handle()));
+    }
+
+    /// Writes on the descriptor, beside its session, a record no key of the session made, and octets after it.
+    void
+    say_what_is_no_record_of_the_session() {
+        std::string octets("\x17\x03\x03\x00\x40", 5); // application data of 64 octets
+        octets.append(64 + 4096, 'n');
+        ASSERT_EQ(::send(socket.native_handle(), octets.data(), static_cast<int>(octets.size()), 0), static_cast<int>(octets.size()));
+        noise = octets.size();
+    }
+    std::size_t noise = 0;
+
 private:
     void
     fail(char const *call) {
@@ -367,6 +390,74 @@ private:
         told.call   = call;
     }
     std::size_t _sent = 0;
+};
+
+/// The client's side, driven by the case.
+class TlsClient : public Driven {
+public:
+    explicit TlsClient(Context context)
+        : Driven(std::move(context)) {}
+
+    void
+    open(std::uint16_t port) {
+        const int ret = socket.n_connect(qb::io::endpoint{"127.0.0.1", port}, "localhost");
+        const int err = qb::io::socket::get_last_errno();
+        ASSERT_TRUE(ret == 0 || qb::io::socket_no_error(err)) << "n_connect: error " << err;
+    }
+
+    /// One step; whether the whole of the client's side is sent: over TLS 1.3 its handshake is complete then, over
+    /// TLS 1.2 it waits for the server's last word.
+    [[nodiscard]] bool
+    sent_its_side() {
+        return step() || SSL_get_state(socket.ssl_handle()) == TLS_ST_CW_FINISHED;
+    }
+};
+
+/// The server's side, driven by the case.
+class TlsServer : public Driven {
+public:
+    explicit TlsServer(Context context)
+        : _listener(std::move(context)) {
+        EXPECT_EQ(_listener.listen_v4(0, "127.0.0.1"), 0);
+        port = _listener.local_endpoint().port();
+    }
+
+    void
+    take() {
+        ASSERT_TRUE(qb::io::test::wait_acceptable_within(_listener.native_handle()));
+        ASSERT_EQ(_listener.accept(socket), 0);
+    }
+
+    /// Steps until its first flight is sent, and no further: whether it is.
+    [[nodiscard]] bool
+    sent_its_flight() {
+        if (written() == 0 && told.call == "nothing")
+            step();
+        return written() != 0;
+    }
+
+    std::uint16_t port = 0;
+
+private:
+    qb::io::tcp::ssl::listener _listener;
+};
+
+/// What a connect's completion was given.
+struct Completion {
+    int             times = 0;
+    bool            open  = false;
+    std::error_code error;    ///< The connect's: the typed completion's, the awaiter's, or the thread's last error.
+    std::error_code recorded; ///< `tls_failure()` of the socket it was given; an awaiter gives none.
+};
+
+/// A negotiator with nothing to say: the handshake starts as the TCP connect completes.
+struct UpgradeAtOnce {
+    static constexpr bool enabled = true;
+
+    qb::io::async::tcp::starttls_action
+    advance(qb::io::tcp::socket &, int) noexcept {
+        return qb::io::async::tcp::starttls_action::upgrade;
+    }
 };
 
 /// The octets `s` holds that nobody read.
@@ -403,6 +494,13 @@ protected:
     demanding() const {
         return server_leaf.context().trust(authority.cert()).verify(VerifyMode::peer_require);
     }
+    /// The server's own context, `version` its last one.
+    [[nodiscard]] Context
+    serving(int version) const {
+        auto context = server_leaf.context();
+        EXPECT_EQ(SSL_CTX_set_max_proto_version(context.native(), version), 1);
+        return context;
+    }
     /// A client that knows the server and presents nothing.
     [[nodiscard]] Context
     anonymous() const {
@@ -428,13 +526,58 @@ protected:
     /// Waits, no pass run, until all the client has written is in the server's socket.
     void
     all_of_it_waits_at_the_server(TlsClient &client) {
-        const auto written  = BIO_number_written(SSL_get_wbio(client.socket.ssl_handle()));
-        const auto taken    = BIO_number_read(SSL_get_rbio(state.ssl));
+        const auto taken = BIO_number_read(SSL_get_rbio(state.ssl));
+        ASSERT_NO_FATAL_FAILURE(waits_at(state.handle, client.written() - taken));
+    }
+
+    /// Waits, no pass run, until `octets` are in the socket `handle`.
+    static void
+    waits_at(::socket_type handle, std::size_t octets) {
         const auto deadline = steady::now() + kHangBound;
-        while (unread(state.handle) < written - taken) {
-            ASSERT_LT(steady::now(), deadline) << unread(state.handle) << " octets of " << written - taken;
+        while (unread(handle) < octets) {
+            ASSERT_LT(steady::now(), deadline) << unread(handle) << " octets of " << octets;
             std::this_thread::sleep_for(1ms);
         }
+    }
+
+    /// The server's flight, its certificate in it, waits at the client, which has judged nothing of it.
+    static void
+    bring_the_server_to_judgement(TlsServer &server, TlsClient &client) {
+        ASSERT_NO_FATAL_FAILURE(client.open(server.port));
+        ASSERT_NO_FATAL_FAILURE(server.take());
+        const auto deadline = steady::now() + kHangBound;
+        while (client.written() == 0) {
+            ASSERT_LT(steady::now(), deadline);
+            ASSERT_FALSE(client.step());
+            std::this_thread::sleep_for(1ms);
+        }
+        while (!server.sent_its_flight()) {
+            ASSERT_LT(steady::now(), deadline);
+            ASSERT_EQ(server.told.call, "nothing");
+            std::this_thread::sleep_for(1ms);
+        }
+        ASSERT_NO_FATAL_FAILURE(waits_at(client.socket.native_handle(), server.written()));
+    }
+
+    /// Both sides complete the handshake: the object's on the loop, the other by hand.
+    void
+    complete_the_handshake(Driven &peer) {
+        ASSERT_TRUE(pump_while_not([&] { return (peer.socket.handshake_complete() || peer.step()) && SSL_is_init_finished(state.ssl); }))
+            << peer.told.call << " " << peer.told.reason;
+    }
+
+    /// `peer` reads until it is told something.
+    static void
+    until_told(Driven &peer) {
+        ASSERT_TRUE(pump_while_not([&] {
+            if (peer.told.call != "nothing")
+                return true;
+            if (peer.socket.handshake_complete())
+                peer.read();
+            else
+                peer.step();
+            return peer.told.call != "nothing";
+        }));
     }
 };
 
@@ -552,8 +695,8 @@ TEST_F(TlsRefusedHandshake, ClientsThatNeverCloseAreHeldInNumber) {
         handles.push_back(state.handle);
         ASSERT_TRUE(pump_while_not([&] {
             // It says its first message and reads nothing: a client that reads the alert ends its connection.
-            if (auto &socket = clients.back()->socket; BIO_number_written(SSL_get_wbio(socket.ssl_handle())) == 0)
-                static_cast<void>(socket.handshake_status());
+            if (clients.back()->written() == 0)
+                static_cast<void>(clients.back()->step());
             return state.ended == static_cast<int>(i + 1);
         }));
         EXPECT_EQ(state.reason, SSL_R_UNSUPPORTED_PROTOCOL);
@@ -636,24 +779,415 @@ TEST_F(TlsRefusedHandshake, AClientThatRefusedTheServerIsNotWaitedFor) {
     }
 }
 
-// A failure after the handshake is not a refusal: what the client sends then is no TLS record, and the session ends as it
-// does after any error of its transport, its descriptor closed with it.
-TEST_F(TlsRefusedHandshake, AFailureAfterTheHandshakeIsNoRefusal) {
-    End       end{End::shape::session, server_leaf.context()};
+// The same refusal, the io object the client's: the server's flight waits unread behind the certificate the client does not
+// know. The server is told why, and the client says its own reason.
+TEST_F(TlsRefusedHandshake, AServerIsToldWhyItsClientRefusedIt) {
+    const generated_identity stranger{"qb-stranger-authority", nullptr, generated_identity::role::authority};
+    ASSERT_TRUE(stranger.ok());
+    const struct {
+        const char *what;
+        End::shape  shape;
+    } ends[] = {
+        {"a standalone object", End::shape::standalone},
+        {"an object that only writes", End::shape::writer},
+        {"an object that only reads", End::shape::reader}
+    };
+    for (const auto &side : ends)
+        for (const int version : {TLS1_2_VERSION, TLS1_3_VERSION}) {
+            SCOPED_TRACE(std::string(side.what) + (version == TLS1_2_VERSION ? ", TLS 1.2" : ", TLS 1.3"));
+            state = State{};
+            TlsServer server{serving(version)};
+            TlsClient client{Context::client().trust(stranger.cert())};
+            ASSERT_NO_FATAL_FAILURE(bring_the_server_to_judgement(server, client));
+            End end{side.shape};
+            end.give(std::move(client.socket));
+            ASSERT_TRUE(pump_while_not([&] { return state.ended == 1; }));
+            EXPECT_EQ(state.reason, SSL_R_CERTIFICATE_VERIFY_FAILED);
+            EXPECT_TRUE(state.open) << "on(event::disconnected&&) sees the transport as the connection left it";
+            EXPECT_NE(state.peer_port, 0u);
+            EXPECT_EQ(closing(), 1u) << "the server is still there: the loop closes the descriptor after it";
+
+            ASSERT_NO_FATAL_FAILURE(until_told(server));
+            EXPECT_EQ(server.told.reason, SSL_R_TLSV1_ALERT_UNKNOWN_CA)
+                << "its " << server.told.call << " failed with error " << server.told.error;
+            server.socket.close();
+            EXPECT_TRUE(pump_while_not([&] { return closing() == 0u; })) << "the server closed: the descriptor must close";
+            EXPECT_FALSE(descriptor_open(state.handle));
+        }
+}
+
+// ...and the client a connector's, in each of its forms, STARTTLS among them: its completion runs once, with the reason of
+// the refusal and a socket that is not open, and the server is told why.
+TEST_F(TlsRefusedHandshake, AConnectorThatRefusesTheServerSaysItOnceAndTheServerIsToldWhy) {
+    namespace tcp = qb::io::async::tcp;
+    using Secure  = qb::io::tcp::ssl::socket;
+    using qb::io::transport::stcp;
+    const qb::io::test::coroutine_scope_cleanup cleanup;
+    const generated_identity                    stranger{"qb-stranger-authority", nullptr, generated_identity::role::authority};
+    ASSERT_TRUE(stranger.ok());
+    const auto knows_another = [&] {
+        return Secure{Context::client().trust(stranger.cert())};
+    };
+    const auto remote = [](std::uint16_t port) {
+        return qb::io::uri{"tcp://127.0.0.1:" + std::to_string(port)};
+    };
+    Completion seen;
+    const auto note = [&seen](Secure &socket, std::error_code error) {
+        ++seen.times;
+        seen.open     = socket.is_open();
+        seen.error    = error;
+        seen.recorded = socket.tls_failure();
+    };
+    const auto plain = [&](Secure &&socket) {
+        note(socket, {qb::io::socket::get_last_errno(), std::system_category()});
+    };
+    const auto typed = [&](Secure &&socket, std::error_code error) {
+        note(socket, error);
+    };
+    const auto awaited = [&seen](auto &&op, bool engaged) {
+        ++seen.times;
+        seen.open  = engaged;
+        seen.error = op.error();
+    };
+    const struct {
+        const char                        *what;
+        bool                               awaits, tells_the_error;
+        std::function<void(std::uint16_t)> launch;
+    } forms[] = {
+        {"connect(), a completion that takes the socket", false, false,
+         [&](std::uint16_t port) { tcp::connect<Secure>(knows_another(), remote(port), plain, 60s); }},
+        {"connect(), one that takes the error", false, true,
+         [&](std::uint16_t port) { tcp::connect<Secure>(knows_another(), remote(port), typed, 60s); }},
+        {"connect(), a list of endpoints", false, true,
+         [&](std::uint16_t port) {
+             tcp::connect<Secure>(knows_another(), std::vector{qb::io::endpoint{"127.0.0.1", port}, qb::io::endpoint{"127.0.0.1", port}},
+                                  "localhost", typed, 60s);
+         }},
+        {"starttls_connect()", false, true,
+         [&](std::uint16_t port) { tcp::starttls_connect<Secure, UpgradeAtOnce>(knows_another(), remote(port), typed, 60s); }},
+        {"co_await connect()", true, true,
+         [&](std::uint16_t port) {
+             qb::io::async::coro_scheduler().spawn([&, port]() -> qb::io::async::task<void> {
+                 auto op     = tcp::connect<stcp>(remote(port), 60s);
+                 auto socket = co_await op;
+                 awaited(op, socket.has_value());
+             });
+         }},
+        {"co_await connect_with_socket()", true, true,
+         [&](std::uint16_t port) {
+             qb::io::async::coro_scheduler().spawn([&, port]() -> qb::io::async::task<void> {
+                 auto op     = tcp::connect_with_socket<stcp>(knows_another(), remote(port), 60s);
+                 auto socket = co_await op;
+                 awaited(op, socket.has_value());
+             });
+         }},
+        {"co_await starttls_connect()", true, true, [&](std::uint16_t port) {
+             qb::io::async::coro_scheduler().spawn([&, port]() -> qb::io::async::task<void> {
+                 auto op     = tcp::starttls_connect<stcp, UpgradeAtOnce>(remote(port), 60s);
+                 auto socket = co_await op;
+                 awaited(op, socket.has_value());
+             });
+         }},
+    };
+    for (const auto &form : forms)
+        for (const int version : {TLS1_2_VERSION, TLS1_3_VERSION}) {
+            SCOPED_TRACE(std::string(form.what) + (version == TLS1_2_VERSION ? ", TLS 1.2" : ", TLS 1.3"));
+            seen = Completion{};
+            TlsServer server{serving(version)};
+            form.launch(server.port);
+            if (form.awaits) // the coroutine starts on the loop
+                qb::io::async::run(EVRUN_NOWAIT);
+            ASSERT_NO_FATAL_FAILURE(server.take());
+            ASSERT_TRUE(pump_while_not([&] {
+                static_cast<void>(server.sent_its_flight());
+                return seen.times != 0;
+            }));
+            EXPECT_EQ(closing(), 1u) << "the server is still there: the loop closes the descriptor after it";
+            ASSERT_NO_FATAL_FAILURE(until_told(server));
+            EXPECT_EQ(server.told.reason, SSL_R_TLSV1_ALERT_UNKNOWN_CA)
+                << "its " << server.told.call << " failed with error " << server.told.error;
+            server.socket.close();
+            EXPECT_TRUE(pump_while_not([&] { return closing() == 0u; })) << "the server closed: the descriptor must close";
+
+            EXPECT_EQ(seen.times, 1);
+            EXPECT_FALSE(seen.open);
+            if (form.tells_the_error) {
+                EXPECT_EQ(reason_of(seen.error), SSL_R_CERTIFICATE_VERIFY_FAILED) << seen.error.message();
+            } else {
+                EXPECT_EQ(seen.error.value(), qb::io::ssl::failure_marker);
+            }
+            if (!form.awaits) {
+                EXPECT_EQ(reason_of(seen.recorded), SSL_R_CERTIFICATE_VERIFY_FAILED) << seen.recorded.message();
+            }
+        }
+}
+
+// After the handshake: an octet of the stream that is no record of the session ends it, with an alert the peer is told,
+// whichever side meets it and whatever was behind it.
+TEST_F(TlsRefusedHandshake, APeerIsToldOfAnErrorAfterTheHandshake) {
+    const struct {
+        const char *what;
+        End::shape  shape;
+        bool        serves;
+        bool        lingers;
+    } ends[] = {
+        {"a server's session", End::shape::session, true, true},
+        {"a server's standalone object", End::shape::standalone, true, true},
+        {"a server's object that only reads", End::shape::reader, true, true},
+        {"a client's standalone object", End::shape::standalone, false, true},
+        {"a client's object that only reads", End::shape::reader, false, true},
+        {"a server's session, no linger", End::shape::session, true, false},
+        {"a client's standalone object, no linger", End::shape::standalone, false, false},
+    };
+    for (const auto &side : ends)
+        for (const int version : {TLS1_2_VERSION, TLS1_3_VERSION}) {
+            SCOPED_TRACE(std::string(side.what) + (version == TLS1_2_VERSION ? ", TLS 1.2" : ", TLS 1.3"));
+            state = State{};
+            if (!side.lingers)
+                state.linger = qb::duration::zero();
+            End       serving_end{side.serves ? side.shape : End::shape::reader, serving(version)};
+            End       client_end{side.shape};
+            TlsServer server{serving(version)};
+            TlsClient client{anonymous()};
+            Driven   &peer = side.serves ? static_cast<Driven &>(client) : server;
+            ASSERT_NO_FATAL_FAILURE(client.open(side.serves ? serving_end.port : server.port));
+            if (side.serves) {
+                ASSERT_NO_FATAL_FAILURE(serving_end.take());
+            } else {
+                ASSERT_NO_FATAL_FAILURE(server.take());
+                const auto deadline = steady::now() + kHangBound;
+                while (client.written() == 0) { // its first message is said: the object goes on from there
+                    ASSERT_LT(steady::now(), deadline);
+                    ASSERT_FALSE(client.step());
+                    std::this_thread::sleep_for(1ms);
+                }
+                client_end.give(std::move(client.socket));
+            }
+            ASSERT_NO_FATAL_FAILURE(complete_the_handshake(peer));
+            ASSERT_EQ(state.ended, 0);
+            ASSERT_NO_FATAL_FAILURE(peer.say_what_is_no_record_of_the_session());
+            ASSERT_NO_FATAL_FAILURE(waits_at(state.handle, peer.noise));
+
+            while (state.ended == 0) // looked at after the very pass that met it
+                qb::io::async::run(EVRUN_NOWAIT);
+            EXPECT_EQ(state.reason, SSL_R_DECRYPTION_FAILED_OR_BAD_RECORD_MAC);
+            EXPECT_TRUE(state.open);
+            EXPECT_EQ(state.destroyed, side.shape == End::shape::session ? 1 : 0);
+            EXPECT_EQ(closing(), side.lingers ? 1u : 0u);
+            if (!side.lingers) {
+                EXPECT_FALSE(descriptor_open(state.handle));
+                continue;
+            }
+            ASSERT_NO_FATAL_FAILURE(until_told(peer));
+            EXPECT_EQ(peer.told.reason, SSL_R_SSLV3_ALERT_BAD_RECORD_MAC)
+                << "its " << peer.told.call << " failed with error " << peer.told.error;
+            peer.socket.close();
+            EXPECT_TRUE(pump_while_not([&] { return closing() == 0u; })) << "the peer closed: the descriptor must close";
+            EXPECT_FALSE(descriptor_open(state.handle));
+        }
+}
+
+// This side had ended its stream when it met the error: its close_notify was its last word, no alert follows it, and
+// nothing is held for one.
+TEST_F(TlsRefusedHandshake, AnErrorAfterThisSideEndedItsStreamHoldsNothing) {
+    End       end{End::shape::standalone, server_leaf.context()};
     TlsClient client{anonymous()};
     ASSERT_NO_FATAL_FAILURE(client.open(end.port));
     ASSERT_NO_FATAL_FAILURE(end.take());
-    ASSERT_TRUE(pump_while_not([&] {
-        static_cast<void>(client.socket.handshake_status());
-        return client.socket.handshake_complete() && SSL_is_init_finished(state.ssl);
-    }));
-    const std::string noise(64, 'n');
-    ASSERT_EQ(::send(client.socket.native_handle(), noise.data(), static_cast<int>(noise.size()), 0), static_cast<int>(noise.size()));
+    ASSERT_NO_FATAL_FAILURE(complete_the_handshake(client));
+    ASSERT_EQ(SSL_shutdown(state.ssl), 0) << "the alert is sent, the client's not awaited";
+    ASSERT_NO_FATAL_FAILURE(client.say_what_is_no_record_of_the_session());
+    ASSERT_NO_FATAL_FAILURE(waits_at(state.handle, client.noise));
     ASSERT_TRUE(pump_while_not([&] { return state.ended == 1; }));
-    EXPECT_NE(state.reason, 0);
+    EXPECT_EQ(state.reason, SSL_R_DECRYPTION_FAILED_OR_BAD_RECORD_MAC);
     EXPECT_EQ(closing(), 0u);
-    EXPECT_EQ(state.destroyed, 1);
     EXPECT_FALSE(descriptor_open(state.handle));
+}
+
+// The loop holds as many closes as it can. One more ends one of them: the oldest that ended by an alert, whose peer has one
+// reason to read, before any whose peer waits for its last octets; the oldest of all when none did.
+TEST_F(TlsRefusedHandshake, ARefusalGoesBeforeAnOrdinaryCloseWhenTheLoopHoldsItsMost) {
+    const std::size_t                       cap = qb::io::async::detail::closing_sockets_cap();
+    End                                     end{End::shape::session, server_leaf.context().min_version(qb::io::ssl::TlsVersion::v1_3)};
+    const auto                              old = anonymous().max_version(qb::io::ssl::TlsVersion::v1_2);
+    std::vector<std::unique_ptr<TlsClient>> clients;
+    qb::io::tcp::listener                   listener;
+    std::vector<std::unique_ptr<qb::io::tcp::socket>> peers;
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+    const auto refused = [&](::socket_type &handle) {
+        const int before = state.ended;
+        clients.push_back(std::make_unique<TlsClient>(old));
+        ASSERT_NO_FATAL_FAILURE(clients.back()->open(end.port));
+        ASSERT_NO_FATAL_FAILURE(end.take());
+        handle = state.handle;
+        ASSERT_TRUE(pump_while_not([&] {
+            if (clients.back()->written() == 0) // its first message, and nothing read
+                static_cast<void>(clients.back()->step());
+            return state.ended == before + 1;
+        }));
+    };
+    const auto ordinary = [&](::socket_type &handle) {
+        peers.push_back(std::make_unique<qb::io::tcp::socket>());
+        ASSERT_EQ(peers.back()->connect_v4("127.0.0.1", listener.local_endpoint().port()), 0);
+        qb::io::tcp::socket accepted;
+        ASSERT_EQ(listener.accept(accepted), 0);
+        handle = accepted.native_handle();
+        qb::io::async::detail::close_after_peer(accepted.release_handle(), 60s);
+    };
+    // Each look is taken before another descriptor is opened: the system hands a freed number out again.
+    ::socket_type first{}, second{}, one{}, two{}, last{};
+    ASSERT_NO_FATAL_FAILURE(ordinary(first));
+    ASSERT_NO_FATAL_FAILURE(ordinary(second));
+    ASSERT_NO_FATAL_FAILURE(refused(one));
+    ASSERT_NO_FATAL_FAILURE(refused(two));
+    while (closing() < cap)
+        ASSERT_NO_FATAL_FAILURE(ordinary(last));
+
+    ASSERT_NO_FATAL_FAILURE(ordinary(last));
+    EXPECT_EQ(closing(), cap);
+    EXPECT_FALSE(descriptor_open(one)) << "the oldest refusal goes first";
+    EXPECT_TRUE(descriptor_open(first) && descriptor_open(second) && descriptor_open(two) && descriptor_open(last));
+
+    ::socket_type three{}, four{};
+    ASSERT_NO_FATAL_FAILURE(refused(three));
+    EXPECT_EQ(closing(), cap);
+    EXPECT_FALSE(descriptor_open(two)) << "a refusal takes the place of a refusal";
+    EXPECT_TRUE(descriptor_open(first) && descriptor_open(second) && descriptor_open(three));
+
+    ASSERT_NO_FATAL_FAILURE(ordinary(last));
+    EXPECT_EQ(closing(), cap);
+    EXPECT_FALSE(descriptor_open(three)) << "the last refusal goes";
+    EXPECT_TRUE(descriptor_open(first) && descriptor_open(second) && descriptor_open(last));
+
+    ASSERT_NO_FATAL_FAILURE(ordinary(last));
+    EXPECT_EQ(closing(), cap);
+    EXPECT_FALSE(descriptor_open(first)) << "no refusal is left: the oldest goes";
+    EXPECT_TRUE(descriptor_open(second) && descriptor_open(last));
+
+    ASSERT_NO_FATAL_FAILURE(refused(four));
+    EXPECT_EQ(closing(), cap);
+    EXPECT_FALSE(descriptor_open(second)) << "no refusal is held: the oldest goes";
+    EXPECT_TRUE(descriptor_open(four));
+
+    peers.clear();
+    clients.clear();
+    EXPECT_TRUE(pump_while_not([] { return closing() == 0u; }));
+}
+
+// A program that drives its sockets itself, no io object and no loop pass: the call that meets the error returns, the socket
+// still its own, and the peer reads the alert, then the end of the stream, before the program closes.
+TEST_F(TlsRefusedHandshake, ASocketDrivenByHandLetsItsPeerReadTheError) {
+    const struct {
+        const char *what;
+        int         version;
+        bool        serves;
+        bool        writes; // a TLS 1.2 client that renegotiates: its write reads the server's answer first
+    } rows[] = {
+        {"a server's read, TLS 1.2", TLS1_2_VERSION, true, false},  {"a server's read, TLS 1.3", TLS1_3_VERSION, true, false},
+        {"a client's read, TLS 1.2", TLS1_2_VERSION, false, false}, {"a client's read, TLS 1.3", TLS1_3_VERSION, false, false},
+        {"a client's write, TLS 1.2", TLS1_2_VERSION, false, true},
+    };
+    for (const auto &row : rows) {
+        SCOPED_TRACE(row.what);
+        TlsServer server{serving(row.version)};
+        TlsClient client{anonymous()};
+        ASSERT_NO_FATAL_FAILURE(client.open(server.port));
+        ASSERT_NO_FATAL_FAILURE(server.take());
+        const auto deadline = steady::now() + kHangBound;
+        while (!client.socket.handshake_complete() || !server.socket.handshake_complete()) {
+            ASSERT_LT(steady::now(), deadline);
+            static_cast<void>(client.step());
+            static_cast<void>(server.step());
+            std::this_thread::sleep_for(1ms);
+        }
+        Driven &side = row.serves ? static_cast<Driven &>(server) : client;
+        Driven &peer = row.serves ? static_cast<Driven &>(client) : server;
+        ASSERT_NO_FATAL_FAILURE(peer.say_what_is_no_record_of_the_session());
+        ASSERT_NO_FATAL_FAILURE(waits_at(side.socket.native_handle(), peer.noise));
+        if (row.writes) {
+            ASSERT_EQ(SSL_renegotiate(side.socket.ssl_handle()), 1);
+        }
+        while (side.told.call == "nothing") {
+            ASSERT_LT(steady::now(), deadline);
+            if (row.writes)
+                side.send("said while it renegotiates");
+            else
+                side.read();
+        }
+        EXPECT_EQ(side.told.call, row.writes ? "write" : "read");
+        EXPECT_EQ(side.told.reason, SSL_R_DECRYPTION_FAILED_OR_BAD_RECORD_MAC) << "error " << side.told.error;
+        EXPECT_TRUE(side.socket.is_open()) << "the socket is the program's to close";
+        EXPECT_EQ(closing(), 0u);
+
+        while (peer.told.call == "nothing") {
+            ASSERT_LT(steady::now(), deadline);
+            peer.read();
+        }
+        EXPECT_EQ(peer.told.reason, SSL_R_SSLV3_ALERT_BAD_RECORD_MAC) << "its " << peer.told.call << " failed with error " << peer.told.error;
+        char octet = 0;
+        int  got   = -1;
+        while ((got = static_cast<int>(::recv(peer.socket.native_handle(), &octet, 1, 0))) != 0 && steady::now() < deadline)
+            std::this_thread::sleep_for(1ms);
+        ASSERT_EQ(got, 0) << "the end of the stream follows the alert";
+    }
+}
+
+// A client that connects by a blocking call, on a thread with no loop: the refusal returns at once, builds no loop, and the
+// server is told why although the thread has not closed its socket.
+TEST_F(TlsRefusedHandshake, ABlockingConnectThatRefusesTheServerWaitsForNothing) {
+    const generated_identity stranger{"qb-stranger-authority", nullptr, generated_identity::role::authority};
+    ASSERT_TRUE(stranger.ok());
+    for (const int version : {TLS1_2_VERSION, TLS1_3_VERSION}) {
+        SCOPED_TRACE(version == TLS1_2_VERSION ? "TLS 1.2" : "TLS 1.3");
+        TlsServer server{serving(version)};
+        struct Seen {
+            int         status = 0;
+            int         error  = 0;
+            int         reason = 0;
+            bool        open   = false;
+            std::size_t held   = 99;
+            bool        a_loop = true;
+        };
+        std::promise<Seen> refused;
+        std::promise<void> the_server_was_told;
+        auto               seen = refused.get_future();
+        std::thread        connects([&, told = the_server_was_told.get_future()] {
+            Seen                     what;
+            qb::io::tcp::ssl::socket socket{Context::client().trust(stranger.cert())};
+            what.status = socket.connect(qb::io::endpoint{"127.0.0.1", server.port}, "localhost");
+            what.error  = qb::io::socket::get_last_errno();
+            what.reason = reason_of(socket.tls_failure());
+            what.open   = socket.is_open();
+            what.held   = closing();
+            what.a_loop = qb::io::async::detail::thread_loop().raw != nullptr;
+            refused.set_value(what);
+            told.wait();
+        });
+        server.take();
+        const auto deadline = steady::now() + kHangBound;
+        while (server.socket.is_open() && !server.sent_its_flight() && server.told.call == "nothing" && steady::now() < deadline)
+            std::this_thread::sleep_for(1ms);
+        const bool returned = seen.wait_for(kHangBound) == std::future_status::ready; // the server says nothing more
+        EXPECT_TRUE(returned);
+        while (server.socket.is_open() && server.told.call == "nothing" && steady::now() < deadline) {
+            static_cast<void>(server.step());
+            std::this_thread::sleep_for(1ms);
+        }
+        const Told told = server.told;
+        if (!returned)
+            server.socket.close();
+        the_server_was_told.set_value();
+        connects.join();
+        ASSERT_TRUE(returned);
+        const Seen what = seen.get();
+        EXPECT_EQ(what.status, -1);
+        EXPECT_EQ(what.error, qb::io::ssl::failure_marker);
+        EXPECT_EQ(what.reason, SSL_R_CERTIFICATE_VERIFY_FAILED);
+        EXPECT_TRUE(what.open) << "the socket is the thread's to close";
+        EXPECT_EQ(what.held, 0u);
+        EXPECT_FALSE(what.a_loop) << "a refusal built an event loop for a thread that runs none";
+        EXPECT_EQ(told.reason, SSL_R_TLSV1_ALERT_UNKNOWN_CA) << "its " << told.call << " failed with error " << told.error;
+    }
 }
 
 // Outside a loop: a thread that accepts and steps the handshake itself, on a blocking socket. The refusal returns at

@@ -330,7 +330,8 @@ registry, or as a member — never relocate them.
   at once when the peer closes or `linger()` is zero; the bound runs on the
   loop, so a thread that stops running it keeps the descriptor until one
   pass, `listener::clear()` or the thread's end. A loop holds at most 64 of
-  them — one more closes the oldest at once
+  them — one more closes one at once, the oldest that ended by a TLS
+  alert, else the oldest
   (`src/qb/io/async/lingering_close.cpp:46`) — and reads at most
   16 MiB of each (`src/qb/io/async/lingering_close.cpp:58`); a TCP
   connect or an `accept()` the system refuses for lack of descriptors closes
