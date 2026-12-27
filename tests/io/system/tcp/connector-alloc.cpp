@@ -535,8 +535,14 @@ on_the_loop(std::string_view const answers, int const failing, bool const lastin
             }
             armed            = false;
             seen.allocations = made;
-            for (int pass = 0; pass < 8; ++pass)
-                qb::io::async::run(EVRUN_NOWAIT); // a second completion, if one is to come
+            for (int pass = 0, idle = 0; idle < 8 && pass < kMostPasses; ++pass) { // a second completion, if one is to come
+                qb::io::async::run(EVRUN_NOWAIT);
+                if (listener::current.size() > before + theirs) { // the program's next connect: its answer takes the time it takes
+                    idle = 0;
+                    std::this_thread::sleep_for(100us);
+                } else
+                    ++idle;
+            }
             seen.left = listener::current.size() - before - theirs;
             seen.kept = !connect.connector.expired();
             connect.coroutine.reset();
