@@ -2,9 +2,9 @@
  * @file qb/io/tcp/ssl/socket.h
  * @brief Implementation of SSL/TLS sockets for secure TCP communication in the QB IO library.
  *
- * This file provides the implementation of secure TCP sockets using OpenSSL
- * for encrypted communications, supporting both client and server-side SSL/TLS.
- * Requires OpenSSL to be linked and `QB_HAS_SSL` to be defined.
+ * Secure TCP sockets over OpenSSL, client and server side. Requires OpenSSL to be linked and `QB_HAS_SSL` to be defined.
+ * A free function of `qb::io::ssl` that OpenSSL refuses answers `false` or `nullptr` and leaves OpenSSL's reason in the
+ * calling thread's error queue: read it there with `ERR_get_error()`, or drop it with `ERR_clear_error()`.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)

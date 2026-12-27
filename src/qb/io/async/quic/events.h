@@ -28,7 +28,7 @@ namespace qb::io::async::quic::event {
 /// paths of several milliseconds). A client that stops its loop at `connected` may then leave its server's handshake to
 /// that server's handshake timeout, and one that closes there leaves that server its close alone; so did 3.3.0.
 struct connected {
-    std::uint64_t connection_id = 0;
+    std::uint64_t connection_id = 0; ///< A server refused the memory to list this peer tells it, and all behind it, at a later drain.
     std::string   negotiated_alpn;
 };
 
@@ -153,7 +153,7 @@ namespace qb::io::async::quic {
 /// endpoint): what named its connections is over (Huly QB-1283). No event of `event`: no `on()` is told it, its connections'
 /// closes are what a program hears. It is for `endpoint::dispatch(backend_replaced const &) noexcept` alone, which a class
 /// derived from `endpoint` itself overrides to clear what it keeps per connection id; qb's facades clear their stream
-/// sessions there, `final`.
+/// sessions there, `final`. Under a start, a `listen()` or `connect()` made there answers `false`: call it later.
 struct backend_replaced {};
 
 } // namespace qb::io::async::quic
