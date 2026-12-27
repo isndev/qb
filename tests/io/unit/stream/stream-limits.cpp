@@ -25,6 +25,7 @@
 
 #include <cstddef>
 #include <limits>
+#include <string>
 
 #include <gtest/gtest.h>
 
@@ -101,4 +102,26 @@ TEST(StreamLimits, PublishAcceptsExactLimit) {
     const char data[] = "1234567890";
     EXPECT_NE(s.publish(data, 10), nullptr) << "filling exactly to the cap must be accepted";
     EXPECT_EQ(s.pendingWrite(), 10u);
+}
+
+// =============================================================================
+// flush — an input that no longer holds the message
+// =============================================================================
+
+/**
+ * @test `flush()` of more than the input holds leaves it empty, and what is read next is read from its first octet.
+ * @brief Huly QB-1381. The handler of a message may empty the input the message is in -- a `close()` -- before the
+ *        dispatch flushes that message: the end of the input never lies before its beginning.
+ */
+TEST(StreamLimits, FlushOfMoreThanTheInputHoldsLeavesItEmpty) {
+    stream_t s;
+    for (const std::size_t held : {std::size_t{0}, std::size_t{3}, std::size_t{4}, std::size_t{5}}) {
+        s.in() << std::string(held, 'x');
+        s.flush(4u);
+        EXPECT_EQ(s.pendingRead(), held > 4u ? held - 4u : 0u) << held << " octets held, 4 flushed";
+        s.in().reset();
+        s.in() << "next";
+        EXPECT_EQ(std::string(s.in().begin(), s.pendingRead()), "next");
+        s.in().reset();
+    }
 }

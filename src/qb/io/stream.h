@@ -31,6 +31,7 @@
 #ifndef QB_IO_STREAM_H_
 #define QB_IO_STREAM_H_
 #include <concepts>
+#include <cstddef>
 #include <qb/io/config.h>
 #include <qb/io/system/sys__socket.h>
 #include <qb/system/allocator/pipe.h>
@@ -85,6 +86,17 @@ end_and_close(Transport &transport) noexcept {
 /// (`socket_error_no_memory`: WSAENOBUFS on Windows, whose `errno` is ENOMEM too). Here, not in a `detail` of `qb::io`'s
 /// own: that name would be ambiguous with a program's `detail` beside `using namespace qb::io;`.
 QB_COLD int refused_growth() noexcept;
+
+/// Takes the message of `size` octets a handler has returned from off the front of `input`. An input that holds fewer --
+/// the handler emptied it, by a `close()` of its transport -- is left empty: its end never lies before its beginning
+/// (Huly QB-1381). Nothing is done for a `size` of 0.
+template <typename Input>
+QB_GNU_ALWAYS_INLINE void
+consume_front(Input &input, std::size_t const size) noexcept {
+    input.free_front(size);
+    if (static_cast<std::ptrdiff_t>(input.size()) < 0) [[unlikely]]
+        input.reset();
+}
 } // namespace qb::detail
 
 namespace qb::io {
@@ -258,10 +270,13 @@ public:
      *
      * This method is typically called after processing data from the
      * input buffer to free up space.
+     *
+     * @note A buffer that holds fewer than `size` octets is left empty: the handler of a message may have emptied it
+     *       before that message is flushed, by a `close()`.
      */
     void
     flush(std::size_t size) noexcept {
-        _in_buffer.free_front(size);
+        qb::detail::consume_front(_in_buffer, size);
     }
 
     /**

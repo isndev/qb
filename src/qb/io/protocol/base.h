@@ -236,17 +236,21 @@ class byte_terminated : public io::async::AProtocol<_IO_> {
         return self.__find_in_library__(from, size);
     }
 
-    /// The search of a message that arrives in several reads: from the octets not yet looked at.
+    /// The search of a message that arrives in several reads: from the octets not yet looked at. An input that holds fewer
+    /// than were looked at was emptied since -- its transport closed, its object started on another --: from its beginning.
     QB_NOINLINE inline std::size_t
     __resume__(const qb::allocator::pipe<char> &buffer) noexcept {
         const std::size_t size  = buffer.size();
         const char *const first = buffer.begin();
+        const auto        left  = static_cast<std::ptrdiff_t>(size - _offset);
         std::size_t       found = 0;
-        if (_offset > size) // the program emptied the input under the search: start over (Huly QB-1407)
-            _offset = 0;
-        if (size - _offset > 16)
-            found = __find_in_library__(first + _offset, size - _offset);
+        if (left > 16)
+            found = __find_in_library__(first + _offset, static_cast<std::size_t>(left));
         else {
+            if (left < 0) [[unlikely]] {
+                _offset = 0;
+                return __find__<qb::detail::octet_blocks>(buffer);
+            }
             for (std::size_t i = _offset; i != size && found == 0; ++i) {
                 if (first[i] == _EndByte)
                     found = i + delimiter_size;
@@ -447,9 +451,11 @@ public:
         if constexpr (std::is_same_v<std::remove_cvref_t<decltype(buffer)>, qb::allocator::pipe<char>>) {
             return __find__<qb::detail::octet_blocks>(buffer);
         } else {
-            // A custom buffer may expose a non-copyable iterator or an unsized sentinel.
-            if constexpr (requires { static_cast<std::size_t>(buffer.size()); }) {
-                if (_offset > static_cast<std::size_t>(buffer.size())) // as in __resume__()
+            // A custom buffer may expose a non-copyable iterator or an unsized sentinel. One that tells its size and holds
+            // fewer octets than were looked at was emptied since: searched from its beginning, as a pipe is. One that does
+            // not is searched from where the last search ended: who empties it calls `reset()`.
+            if constexpr (requires { static_cast<std::ptrdiff_t>(buffer.end() - buffer.begin()); }) {
+                if (_offset > static_cast<std::size_t>(buffer.end() - buffer.begin())) [[unlikely]]
                     _offset = 0;
             }
             auto it = buffer.begin() + _offset;
@@ -496,6 +502,14 @@ class bytes_terminated : public io::async::AProtocol<_IO_> {
     static_assert(_SizeBytes > 0, "Delimiter sequence must not be empty");
     std::size_t _offset = 0u; /**< Position to resume delimiter search */
 
+    /// The input holds fewer octets than were looked at: it was emptied since -- its transport closed, its object started
+    /// on another. Searched from its beginning.
+    QB_NOINLINE QB_COLD auto
+    __search_again__() noexcept -> std::size_t {
+        _offset = 0;
+        return getMessageSize();
+    }
+
 public:
     static constexpr std::size_t delimiter_size = _SizeBytes;        /**< Delimiter size */
     static constexpr auto        end            = _Trait::_EndBytes; /**< End sequence */
@@ -538,23 +552,23 @@ public:
      */
     std::size_t
     getMessageSize() noexcept final {
-        const auto       &buffer = qb::io::async::detail::framed_input(this->_io);
-        const std::size_t size   = static_cast<std::size_t>(buffer.end() - buffer.begin());
-        if (_offset > size) // the program emptied the input under the search: start over (Huly QB-1407)
-            _offset = 0;
-        if (size - _offset < _SizeBytes)
-            return 0;
+        constexpr auto whole  = static_cast<std::ptrdiff_t>(_SizeBytes);
+        const auto    &buffer = qb::io::async::detail::framed_input(this->_io);
+        const auto     left   = (buffer.end() - buffer.begin()) - static_cast<std::ptrdiff_t>(_offset); // to look at
+        if (left < whole)
+            return left >= 0 ? 0 : __search_again__();
 
-        auto       i   = buffer.begin() + _offset;
-        const auto end = buffer.end() - _SizeBytes + 1;
-        while (i != end) {
+        const auto first = buffer.begin();
+        auto       i     = first + _offset;
+        const auto end   = i + (left - whole + 1);
+        do {
             if (!std::memcmp(i, _Trait::_EndBytes, _SizeBytes)) {
                 _offset = 0; // reset
-                return i - buffer.begin() + _SizeBytes;
+                return static_cast<std::size_t>(i - first) + _SizeBytes;
             }
             ++i;
-        }
-        _offset = i - buffer.begin();
+        } while (i != end);
+        _offset = static_cast<std::size_t>(i - first);
         return 0;
     }
 

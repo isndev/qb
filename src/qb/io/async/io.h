@@ -163,6 +163,13 @@ namespace detail {
 template <typename T>
 concept resets_input_per_read = requires { requires component_t<T>::has_reset_on_pending_read; };
 
+/// Whether `Member`, the type of `&T::flush`, is the `flush()` of qb's input stream (`qb::io::istream`), which does nothing
+/// for a size of 0.
+template <typename Member>
+inline constexpr bool flushes_an_input_stream = false;
+template <typename Type, typename IO>
+inline constexpr bool flushes_an_input_stream<Type qb::io::istream<IO>::*> = true;
+
 /**
  * @brief What `qb_input_holder()` of a component answers when its transport holds input below its descriptor: octets no
  *        readiness of the socket announces, for a next `read()` to take (Huly QB-86).
@@ -2990,7 +2997,7 @@ private:
         return __end_pass__(to_flush);
     }
 
-    static constexpr std::size_t __nothing__ = static_cast<std::size_t>(-1); /**< No message to flush. */
+    static constexpr std::size_t __nothing__ = 0; /**< No message to flush: a message has one octet or more. */
 
     /// The loop of `process_messages()`, without a `try`: kept out of line with MSVC, which can inline it into the function
     /// that holds the `try`. What a handler throws leaves it, `to_flush` saying what the message has to flush.
@@ -3042,8 +3049,7 @@ private:
             // a block out by it alone.
             if ((_reason | _read_paused) != 0 || !this->_protocol->ok()) [[unlikely]]
                 return __end_pass__(to_flush);
-            if (likely(to_flush != __nothing__))
-                detail::asked<detail::operation::flush>(Derived).flush(to_flush);
+            __consume__(to_flush);
         }
         _on_message = false;
         // A framer that rejects its input invalidates itself and answers 0 -- a zero-length size
@@ -3053,6 +3059,19 @@ private:
         if (likely(this->_protocol->ok()))
             return true;
         return __end_pass__(__nothing__);
+    }
+
+    /// Flushes the message whose handler returned, `to_flush` octets, or nothing. A program's own `flush()` is called for a
+    /// message alone; qb's does nothing for `__nothing__`, and the loop has no test of it.
+    QB_GNU_ALWAYS_INLINE void
+    __consume__(std::size_t const to_flush) noexcept {
+        if constexpr (!requires {
+                          requires detail::flushes_an_input_stream<decltype(&detail::asked_t<detail::operation::flush, _Derived>::flush)>;
+                      }) {
+            if (to_flush == __nothing__) [[unlikely]]
+                return;
+        }
+        detail::asked<detail::operation::flush>(Derived).flush(to_flush);
     }
 
     /// The end of a pass whose message, `to_flush` octets, is still in the buffer -- or none --: a reason is set, the
@@ -6078,7 +6097,7 @@ private:
         return __end_pass__(to_flush);
     }
 
-    static constexpr std::size_t __nothing__ = static_cast<std::size_t>(-1); /**< No message to flush. */
+    static constexpr std::size_t __nothing__ = 0; /**< No message to flush: a message has one octet or more. */
 
     /// The loop of `process_messages()`, without a `try`: kept out of line with MSVC, which can inline it into the function
     /// that holds the `try`. What a handler throws leaves it, `to_flush` saying what the message has to flush.
@@ -6134,8 +6153,7 @@ private:
             // a block out by it alone.
             if ((_reason | _read_paused) != 0 || !this->_protocol->ok()) [[unlikely]]
                 return __end_pass__(to_flush);
-            if (likely(to_flush != __nothing__))
-                detail::asked<detail::operation::flush>(Derived).flush(to_flush);
+            __consume__(to_flush);
         }
         _on_message = false;
         // A framer that rejects its input invalidates itself and answers 0 -- a zero-length size
@@ -6146,6 +6164,19 @@ private:
         if (likely(this->_protocol->ok()))
             return true;
         return __end_pass__(__nothing__);
+    }
+
+    /// Flushes the message whose handler returned, `to_flush` octets, or nothing. A program's own `flush()` is called for a
+    /// message alone; qb's does nothing for `__nothing__`, and the loop has no test of it.
+    QB_GNU_ALWAYS_INLINE void
+    __consume__(std::size_t const to_flush) noexcept {
+        if constexpr (!requires {
+                          requires detail::flushes_an_input_stream<decltype(&detail::asked_t<detail::operation::flush, _Derived>::flush)>;
+                      }) {
+            if (to_flush == __nothing__) [[unlikely]]
+                return;
+        }
+        detail::asked<detail::operation::flush>(Derived).flush(to_flush);
     }
 
     /// The end of a pass whose message, `to_flush` octets, is still in the buffer -- or none --: a reason is set, the
@@ -6990,7 +7021,7 @@ protected:
      *          next connection is being set up has nothing to tear down (Huly QB-202).
      *
      *          Call it where the next connection is set up, before its transport is installed -- never
-     *          from inside a protocol's handler: the dispatch then frees the message's bytes from the `in()` it emptied.
+     *          from inside a protocol's handler: the dispatch still flushes the message off `in()` once it has returned.
      *
      * @note A client that serializes requests straight into `out()` and lets a failing callback
      *       re-issue one during the disconnect (qbm-redis) cannot clear `out()` at reconnect -- the

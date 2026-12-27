@@ -276,7 +276,7 @@ public:
 
     void
     flush(std::size_t size) noexcept {
-        _in.free_front(size);
+        qb::detail::consume_front(_in, size); // a handler that closed the stream emptied it
     }
 
     void

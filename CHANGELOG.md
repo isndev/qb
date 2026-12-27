@@ -1194,6 +1194,13 @@ policy.
   at each pass of its loop. `stop()`, `pause_reading()` and `disconnect()` hold meanwhile. An error of the listening
   socket still ends the acceptor, which is told it in `on(event::disconnected&&)`.
 
+- **A handler may close its transport: the input is left empty (Huly QB-1381).** `istream::flush()`, like the
+  `flush()` of a QUIC stream session, leaves the input empty when it is asked for more octets than the input holds.
+  So a message whose handler calls the `close()` of its transport, which empties the input, is the last one
+  handed over: on TCP, on UDP, by a file watcher's `read_all()` and on a QUIC stream. A protocol over a buffer of your
+  own whose end is a sentinel without a size calls `reset()` when that buffer is emptied. The instructions of a TCP
+  message read and dispatched are no more than in 3.3.0 (g++ 14 and clang 19, x86-64).
+
 - **A core no longer waits for a core that has stopped, nor for seconds for a full mailbox (Huly QB-1370).** What is
   queued for a stopped core whose mailbox is full is now discarded, as `peer_stopped` dead letters. It stayed queued
   until the sender's core shut down: its memory grew with each event sent there, and each pass spent its whole wait on

@@ -652,3 +652,72 @@ TEST(ProtocolBaseFraming, ABlockCompareAnswersForEachOfItsOctets) {
     ASSERT_NO_FATAL_FAILURE(compare_blocks<qb::detail::octet_blocks>());
     ASSERT_NO_FATAL_FAILURE(compare_blocks<qb::detail::portable_octet_blocks>());
 }
+
+namespace {
+
+// A custom buffer that tells its size.
+struct SizedProbe {
+    using base_io_t = qb::io::async::buffered_io<SizedProbe>;
+    std::string_view input;
+    std::string_view &
+    in() noexcept {
+        return input;
+    }
+};
+class SizedLine : public qb::protocol::base::byte_terminated<SizedProbe, '\n'> {
+public:
+    using byte_terminated::byte_terminated;
+    void
+    onMessage(std::size_t) noexcept final {}
+};
+
+// `Framer` has looked at `held` octets that hold no message; the input is emptied under it, as a `close()` made in a
+// handler empties it, and `next` comes. What it answers for the empty input, then for `next`, `size` octets of a message.
+template <typename Framer>
+void
+frames_an_input_emptied_under_it(std::string_view next, std::size_t size) {
+    for (const std::size_t held : {std::size_t{16}, std::size_t{17}, std::size_t{40}, std::size_t{200}, std::size_t{70000}}) {
+        ProtocolProbe probe;
+        Framer        framer{probe};
+        probe.append(std::string(held, 'x'));
+        ASSERT_EQ(framer.getMessageSize(), 0u);
+        probe.in().reset();
+        ASSERT_EQ(framer.getMessageSize(), 0u) << "a message in an input emptied of " << held << " octets";
+        probe.append(next);
+        ASSERT_EQ(framer.getMessageSize(), size) << "past an input emptied of " << held << " octets";
+
+        // Emptied and filled again between two searches.
+        probe.in().reset();
+        probe.append(std::string(held, 'x'));
+        ASSERT_EQ(framer.getMessageSize(), 0u);
+        probe.in().reset();
+        probe.append(next.substr(0, 2));
+        ASSERT_EQ(framer.getMessageSize(), 0u) << "past an input emptied of " << held << " octets, the message cut";
+        probe.append(next.substr(2));
+        ASSERT_EQ(framer.getMessageSize(), size);
+    }
+}
+
+} // namespace
+
+/**
+ * @test A delimiter is searched in what the input holds, an input emptied since the last search included.
+ * @brief Huly QB-1381. The search resumes after the octets it has looked at. An input that holds fewer was emptied since --
+ *        a handler closed its transport -- and is searched from its beginning: no octet past what it holds is read.
+ */
+TEST(ProtocolBaseFraming, ADelimiterIsSearchedInWhatAnInputEmptiedUnderItsProtocolHolds) {
+    ASSERT_NO_FATAL_FAILURE(frames_an_input_emptied_under_it<LineTerminatedProtocol>("abc\n", 4u));
+    ASSERT_NO_FATAL_FAILURE(frames_an_input_emptied_under_it<HeaderTerminatedProtocol>("a\r\n\r\n", 5u));
+
+    SizedProbe        probe;
+    SizedLine         line{probe};
+    const std::string held(40, 'x');
+    probe.in() = held;
+    ASSERT_EQ(line.getMessageSize(), 0u);
+    probe.in() = {};
+    ASSERT_EQ(line.getMessageSize(), 0u);
+    probe.in() = held;
+    ASSERT_EQ(line.getMessageSize(), 0u);
+    probe.in() = "abc\n";
+    EXPECT_EQ(line.getMessageSize(), 4u);
+}

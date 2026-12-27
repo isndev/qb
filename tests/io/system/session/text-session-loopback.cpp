@@ -1067,6 +1067,137 @@ TYPED_TEST(ADatagramWhoseHandlerThrows, EndsTheObjectItsHandlerDisconnected) {
 
 } // namespace text_session_udp_throw_test
 
+// =============================================================================
+// A HANDLER THAT CLOSES ITS TRANSPORT (Huly QB-1381)
+//
+// `close()` empties the input the message is in. Nothing is taken off an empty input when the handler returns, and nothing
+// behind it is framed: the messages that followed went with the input.
+// =============================================================================
+
+namespace text_session_closed_in_handler_test {
+
+struct crlf {
+    static constexpr char _EndBytes[] = "\r\n";
+};
+template <typename Io>
+class CrlfLines : public qb::protocol::base::bytes_terminated<Io, crlf> {
+public:
+    struct message {
+        std::size_t size;
+        const char *data;
+    };
+    explicit CrlfLines(Io &io) noexcept
+        : qb::protocol::base::bytes_terminated<Io, crlf>(io) {}
+    void
+    onMessage(std::size_t size) final {
+        this->_io.on(message{this->shiftSize(size), this->_io.in().begin()});
+    }
+};
+
+std::vector<std::string> taken;
+
+/// Closes its transport in the handler of its first message; ends itself past sixteen, which no case sends.
+template <template <typename> class Base, template <typename> class Framer>
+class Closing : public Base<Closing<Base, Framer>> {
+public:
+    using Protocol = Framer<Closing>;
+
+    void
+    on(typename Protocol::message &&message) {
+        taken.emplace_back(message.data, std::min<std::size_t>(message.size, 32u));
+        if (taken.size() == 1u)
+            this->close();
+        else if (taken.size() > 16u)
+            this->disconnect();
+    }
+};
+
+/// A TCP object whose transport is its own to close.
+template <typename Derived>
+class TcpClient
+    : public async::io<Derived>
+    , public qb::io::transport::tcp {
+public:
+    TcpClient() {
+        static_cast<void>(this->template switch_protocol<typename Derived::Protocol>(static_cast<Derived &>(*this)));
+    }
+    ~TcpClient() {
+        this->_async_event.stop(); // before transport::tcp, a later base, closes the socket
+    }
+};
+
+/// Runs the loop until the first message was handed over, then some turns more: nothing else is.
+template <typename Object>
+void
+expect_the_first_alone(Object &object) {
+    ASSERT_TRUE(pump_until([] { return !taken.empty(); }, 10s)) << "the first message never came";
+    async::run_for(20ms);
+    EXPECT_EQ(taken, std::vector<std::string>{"one"}) << "a message was framed in an input its handler emptied";
+    EXPECT_EQ(object.pendingRead(), 0u) << "the message was taken off an input that no longer held it";
+}
+
+template <template <typename> class Framer>
+void
+of_a_tcp_client(std::string const &received) {
+    async::init();
+    taken.clear();
+    {
+        qb::io::tcp::listener listener;
+        ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+        Closing<TcpClient, Framer> object;
+        ASSERT_EQ(object.transport().connect_v4("127.0.0.1", listener.local_endpoint().port()), SocketStatus::Done);
+        qb::io::tcp::socket peer;
+        ASSERT_EQ(listener.accept(peer), 0);
+        ASSERT_EQ(peer.write(received.data(), received.size()), static_cast<int>(received.size()));
+        object.start();
+        expect_the_first_alone(object);
+    }
+    async::listener::current.clear();
+}
+
+template <template <typename> class Base, template <typename> class Framer>
+void
+of_a_datagram_object(std::string const &received) {
+    async::init();
+    taken.clear();
+    {
+        Closing<Base, Framer> object;
+        ASSERT_EQ(object.transport().bind_v4(0, "127.0.0.1"), 0);
+        const auto to = endpoint().as_in("127.0.0.1", object.transport().local_endpoint().port());
+        object.start();
+        qb::io::udp::socket peer;
+        ASSERT_TRUE(peer.init());
+        ASSERT_EQ(peer.write(received.data(), received.size(), to), static_cast<int>(received.size()));
+        expect_the_first_alone(object);
+    }
+    async::listener::current.clear();
+}
+
+const std::string long_text(200, 'y');
+const std::string lines = "one\n" + long_text + "\nthree\n";
+const std::string pairs = "one\r\n" + long_text + "\r\nthree\r\n";
+const std::string sized = std::string("\0\3one\0\xc8", 7) + long_text + std::string("\0\5three", 7);
+
+TEST(TextSessionClosedInItsHandler, ATcpClientFramesNothingMore) {
+    using namespace qb::protocol::text;
+    ASSERT_NO_FATAL_FAILURE(of_a_tcp_client<command>(lines));
+    ASSERT_NO_FATAL_FAILURE(of_a_tcp_client<CrlfLines>(pairs));
+    ASSERT_NO_FATAL_FAILURE(of_a_tcp_client<binary16>(sized));
+}
+
+TEST(TextSessionClosedInItsHandler, ADatagramObjectFramesNothingMore) {
+    using namespace qb::protocol::text;
+    using text_session_udp_throw_test::DatagramInput;
+    ASSERT_NO_FATAL_FAILURE((of_a_datagram_object<async::udp::server, command>(lines)));
+    ASSERT_NO_FATAL_FAILURE((of_a_datagram_object<async::udp::server, CrlfLines>(pairs)));
+    ASSERT_NO_FATAL_FAILURE((of_a_datagram_object<async::udp::server, binary16>(sized)));
+    ASSERT_NO_FATAL_FAILURE((of_a_datagram_object<DatagramInput, command>(lines)));
+    ASSERT_NO_FATAL_FAILURE((of_a_datagram_object<DatagramInput, CrlfLines>(pairs)));
+    ASSERT_NO_FATAL_FAILURE((of_a_datagram_object<DatagramInput, binary16>(sized)));
+}
+
+} // namespace text_session_closed_in_handler_test
+
 namespace text_session_udp_timer_test {
 
 /// A datagram server with a housekeeping timer of its own that throws -- after ending the server, disarming its timer,

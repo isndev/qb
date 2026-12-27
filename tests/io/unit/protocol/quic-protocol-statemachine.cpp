@@ -50,6 +50,7 @@
  * @ingroup Tests
  */
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -313,6 +314,27 @@ public:
     }
 };
 
+/// Closes its stream in the handler of its first message; ends itself past sixteen, which no case sends.
+template <template <typename> class Framer>
+class ClosingQuicSession : public use<ClosingQuicSession<Framer>>::quic::session {
+public:
+    using Protocol = Framer<ClosingQuicSession>;
+
+    std::vector<std::string> taken;
+
+    explicit ClosingQuicSession(std::uint64_t stream_id)
+        : use<ClosingQuicSession<Framer>>::quic::session(stream_id) {}
+
+    void
+    on(typename Protocol::message &&message) {
+        taken.emplace_back(message.data, std::min<std::size_t>(message.size, 32u));
+        if (taken.size() == 1u)
+            this->close();
+        else if (taken.size() > 16u)
+            this->disconnect();
+    }
+};
+
 class CloseAfterDeliverQuicSession : public use<CloseAfterDeliverQuicSession>::quic::session {
 public:
     using Protocol = qb::protocol::text::command<CloseAfterDeliverQuicSession>;
@@ -410,6 +432,25 @@ binary16_length_prefix(std::size_t length) {
 // =============================================================================
 // FRAMING — incremental binary16 + protocol switch
 // =============================================================================
+
+/**
+ * @test A handler that closes its stream is handed nothing more of it.
+ * @brief Huly QB-1381. `close()` empties the input the message is in: nothing is taken off it when the handler returns, and
+ *        nothing is framed behind the message.
+ */
+TEST(QuicProtocolStateMachine, AStreamClosedInItsHandlerFramesNothingMore) {
+    const auto check = [](auto &session, std::string_view received) {
+        ASSERT_TRUE(session.append(received));
+        static_cast<void>(session.process());
+        EXPECT_EQ(session.taken, std::vector<std::string>{"one"}) << "a message was framed in an input its handler emptied";
+        EXPECT_EQ(session.pendingRead(), 0u);
+    };
+    const std::string                                text(200, 'y');
+    ClosingQuicSession<qb::protocol::text::command>  lines{4};
+    ClosingQuicSession<qb::protocol::text::binary16> sized{4};
+    check(lines, "one\n" + text + "\nthree\n");
+    check(sized, std::string("\0\3one\0\xc8", 7) + text + std::string("\0\5three", 7));
+}
 
 /**
  * @test binary16 parses a length prefix then a payload across two appends

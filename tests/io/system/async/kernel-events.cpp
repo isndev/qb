@@ -527,6 +527,58 @@ TEST(KernelEvents, ReadAllEndsWhenTheInputBufferHoldsItsCap) {
 }
 
 // ===========================================================================
+// file_watcher::read_all() when a handler closes the file (Huly QB-1381)
+// ===========================================================================
+//
+// `close()` empties the input the message is in: nothing is taken off it when the handler returns, nothing is framed
+// behind the message, and the read of a closed file ends read_all().
+
+namespace kernel_events_test {
+
+class ClosingFileReader
+    : public qb::io::async::file_watcher<ClosingFileReader>
+    , public qb::io::transport::file {
+public:
+    using Protocol = qb::protocol::text::command<ClosingFileReader>;
+
+    std::vector<std::string> lines;
+    Protocol                *framer = nullptr;
+
+    void
+    on(Protocol::message &&message) {
+        lines.emplace_back(message.text.substr(0, 32));
+        if (lines.size() == 1u)
+            close();
+        else if (lines.size() > 16u)
+            framer->not_ok(); // an input read past its end: the file has no such lines
+    }
+};
+
+} // namespace kernel_events_test
+
+TEST(KernelEvents, ReadAllEndsWithTheMessageWhoseHandlerClosedTheFile) {
+    qb::io::async::init();
+    {
+        const ScopedTempDir tmp;
+        const std::string   path = tmp("closed.file");
+        {
+            std::ofstream seed(path, std::ios::binary);
+            seed << "one\n" << std::string(200u, 'y') << "\nthree\n";
+        }
+
+        kernel_events_test::ClosingFileReader reader;
+        reader.framer = reader.switch_protocol<kernel_events_test::ClosingFileReader::Protocol>(reader);
+        ASSERT_NE(reader.framer, nullptr);
+        ASSERT_GE(reader.transport().open(path), 0) << "cannot open " << path;
+
+        EXPECT_EQ(reader.read_all(), -1) << "the read of a closed file";
+        EXPECT_EQ(reader.lines, std::vector<std::string>{"one"}) << "a line was framed in an input its handler emptied";
+        EXPECT_EQ(reader.pendingRead(), 0u);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+// ===========================================================================
 // file_watcher::read_all() when a handler throws (Huly QB-1283)
 // ===========================================================================
 //
