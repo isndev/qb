@@ -47,6 +47,7 @@
 #include <qb/io/async/quic/server.h>
 #include <qb/io/async/quic/endpoint.h>
 
+#define QB_TEST_GLOBAL_ALLOCATION_LIVE // live(): the octets the program holds
 #include "qb_test_global_allocation.h" // the twenty global allocation forms, replaced: admit() below fails one
 #include "qb_test_private_member.h"
 #include "../../shared/quic_test_doubles.h"
@@ -474,6 +475,67 @@ TEST(QuicCloseAlloc, ABatchKeptAfterARefusedListingIsToldWithItsTextsWhole) {
     EXPECT_TRUE(ep.first('-', 7)->whole && ep.first('-', 7)->size == 200u) << "the kept close lost its reason";
     EXPECT_EQ(static_cast<void const *>(ep.first('+', 7)->at), static_cast<void const *>(alpn_made));
     EXPECT_EQ(static_cast<void const *>(ep.first('-', 7)->at), static_cast<void const *>(reason_made));
+}
+
+/**
+ * @test A server whose first peer could not be listed is no more connected than before
+ * @brief `current_state()` says `connected` once a peer is listed, not as its listing is tried: a listing the system
+ *        refuses leaves the server listening until the drain that lists it (Huly QB-1400).
+ */
+TEST(QuicCloseAlloc, AServerThatCouldNotListItsFirstPeerIsStillListening) {
+    namespace t = quic_close_told_test;
+    using state = qb::io::async::quic::endpoint::state;
+    if (quic_close_alloc_test::debug_library())
+        GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
+    auto   *raw = new qb::io::test::FakeQuicBackend;
+    t::Told ep{std::unique_ptr<qb::io::quic::backend>{raw}};
+    ASSERT_TRUE(ep.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    ASSERT_EQ(ep.current_state(), state::listening);
+    raw->queued_events.push_back({t::kind::connected, 7, 0, 0, "h3", {}});
+    quic_close_alloc_test::injection::fired = false;
+    quic_close_alloc_test::injection::every = true;
+    EXPECT_THROW(ep.poll(), std::bad_alloc);
+    quic_close_alloc_test::injection::every = false;
+    ASSERT_TRUE(quic_close_alloc_test::injection::fired) << "the listing of the first peer made no allocation";
+    EXPECT_EQ(ep.current_state(), state::listening) << "connected, with no peer told";
+    ep.poll();
+    EXPECT_EQ(ep.times('+', 7), 1u);
+    EXPECT_EQ(ep.current_state(), state::connected);
+}
+
+/**
+ * @test A datagram's memory goes as the datagram is written, whatever waits behind it
+ * @brief A flush writes at most `udp_tx_batch_size` datagrams, and a socket that is full stops it sooner: the rest of the
+ *        batch waits. Each datagram written gives its payload back then, not with the last of its batch (Huly QB-1400).
+ */
+TEST(QuicCloseAlloc, AWrittenDatagramsMemoryGoesBeforeTheRestOfItsBatch) {
+    if (quic_close_alloc_test::debug_library())
+        GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
+    constexpr std::size_t size = 8000;
+    qb::io::udp::socket   receiver;
+    ASSERT_EQ(receiver.bind_v4(0, "127.0.0.1"), 0);
+    qb::io::quic::settings settings;
+    settings.udp_tx_batch_size        = 1; // one datagram a flush
+    auto                         *raw = new qb::io::test::FakeQuicBackend;
+    qb::io::async::quic::endpoint ep{std::unique_ptr<qb::io::quic::backend>{raw}, settings};
+    ASSERT_TRUE(ep.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(receiver.local_endpoint().port())}));
+    for (int i = 0; i < 4; ++i) {
+        qb::io::quic::packet packet;
+        packet.remote = raw->last_remote;
+        packet.local  = raw->last_local;
+        packet.payload.assign(size, static_cast<std::byte>(i));
+        raw->queued_packets.push_back(std::move(packet));
+    }
+    std::vector<char> got(size + 1);
+    for (int i = 0; i < 4; ++i) {
+        const auto held = qb::test::global_allocation::live();
+        ep.poll();
+        const auto left = qb::test::global_allocation::live();
+        EXPECT_GT(held, left + size / 2) << "datagram " << i << " written, its payload kept behind those that wait"; // a drain makes a place
+        qb::io::endpoint peer;
+        ASSERT_EQ(receiver.read_timeout(got.data(), got.size(), peer, std::chrono::seconds(1)), static_cast<int>(size));
+        EXPECT_EQ(got[0], static_cast<char>(i));
+    }
 }
 
 /**

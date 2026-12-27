@@ -1935,13 +1935,14 @@ class StartInHook : public GenerationServer {
 public:
     using GenerationServer::GenerationServer;
     bool as_client = false;
+    bool crossed   = false; ///< the hook starts the endpoint in the other role
     bool called    = false;
     bool accepted  = false;
     bool threw     = false;
 
     bool
-    start() {
-        if (as_client)
+    start(bool in_the_hook = false) {
+        if (as_client != (in_the_hook && crossed))
             return connect(qb::io::uri{"quic://127.0.0.1:4433"});
         return listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"});
     }
@@ -1953,27 +1954,45 @@ protected:
         if (std::exchange(called, true))
             return;
         try {
-            accepted = start();
+            accepted = start(true);
         } catch (...) {
             threw = true;
         }
     }
 };
 
+/// A replacement hook that closes its endpoint, once.
+class CloseInHook : public GenerationServer {
+public:
+    using GenerationServer::GenerationServer;
+    bool called = false;
+
+protected:
+    using GenerationServer::dispatch;
+    void
+    dispatch(qb::io::async::quic::backend_replaced const &) noexcept override {
+        if (!std::exchange(called, true))
+            close();
+    }
+};
+
 } // namespace quic_endpoint_loop_generation_test
 
 /**
- * @test During a restart a hook cannot start a second generation on the same backend.
- * @brief Each outer start reaches the backend once. Only those two starts own a close.
+ * @test During a restart a hook cannot start a second generation on the same backend, in the same role or in the other.
+ * @brief Each outer start reaches the backend once. Only those two starts own a close. A `listen()` under a `connect()`
+ *        that starts again is refused as a second `connect()` is, and the reverse (Huly QB-1400).
  */
 TEST(QuicEndpointGeneration, AStartFromTheReplacementHookIsRefusedDuringARestart) {
     qb::io::async::init();
-    for (bool client : {false, true}) {
-        SCOPED_TRACE(client ? "connect" : "listen");
+    for (int shape = 0; shape < 4; ++shape) {
+        const bool client = shape % 2 != 0, crossed = shape >= 2;
+        SCOPED_TRACE(std::string(client ? "connect" : "listen") + ", its hook starts in " + (crossed ? "the other role" : "the same role"));
         auto                                            backend = std::make_unique<qb::io::test::FakeQuicBackend>();
         auto                                           *raw     = backend.get();
         quic_endpoint_loop_generation_test::StartInHook ep{std::move(backend)};
         ep.as_client = client;
+        ep.crossed   = crossed;
         ASSERT_TRUE(ep.start());
         ep.close();
         ASSERT_FALSE(ep.called);
@@ -1983,6 +2002,37 @@ TEST(QuicEndpointGeneration, AStartFromTheReplacementHookIsRefusedDuringARestart
         EXPECT_FALSE(ep.accepted);
         EXPECT_EQ(raw->start_client_calls, client ? 2 : 0);
         EXPECT_EQ(raw->start_server_calls, client ? 0 : 2);
+        ep.close();
+        EXPECT_EQ(raw->close_calls, 2);
+    }
+    qb::io::async::listener::current.clear();
+}
+
+/**
+ * @test A close() from the hook of a restart closes no backend, and the restart goes on
+ * @brief The generation that closed is over before the hook is told of the replacement: the backend in place was closed
+ *        with it, and no start has returned on it since. Each start that returned owns one close (Huly QB-1400).
+ */
+TEST(QuicEndpointGeneration, ACloseFromTheReplacementHookClosesNoBackendTwice) {
+    qb::io::async::init();
+    for (bool client : {false, true}) {
+        SCOPED_TRACE(client ? "connect" : "listen");
+        auto                                            backend = std::make_unique<qb::io::test::FakeQuicBackend>();
+        auto                                           *raw     = backend.get();
+        quic_endpoint_loop_generation_test::CloseInHook ep{std::move(backend)};
+        const auto                                      start = [&] {
+            return client ? ep.connect(qb::io::uri{"quic://127.0.0.1:4433"})
+                          : ep.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"});
+        };
+        ASSERT_TRUE(start());
+        ep.close();
+        ASSERT_EQ(raw->close_calls, 1);
+        ASSERT_FALSE(ep.called);
+        EXPECT_TRUE(start());
+        ASSERT_TRUE(ep.called);
+        EXPECT_EQ(raw->close_calls, 1) << "the hook's close() closed the backend of a generation already closed";
+        EXPECT_EQ(client ? raw->start_client_calls : raw->start_server_calls, 2);
+        EXPECT_TRUE(ep.is_open());
         ep.close();
         EXPECT_EQ(raw->close_calls, 2);
     }

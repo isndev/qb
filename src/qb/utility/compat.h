@@ -387,6 +387,9 @@ private:
 
 #endif
 
+/// `prefix`, then `value` as `<<` writes it: the text of a message, an error's most often. It ends early where the system
+/// refuses the memory it grows into: the stream it is written to keeps that failure and throws nothing, and the text comes
+/// back cut, with no other sign. The string returned is a copy of it, and throws `std::bad_alloc` as any (Huly QB-1400).
 template <typename T>
 [[nodiscard]] inline std::string
 format_message(std::string_view prefix, T const &value) {

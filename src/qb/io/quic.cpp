@@ -322,6 +322,9 @@ class native_backend final : public backend {
     std::uint64_t                                                     _queued_stream_frames   = 0;
     std::uint64_t                                                     _queued_datagram_bytes  = 0;
     std::uint64_t                                                     _queued_datagram_frames = 0;
+    std::uint64_t                                                     _held_datagram_frames   = 0;
+    std::uint64_t                                                     _held_datagram_bytes    = 0;
+    std::uint64_t                                                     _held_datagrams_since   = 0;
     std::uint64_t                                                     _next_datagram_id       = 1;
     std::uint64_t                                                     _connection_id          = 0;
     std::uint64_t                                                     _next_connection_id     = 1;
@@ -762,6 +765,7 @@ public:
                     settle(*child); // its events back: its deadline with them (a close queued: due at once), and its work
                     throw;
                 }
+                child->_held_datagram_frames = 0; // they leave it
                 for (auto &event : events) {
                     event.connection_id = child->_connection_id;
                     if (event.type == backend_event::kind::connection_closed && !child->_close_listed) {
@@ -780,6 +784,7 @@ public:
         }
         auto out = std::move(_events);
         _events.clear();
+        _held_datagram_frames = 0;
         _close_queued_ahead.reset(); // told: its event is the endpoint's now
         return out;
     }
@@ -2520,14 +2525,37 @@ private:
         return 0;
     }
 
+    /// Whether a DATAGRAM just received, of `size` octets, waits in `_events` for the next drain of the events. All that one
+    /// read of the endpoint brings does: the endpoint reads `udp_rx_batch_size` packets, then drains. Once more came since
+    /// the first that waits, nothing drains -- the endpoint has a peer it cannot list for want of memory, say --, and the
+    /// bounds of the DATAGRAMs to send hold for those too: past them it is dropped, as RFC 9221 lets a receiver do
+    /// (section 5.3; Huly QB-1400). A bound of 0 is none, and so is a read of no size. `_events` holds `_held_datagram_frames`
+    /// of them, `_held_datagram_bytes` octets; `_held_datagrams_since` is how many packets had come before the first.
+    [[nodiscard]] bool
+    takes_datagram(std::size_t size) noexcept {
+        if (_held_datagram_frames == 0) {
+            _held_datagram_bytes  = 0;
+            _held_datagrams_since = _stats.packets_received;
+            return true;
+        }
+        if (_stats.packets_received - _held_datagrams_since <= _config.udp_rx_batch_size - 1) [[likely]] // 0 - 1: always
+            return true;
+        const auto frames = _config.max_pending_datagram_frames, bytes = _config.max_pending_datagram_bytes;
+        return (frames == 0 || _held_datagram_frames < frames) && (bytes == 0 || size <= bytes - std::min(_held_datagram_bytes, bytes));
+    }
+
     static int
     recv_datagram_cb(ngtcp2_conn *, uint32_t, const uint8_t *data, size_t datalen, void *user_data) {
-        auto         *self = static_cast<native_backend *>(user_data);
+        auto *self = static_cast<native_backend *>(user_data);
+        if (!self->takes_datagram(datalen)) [[unlikely]]
+            return 0;
         backend_event event;
         event.type          = backend_event::kind::datagram;
         event.connection_id = self->_connection_id;
         event.payload.assign(reinterpret_cast<const std::byte *>(data), reinterpret_cast<const std::byte *>(data + datalen));
         self->_events.push_back(std::move(event));
+        ++self->_held_datagram_frames;
+        self->_held_datagram_bytes += datalen;
         ++self->_stats.datagrams_received;
         return 0;
     }

@@ -3145,6 +3145,107 @@ TEST_P(QuicPacedExchangeTest, ServerDatagramIsAckedByPeer) {
     EXPECT_GE(server->current_stats().datagrams_acked, 1u) << "server never saw the datagram ACK (ack_datagram_cb did not fire)";
 }
 
+namespace quic_handshake_held_datagrams_test {
+
+/// `first` to `last`, in order.
+std::vector<int>
+from_to(int first, int last) {
+    std::vector<int> all;
+    for (int i = first; i <= last; ++i)
+        all.push_back(i);
+    return all;
+}
+
+/// A server of the settings given and its client, connected: what the server receives waits in it for a drain of its events.
+struct Held {
+    std::unique_ptr<qb::io::quic::backend> server = qb::io::quic::make_native_backend(), client = qb::io::quic::make_native_backend();
+    bool                                   up = false;
+
+    explicit Held(qb::io::quic::settings settings) {
+        settings.enable_datagrams        = true;
+        settings.max_datagram_frame_size = 1200;
+        qb::io::quic::settings plain;
+        plain.enable_datagrams        = true;
+        plain.max_datagram_frame_size = 1200;
+        server->configure(settings);
+        client->configure(plain);
+        const qb::io::endpoint   server_endpoint{"127.0.0.1", 4433}, client_endpoint{"127.0.0.1", 54321};
+        qb::io::quic::tls_config server_tls, client_tls;
+        server_tls.certificate_file = ssl_resource_path("cert.pem");
+        server_tls.private_key_file = ssl_resource_path("key.pem");
+        client_tls.server_name      = "localhost";
+        client_tls.verify_peer      = false;
+        server->start_server(server_endpoint, {"h3"}, server_tls);
+        client->start_client(client_endpoint, server_endpoint, {"h3"}, client_tls);
+        bool connected = false;
+        up             = direct_handshake(*client, *server, connected, QuicPacedPeer::none) != 0 && connected;
+    }
+    /// DATAGRAMs of 100 octets, `first` to `last` by their first octet, each in a packet of its own: sent, received -- the server
+    /// acknowledged them -- and left there.
+    bool
+    receive(int first, int last) {
+        const auto settled = [&] {
+            const auto stats = client->current_stats();
+            return stats.datagrams_acked + stats.datagrams_lost;
+        };
+        const auto before = settled();
+        for (int i = first; i <= last; ++i) {
+            const std::vector<std::byte> payload(100, static_cast<std::byte>(i));
+            client->send_datagram(0, payload);
+        }
+        return exchange_until(*client, *server, [&] { return settled() == before + static_cast<std::uint64_t>(last - first + 1); });
+    }
+    /// The DATAGRAMs a drain of the server's events tells.
+    std::vector<int>
+    told() {
+        std::vector<int> all;
+        for (auto const &event : server->drain_events())
+            if (event.type == qb::io::quic::backend_event::kind::datagram && event.payload.size() == 100)
+                all.push_back(static_cast<int>(event.payload[0]));
+        return all;
+    }
+};
+
+} // namespace quic_handshake_held_datagrams_test
+
+/**
+ * @test The DATAGRAMs received that no drain takes wait within the bounds of the DATAGRAMs to send, once a read is over
+ * @brief An endpoint that cannot list a peer for want of memory drains no event until it can, and reads on: the DATAGRAMs its
+ *        connections receive wait in the backend. Those that came with more packets than one read of the endpoint
+ *        (`udp_rx_batch_size`) since the first of them are bounded in number and in octets, as those to send are, and past a bound
+ *        the newest is dropped, not counted as received; the connection goes on. What one read brings is taken whole, whatever
+ *        the bounds, and a bound of 0 is none. Drained, the server takes them again (Huly QB-1400).
+ */
+TEST(QuicHeldDatagrams, WaitWithinTheBoundsOfThoseToSendOnceAReadIsOver) {
+    namespace t = quic_handshake_held_datagrams_test;
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    struct shape {
+        char const   *name;
+        std::uint64_t read, frames, bytes;
+        int           kept; ///< of 40
+    };
+    for (const shape s :
+         {shape{"a bound of 8", 4, 8, 0, 8}, shape{"a bound of 850 octets", 4, 0, 850, 8}, shape{"no bound", 4, 0, 0, 40},
+          shape{"one read, a bound of 8", 256, 8, 0, 40}, shape{"a read of no size, a bound of 8", 0, 8, 0, 40}}) {
+        SCOPED_TRACE(s.name);
+        qb::io::quic::settings settings;
+        settings.udp_rx_batch_size           = s.read;
+        settings.max_pending_datagram_frames = s.frames;
+        settings.max_pending_datagram_bytes  = s.bytes;
+        t::Held peers{settings};
+        ASSERT_TRUE(peers.up);
+        const auto packets = peers.server->current_stats().packets_received;
+        ASSERT_TRUE(peers.receive(1, 40)) << "the server did not receive the DATAGRAMs";
+        ASSERT_GE(peers.server->current_stats().packets_received, packets + 40) << "several came in one packet: the case proves nothing";
+        EXPECT_EQ(peers.server->current_stats().datagrams_received, static_cast<std::uint64_t>(s.kept));
+        EXPECT_EQ(peers.told(), t::from_to(1, s.kept));
+        for (int round = 0; round < 3; ++round) { // drained as an endpoint does: all told
+            ASSERT_TRUE(peers.receive(41 + 4 * round, 44 + 4 * round));
+            EXPECT_EQ(peers.told(), t::from_to(41 + 4 * round, 44 + 4 * round));
+        }
+    }
+}
+
 enum class QuicTxCredit { stream, connection };
 
 class QuicCreditBlockedHeadTest : public ::testing::TestWithParam<std::tuple<QuicTxCredit, QuicPacedPeer>> {};

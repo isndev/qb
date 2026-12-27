@@ -1411,6 +1411,65 @@ TEST(QuicAdapterEndpoint, UdpTxBudgetKeepsPendingPacketsForNextPoll) {
     EXPECT_TRUE(endpoint.is_open());
 }
 
+namespace quic_adapter_test {
+
+/// The order in which datagrams of one octet leave a client that writes one a pass, `drain` run on its backend, nothing to
+/// take, while the first batch still waits. The first batch is `abc`, `d` and `e` come one a pass after it.
+std::string
+the_order_they_leave_in(std::function<void(qb::io::async::quic::endpoint &, FakeQuicBackend &)> const &drain) {
+    qb::io::udp::socket receiver;
+    if (receiver.bind_v4(0, "127.0.0.1") != 0)
+        return "no socket";
+    FakeQuicBackend       *raw = nullptr;
+    qb::io::quic::settings settings;
+    settings.udp_tx_batch_size = 1;
+    qb::io::async::quic::endpoint client{make_fake(raw), settings};
+    if (!client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(receiver.local_endpoint().port())}))
+        return "no connect()";
+    const auto queue = [&](char octet) {
+        qb::io::quic::packet packet;
+        packet.remote = raw->last_remote;
+        packet.local  = raw->last_local;
+        packet.payload.assign(1, static_cast<std::byte>(octet));
+        raw->queued_packets.push_back(std::move(packet));
+    };
+    std::string left;
+    for (char octet : {'a', 'b', 'c'})
+        queue(octet);
+    client.poll();
+    drain(client, *raw);
+    for (char octet : {'d', 'e'}) {
+        queue(octet);
+        client.poll();
+    }
+    for (int pass = 0; pass < 8 && left.size() < 5; ++pass) {
+        client.poll();
+        qb::io::endpoint peer;
+        for (char octet = 0; left.size() < 5 && receiver.read_timeout(&octet, 1, peer, std::chrono::milliseconds(200)) == 1;)
+            left += octet;
+    }
+    return left;
+}
+
+} // namespace quic_adapter_test
+
+/**
+ * @test The datagrams of a client leave in the order its backend gave them, whatever a drain behind a backlog finds
+ * @brief Behind datagrams that wait, each batch takes a place of its own. A drain that finds nothing gives its place back,
+ *        and so does one that fails: kept, an empty place stood in the queue before the batches that came next, and later
+ *        ones left before them (Huly QB-1400).
+ */
+TEST(QuicAdapterEndpoint, DatagramsLeaveInTheirOrderAfterADrainThatFindsNothingBehindABacklog) {
+    EXPECT_EQ(quic_adapter_test::the_order_they_leave_in([](auto &client, auto &) { client.poll(); }), "abcde");
+}
+TEST(QuicAdapterEndpoint, DatagramsLeaveInTheirOrderAfterADrainThatFailsBehindABacklog) {
+    EXPECT_EQ(quic_adapter_test::the_order_they_leave_in([](auto &client, auto &backend) {
+                  backend.throw_on_next_packet_drain = true;
+                  EXPECT_THROW(client.poll(), std::runtime_error);
+              }),
+              "abcde");
+}
+
 // =============================================================================
 // LOCAL STREAM-SESSION PUBLISH / FLUSH / FINISH
 // =============================================================================
