@@ -359,6 +359,13 @@ policy.
   empty payload, no value. They throw `std::bad_alloc` now, as `verify_password()` throws for a password it could not
   judge, and `encrypt_with_metadata()` throws it as it is, no longer as a `std::runtime_error`.
 
+- **`verify_password()` throws when it could not judge the password, instead of answering false (Huly QB-1284).**
+  Argon2 takes 64 MiB to judge a password `hash_password()` hashed. With no memory left for them, or no thread for a
+  hash that asks for lanes, it judges nothing, and `verify_password()` answered false in 3.3.0. It now throws
+  `std::runtime_error` with Argon2's reason, as `hash_password()` does. A build without Argon2, whose PBKDF2 or base64
+  OpenSSL refuses memory to, throws as well. Answer such a request with a server error, not with a wrong password. A
+  wrong password, or a text that is no hash, is still answered false.
+
 - **What a TLS session or an engine builder hands back is no longer `noexcept` (Huly QB-1284).**
   `ssl::socket::get_peer_certificate_details()`, `get_peer_certificate_chain()`, `tls_server_end_point()`,
   `get_negotiated_cipher_suite()`, `get_negotiated_tls_version()`, `get_alpn_selected_protocol()` and
@@ -391,6 +398,11 @@ policy.
 - **The table of the asks, when it is full, throws (Huly QB-1306).** The ask past the 4 194 304 entries that a worker
   keeps ended the program; it throws `std::bad_alloc` where it is awaited, and the asks that wait go on.
 
+- **An answer there is no memory to keep reaches the asker as an exception (Huly QB-1306).** The answer to an `ask`, a
+  chunk of `ask_stream()`, an actor found by `require` are kept until their coroutine resumes. Refused that memory, the
+  program ended. The `co_await` now throws what was refused; a stream gives first the chunks it had, and a discovery
+  never answers with a part of what it found as if it were all.
+
 - **`spawn()` refused its memory throws `std::bad_alloc`, and has started nothing (Huly QB-1306).** In 3.3.0 the loop
   called the callable given to `CoroutineScheduler::spawn()`, `coroutine_scope::spawn()`, `Actor::spawn()` or
   `spawn_detached()`, at the coroutine's turn. Refused the memory of its coroutine, it was told in the log alone.
@@ -403,6 +415,13 @@ policy.
 - **An actor added at run time whose `onInit()` fails at once is dead in its destructor (Huly QB-1306).** `is_alive()` is
   false there and in the hooks of its scope, as for one whose `onInit()` failed after it had waited.
 
+- **An actor there is no memory for is not added, and leaves nothing (Huly QB-1306).** `CoreInitializer::addActor()` and
+  its `builder()` ended the program when they were refused an allocation. They answer an invalid id, as for a duplicate
+  service, and `valid()` reads false; the id and the service go back to the next one. While the engine runs, an actor
+  whose `onInit()` coroutine is refused its frame is an actor whose initialisation failed, and an event its stash has no
+  memory for is a `stash_overflow`: the dead letter is told, and the activation fails, as when the stash is full. An
+  actor's end asks for no memory: its place among the dead is taken when it is admitted.
+
 - **`qb::answer()` is `noexcept` when neither the function nor the assignment of its answer can throw (Huly QB-1306).**
   It read the function alone: an answer whose assignment threw ended the program from a function that says it does not
   throw. The move of an `ask` that has not been awaited is `noexcept` when the move of its request is.
@@ -412,6 +431,20 @@ policy.
   that waits. Refused, the program ended; `std::bad_alloc` now reaches who builds the scheduler, or the `co_await` of
   an awaiter of the program. An `await_suspend` that is itself `noexcept` and calls `register_suspended()` still ends
   the program when it is refused: leave `noexcept` out.
+
+- **`qb::dedup_map::contains()` lets out what a key's equality throws (Huly QB-1284).** It was `noexcept` over a lookup
+  that runs the hash and the equality of the program's key: one that throws ended the process there, in 3.3.0 too, where
+  `find()` let it out. `noexcept(map.contains(key))` is false now.
+
+- **`pipe<char>::put(data, size)`, `write(data, size)` and `str()` throw when they are refused memory (Huly QB-1284).**
+  They were `noexcept` and ask for it: refused, the program ended, in 3.3.0 too. `std::bad_alloc` reaches the caller,
+  and the pipe holds what it held.
+
+- **A client that has no memory for its protocol throws (Huly QB-1284).** The constructor of a `tcp::client<>` with no
+  server makes the `Protocol` its class names, and was `noexcept`: with the memory refused, `std::terminate()` ended
+  the process, in 3.3.0 too. It is not `noexcept` any more and throws `std::bad_alloc`, nothing of the client left, as
+  a session's, a UDP client's and a file's do. A class whose own constructor is `noexcept` still ends the process
+  there.
 
 - **A `with_timeout` timer armed again by hand reads the clock once for one activity (Huly QB-1284).** This concerns a
   handler that arms its timer again itself. A fire reads the loop's clock to measure the time left since the activity
@@ -509,6 +542,20 @@ policy.
   `pendingRead()`, `append()`, `process()`, `dispose()`. `transport()`, `server()`, `cancel_linger()`,
   `transport_io_type`, `base_io_t` are always the base's: give a transport as `tcp::client`'s `Transport` argument. A
   component base may be private or protected.
+
+- **At the sites listed here, a name one of qb's bases declares is asked of that base: a member of the program's class
+  under the same name answers nothing there (Huly QB-1284).** In 3.3.0 it answered for qb. Now asked of qb's:
+  - of a TCP or UDP client, an acceptor or a file: `transport()`, `held_input()`, `last_read_filled()`,
+    `head_writes_on()`, `accepts_connections`, `has_server`, `server()`;
+  - by a timer: `disconnection_reason()`, `disconnect(int)`, `is_connected()`;
+  - of any io class: `max_message_size()`, and its io base, whatever `base_io_t` names; of a TCP session
+    `extractSession()` takes, `out()`;
+  - of a QUIC session: `has_server`, `server()`, `connection_id()`, `id()`, `pendingRead()`, `pendingWrite()`, `out()`,
+    `in()`, `append()`, `process()`, `is_connected()`, `is_disposed()`, `dispose()`, `account_written()`,
+    `assign_stream_id()`, `assign_quic_ids()`.
+
+  A class on two io bases, or none of qb's, is asked itself. The entry above lists the names refused. A class template
+  given an uninstantiable type, on a private or protected client base, may no longer compile: make the base public.
 
 - **`qb::PubSub::subscribe()` returns whether the subscriber hears the next publication (Huly QB-1284).** It returned
   `void`, and took any id. It now returns `true` when publications reach the subscriber, now or once its `onInit()`
@@ -657,6 +704,12 @@ policy.
   connection makes one `ioctl()` at its accept and one at its start, where 3.3.0 made four `fcntl()`; a client, one at
   its connect and one at its start.
 
+- **`recv_n()` tells the peer's end of stream (Huly QB-1284).** When the peer ends its stream, a timed receive answers
+  the octets that came before and leaves `get_last_errno()` at 0. In 3.3.0 it left the last error of the thread there,
+  often the `EAGAIN` of its own wait: a program that calls again on that error never learned of the end. A bound that
+  has passed is told `ETIMEDOUT`, and any other error means that the connection is gone. A program that already reads a
+  short count as the end changes nothing.
+
 - **A TLS failure is told in `event::disconnected`, never as a clean end, and a connect that fails tells why (Huly
   QB-1284).** In 3.3.0 a failed handshake, a fatal alert and a stream cut without `close_notify` read as a clean close
   or a teardown's error. `event.error_code` and `event.message` now tell them. The code is a `qb::io::ssl::error` (under
@@ -667,6 +720,27 @@ policy.
   reset. A transport of yours that wraps the TLS socket forwards `tls_failure()` and `tls_failure_message()`, with
   `using tls_failure_type = qb::io::ssl::error;`.
 
+- **On Windows, a TLS client trusts the authorities Windows trusts, and connects to a public server (Huly QB-1284).** On
+  Windows `Context::client()`, `Context::trust_system()`, a client socket given no context and a QUIC client now also
+  ask Windows. In 3.3.0 they refused every public server with code 20 until a CA file was named.
+  `Context::client().trust("ca.pem")` therefore trusts that file and what Windows trusts, as on Linux and macOS. To
+  trust your file alone, write `Context::adopt(SSL_CTX_new(TLS_client_method()))`, then
+  `.min_version(TlsVersion::v1_2).trust("ca.pem").verify(VerifyMode::peer)` on it. A server that calls `trust_system()`
+  and asks for client certificates accepts the clients Windows trusts: call `trust(file)` instead if you mean your own.
+  A chain to an authority of the program's own is verified without Windows. Where `SSL_CERT_FILE` or `SSL_CERT_DIR` is
+  set, Windows is not asked. Nothing is downloaded and no revocation is checked. qb-io links `crypt32` there.
+  `readme/3_qb_io/ssl_transport.md` gives the error codes and the cost.
+
+- **A handler that throws no longer terminates the process: the connection it belongs to ends, with
+  `disconnect_reason::handler_error`, and an object that serves many peers drops what the throw concerned and goes on
+  (Huly QB-1283).** In 3.3.0 such a throw mostly called `std::terminate()`; it is now logged at WARN. `handler_error`
+  is -4. A UDP object, an acceptor, a `file_watcher` and a QUIC endpoint go on. A call of a QUIC endpoint may still
+  throw what a handler threw: a send that throws may have been taken. An `on(Session&)` that throws ends that session;
+  `registerSession()` returns `nullptr`. An `onMessage()` override that keeps `noexcept` still terminates: drop it. A
+  throw or a `disconnect()` resets a QUIC session's stream (code 1): use `close_after_deliver()` to finish it. A
+  pipeline that stops early closes `in`: its `send()` then throws `channel_closed`. A QUIC facade of your own calls
+  `__admit_stream_data__()` and `__settle_taken_out_streams__()` (`readme/3_qb_io/quic_transport.md`).
+
 - **A datagram to an AF_UNIX destination whose queue is full is dropped at that refusal, and counted (Huly QB-1284).**
   In 3.3.0 the send was retried until the destination read. The datagram is now counted in
   `transport::udp::dropped_writes()`, and the queue goes on. A burst past what a peer's queue holds loses the rest: on
@@ -676,6 +750,18 @@ policy.
   the socket is writable: name the peer. What is published meanwhile queues up to `max_write_buffer_size()`: past it
   `transport::udp::publish_to()` and `out() << x` answer `EMSGSIZE`, and an async object's own `publish(x)` ends it with
   `buffer_overflow`.
+
+- **A UDP datagram is what is appended for one destination between two seals -- by ONE publish expression on an async
+  object -- and leaves whole or not at all; a write buffer with no room for it ends the object with `buffer_overflow`
+  (Huly QB-1284).** On an async UDP object two statements are two datagrams: write `*this << header << body;`, or hold
+  the builder, `auto &&d = publish(); d << a; d << b;`. `auto &r = *this << x;` no longer compiles: write `auto &&r`.
+  Nor does `publish(ptr, n)`: write `publish() << text << n`, or `qb::io::transport::udp::publish(ptr, n)`. A class over
+  an async base and the transport adds `using io<_Derived>::publish;`. Keep `co_await` and a nested `run()` out of it.
+  On the raw `out()`, `write()`, a read that delivers, another destination, a `publish_to()` that queues and `close()`
+  end the datagram; `dropped_writes()` counts a refused build. See `readme/3_qb_io/transports.md`. Reading a request and
+  answering it with one `*this << x` costs 921 instructions against 1 042 in 3.3.0 (g++ 14, x86-64), 52 of them the two
+  reads of `std::uncaught_exceptions()` that tell how the expression ends; in two statements, 1 322 against 1 197, for
+  two datagrams. `publish_to()` then `ready_to_write()` reads none of it and costs 823 (Huly QB-1345).
 
 - **`io_handler::extractSession()` refuses at compile time a session whose member `inactivity_timer_t` names a timer it
   cannot stop (Huly QB-1248).** The registry now stops the inactivity timer of a session it extracts (under Fixed), and
@@ -911,6 +997,35 @@ policy.
   there: a `coro_scheduler()` costs 20 instructions against 40 (g++ 14, x86-64). A scheduler's own life costs 36 more,
   and the destruction of a loop 493 more and 31 a watcher still on it.
 
+- **`qb::io::async::run()` resumes the coroutines it wakes (Huly QB-1350).** In 3.3.0 a coroutine woken under a `run()`
+  with no flag -- by a timer, a socket, a server's handler that spawned it -- was resumed once that run had ended: under a
+  server that runs until `break_parent()`, never. The run now resumes what is ready at every iteration of the loop, after
+  the deferred callbacks. It also waits for what a deferred callback or a coroutine queued before the call starts, where it
+  returned at once when nothing was watched yet. What a coroutine lets escape there is contained and logged, as a handler's
+  is. An actor's coroutines were never concerned, nor `run_until()`, `run_for()` and `run_sync()`. A core's pass and the
+  wake of a coroutine cost what they did.
+
+- **`run_once()` does not wait when it has something to run (Huly QB-1349).** `run_once()`, `run(EVRUN_ONCE)`, waited for an
+  event of the loop before it resumed a coroutine that was ready when it was called: until the next timer, for 0.743 s with
+  none, and for days with `QB_EV_USE_TIMERFD=ON`. It ran a deferred callback, or an event fed to the loop, and then waited
+  likewise. A turn that has one of the three now runs it and returns, as `listener::run_once_for()` did already. A turn run
+  from inside a coroutine resumes none, and waits as before; `run_once_for()` waits there too, where it returned at once,
+  again and again, for as long as another coroutine was ready. A turn that waits costs 642 instructions against 592 in
+  3.3.0 (g++ 14, x86-64, one descriptor ready), 691 against 651 with clang 19: 26 are the wait made again when its
+  events fed no watcher (Huly QB-1283), the rest this test and a break kept for the run it is for (Huly QB-1246). A
+  non-blocking pass costs 425 against 420 (Huly QB-1346).
+
+- **A deferred callback that runs the loop no longer waits for ever for what `defer()` delivers: the loop it runs
+  drains the deferred queue (Huly QB-1246).** In 3.3.0 a callback given to `defer()` that waited with `run_sync()`,
+  `run_until()` or a module's `await()` never saw what `defer()` delivers, such as a refused connect. Now:
+  - A deferred callback can run while another is on the stack, once that one runs the loop. Protect what relied on the
+    old order. Such turns nest.
+  - A `break_one()` or `async::break_parent()` asked while something pumps ends the innermost `run()` with no flag,
+    once the pump has returned to it. In a watcher's handler, end a pump written over `run(EVRUN_NOWAIT)` with
+    `listener::relay_break()` (new).
+  - `ev_break_state()` and `ev::loop_ref::break_state()` (new) read the break the loop holds.
+  - A listener destroyed by its own deferred callback stops the process, with a line, when that callback returns.
+
 - **An io object, a timer and an `async::callback()` reach their thread's listener through its record (Huly QB-1284).**
   A program changes nothing. An `async::callback(fn, d)` armed costs 224 instructions against 226 in 3.3.0 (g++ 14,
   Linux arm64). After the thread's loop is gone, a registration still stops the process on its named line
@@ -933,6 +1048,27 @@ policy.
   returns at once, and a signal the loop watched is back to its default action once no watcher is left on it. The loop
   now writes to those watchers, so a raw watcher that is started when its loop is destroyed must still be allocated
   then: free it after the loop, or stop it first.
+
+- **A watcher its `EV_ERROR` callback starts again is asked for again (Huly QB-1283).** This concerns a program that
+  starts an `ev_io` of its own. A descriptor the backend refuses is killed: its watchers are stopped and told
+  `EV_ERROR`. In 3.3.0 a watcher that its callback started again with `ev_io_start` alone (same descriptor, same
+  events, no `ev_io_set`) stayed active and silent on Linux epoll, kqueue, event ports, io_uring and linux aio. The
+  loop now asks the backend again after every kill. A descriptor still refused is killed and told again at the next
+  pass. One no longer refused is watched. A callback that starts its watcher again at every `EV_ERROR` is therefore
+  called at every pass while the descriptor stays refused, as under poll and select. To stop that, leave the watcher
+  stopped.
+
+- **qb's event loop and another libev linked in one program each run their own code (Huly QB-1139).** In 3.3.0 both
+  exported the same names: one copy ran for both, or the program did not link. Each name of qb's loop now links as
+  `qb_` + libev's name (`qb_ev_run`). Code that includes qb still writes `ev_run`, and uses qb's loop; a unit that does
+  not reaches the other libev. **Two things no longer compile:**
+  - With cl, in a unit that includes qb's headers, a second `extern "C"` declaration of a loop function (C2732), or any
+    of `ev_default_loop_ptr` (C2372): remove it.
+  - With clang and clang-cl, a loop function you declare and use before qb's headers
+    (`cannot apply asm label to function after its first use`; in a template, it does not link): include qb first, or
+    remove the declaration.
+
+  With cl, `decltype(ev_default_loop_ptr)` is `ev_loop *&`.
 
 - **What qb-io reads of OpenSSL's error strings after OpenSSL's own teardown is qb's text, never freed memory (Huly
   QB-1284).** This concerns a reader that runs after OpenSSL's own teardown: a static destroyed after OpenSSL's exit
@@ -1111,18 +1247,6 @@ policy.
   `core_stopped`. A core with no memory to register a watch asked from another core ends, as on an exception that
   escaped a handler, and that watcher hears `core_stopped`.
 
-- **An actor there is no memory for is not added, and leaves nothing (Huly QB-1306).** `CoreInitializer::addActor()` and
-  its `builder()` ended the program when they were refused an allocation. They answer an invalid id, as for a duplicate
-  service, and `valid()` reads false; the id and the service go back to the next one. While the engine runs, an actor
-  whose `onInit()` coroutine is refused its frame is an actor whose initialisation failed, and an event its stash has no
-  memory for is a `stash_overflow`: the dead letter is told, and the activation fails, as when the stash is full. An
-  actor's end asks for no memory: its place among the dead is taken when it is admitted.
-
-- **An answer there is no memory to keep reaches the asker as an exception (Huly QB-1306).** The answer to an `ask`, a
-  chunk of `ask_stream()`, an actor found by `require` are kept until their coroutine resumes. Refused that memory, the
-  program ended. The `co_await` now throws what was refused; a stream gives first the chunks it had, and a discovery
-  never answers with a part of what it found as if it were all.
-
 - **A value handed to a receive that is destroyed before it reads it goes back without asking for memory (Huly
   QB-1306).** A `recv()` or a `recv_for()` cancelled between the hand-off and its resume gives its value back to the
   channel. A buffer that could not grow for it ended the program, in 3.3.0 too. A receive that parks now takes the place
@@ -1150,18 +1274,10 @@ policy.
 - **`qb::Spawner` answers when there is no memory to wait for the actor it made (Huly QB-1306).** The actor existed and
   its asker heard nothing before its deadline; it is told of the actor as it is, as it is when the `Spawner` ends.
 
-- **`qb::dedup_map::contains()` lets out what a key's equality throws (Huly QB-1284).** It was `noexcept` over a lookup
-  that runs the hash and the equality of the program's key: one that throws ended the process there, in 3.3.0 too, where
-  `find()` let it out. `noexcept(map.contains(key))` is false now.
-
 - **Under g++ 13, a `char const *` on the left of a `qb::string` is compared (Huly QB-1284).** `text == name` and
   `text != name` called themselves without end and never returned, in 3.3.0 too: C++20 lets the compiler turn a
   comparison round, and g++ 13 turned the one inside the operator back into the operator. An array on the left, a
   pointer on the right and the other compilers were not concerned.
-
-- **`pipe<char>::put(data, size)`, `write(data, size)` and `str()` throw when they are refused memory (Huly QB-1284).**
-  They were `noexcept` and ask for it: refused, the program ended, in 3.3.0 too. `std::bad_alloc` reaches the caller,
-  and the pipe holds what it held.
 
 - **`set_suspension_tracking(true)` works in a Debug build of clang-cl (Huly QB-1284).** Under clang-cl without
   optimisation (`/Od`) it returned `false`, or the program ended at the next coroutine that waited, in 3.3.0 too: clang
@@ -1357,17 +1473,6 @@ policy.
   first for a table with no array of its own. 3.3.0 has it, and never destroyed such an entry at the table's end
   either.
 
-- **On Windows, a TLS client trusts the authorities Windows trusts, and connects to a public server (Huly QB-1284).** On
-  Windows `Context::client()`, `Context::trust_system()`, a client socket given no context and a QUIC client now also
-  ask Windows. In 3.3.0 they refused every public server with code 20 until a CA file was named.
-  `Context::client().trust("ca.pem")` therefore trusts that file and what Windows trusts, as on Linux and macOS. To
-  trust your file alone, write `Context::adopt(SSL_CTX_new(TLS_client_method()))`, then
-  `.min_version(TlsVersion::v1_2).trust("ca.pem").verify(VerifyMode::peer)` on it. A server that calls `trust_system()`
-  and asks for client certificates accepts the clients Windows trusts: call `trust(file)` instead if you mean your own.
-  A chain to an authority of the program's own is verified without Windows. Where `SSL_CERT_FILE` or `SSL_CERT_DIR` is
-  set, Windows is not asked. Nothing is downloaded and no revocation is checked. qb-io links `crypt32` there.
-  `readme/3_qb_io/ssl_transport.md` gives the error codes and the cost.
-
 - **`send_n()` and `recv_n()` take what came while their thread was held past their bound (Huly QB-1284).** The bound
   was read after the wait, before the transfer it had waited for: a thread not scheduled in time, a process stopped, or
   a signal handler that outlasted the bound, made `recv_n()` answer 0 with the octets there to read, and `send_n()` a
@@ -1495,20 +1600,6 @@ policy.
   it keeps, declare `using folds_as = <the trait>;` to keep `fold()`; a build with assertions stops where the two
   differ. `find()`, `at()` and `has()` take a `const char *` on every icase map. See
   `readme/0_foundations/containers.md`.
-
-- **At the sites listed here, a name one of qb's bases declares is asked of that base: a member of the program's class
-  under the same name answers nothing there (Huly QB-1284).** In 3.3.0 it answered for qb. Now asked of qb's:
-  - of a TCP or UDP client, an acceptor or a file: `transport()`, `held_input()`, `last_read_filled()`,
-    `head_writes_on()`, `accepts_connections`, `has_server`, `server()`;
-  - by a timer: `disconnection_reason()`, `disconnect(int)`, `is_connected()`;
-  - of any io class: `max_message_size()`, and its io base, whatever `base_io_t` names; of a TCP session
-    `extractSession()` takes, `out()`;
-  - of a QUIC session: `has_server`, `server()`, `connection_id()`, `id()`, `pendingRead()`, `pendingWrite()`, `out()`,
-    `in()`, `append()`, `process()`, `is_connected()`, `is_disposed()`, `dispose()`, `account_written()`,
-    `assign_stream_id()`, `assign_quic_ids()`.
-
-  A class on two io bases, or none of qb's, is asked itself. Changed lists the names refused. A class template given an
-  uninstantiable type, on a private or protected client base, may no longer compile: make the base public.
 
 - **A registry assigned another's sessions lets its old ones go outside its table (Huly QB-1284).** This is about
   `io_handler`'s copy assignment. In 3.3.0 it cleared the old session table while it assigned: a successor that an old
@@ -1782,18 +1873,6 @@ policy.
   written. In 3.3.0, after an application's own `close()`, the next `out() << x` on the transport opened again could go
   on with that datagram's record, no longer in the buffer.
 
-- **A UDP datagram is what is appended for one destination between two seals -- by ONE publish expression on an async
-  object -- and leaves whole or not at all; a write buffer with no room for it ends the object with `buffer_overflow`
-  (Huly QB-1284).** On an async UDP object two statements are two datagrams: write `*this << header << body;`, or hold
-  the builder, `auto &&d = publish(); d << a; d << b;`. `auto &r = *this << x;` no longer compiles: write `auto &&r`.
-  Nor does `publish(ptr, n)`: write `publish() << text << n`, or `qb::io::transport::udp::publish(ptr, n)`. A class over
-  an async base and the transport adds `using io<_Derived>::publish;`. Keep `co_await` and a nested `run()` out of it.
-  On the raw `out()`, `write()`, a read that delivers, another destination, a `publish_to()` that queues and `close()`
-  end the datagram; `dropped_writes()` counts a refused build. See `readme/3_qb_io/transports.md`. Reading a request and
-  answering it with one `*this << x` costs 921 instructions against 1 042 in 3.3.0 (g++ 14, x86-64), 52 of them the two
-  reads of `std::uncaught_exceptions()` that tell how the expression ends; in two statements, 1 322 against 1 197, for
-  two datagrams. `publish_to()` then `ready_to_write()` reads none of it and costs 823 (Huly QB-1345).
-
 - **The pace of a datagram object: its queue no longer grows with its requests, and its last answers leave (Huly
   QB-1284).** A write pass now sends up to 64 of the queued datagrams, where 3.3.0 sent one: what a handler queues
   leaves in the dispatch of its request. With more than 64 queued, the object writes on before it reads again, as long
@@ -1836,16 +1915,6 @@ policy.
   `CMakeError.log` before CMake 3.26). Once that log is read, `-DQB_HAS_MARCH_NATIVE=ON`, `-DQB_HAS_MCPU_NATIVE=ON` or
   `-DQB_HAS_LTO_FLAG=ON` configures without asking, and `-U<the entry>` or `cmake --fresh` asks again. An entry set by
   a toolchain file or a parent project is changed there. The checks themselves are the same.
-
-- **A handler that throws no longer terminates the process: the connection it belongs to ends, with
-  `disconnect_reason::handler_error`, and an object that serves many peers drops what the throw concerned and goes on
-  (Huly QB-1283).** In 3.3.0 such a throw mostly called `std::terminate()`; it is now logged at WARN. `handler_error`
-  is -4. A UDP object, an acceptor, a `file_watcher` and a QUIC endpoint go on. A call of a QUIC endpoint may still
-  throw what a handler threw: a send that throws may have been taken. An `on(Session&)` that throws ends that session;
-  `registerSession()` returns `nullptr`. An `onMessage()` override that keeps `noexcept` still terminates: drop it. A
-  throw or a `disconnect()` resets a QUIC session's stream (code 1): use `close_after_deliver()` to finish it. A
-  pipeline that stops early closes `in`: its `send()` then throws `channel_closed`. A QUIC facade of your own calls
-  `__admit_stream_data__()` and `__settle_taken_out_streams__()` (`readme/3_qb_io/quic_transport.md`).
 
 - **A field that cannot be recorded cuts its log line, and a log statement never waits for memory (Huly QB-1283).** A
   field the record has no memory for, or whose `operator<<` throws a `std::exception` or fails its stream, now cuts the
@@ -1939,22 +2008,13 @@ policy.
   `QB_DEBUG_MEMORY` when that legacy alias asked for the sanitizer. Use cl, or configure clang-cl without the
   sanitizer.
 
-- **A blocking pass that killed a descriptor tells it without waiting (Huly QB-1283).** A descriptor the backend
-  refuses while the loop makes a pass's changes is killed there, its watchers stopped and told `EV_ERROR`: with epoll,
-  `epoll_ctl`'s ENOSPC (`fs.epoll.max_user_watches` reached) or ENOMEM on a descriptor that is open, in every build,
-  and EBADF, ELOOP or EINVAL in a build without assertions. The pass then slept its whole timeout -- the next timer, or
-  the loop's longest wait -- before telling it. The loop now cuts the wait of a pass whose changes killed a descriptor
+- **A blocking pass that killed a descriptor tells it without waiting (Huly QB-1283).** A descriptor the backend refuses
+  while the loop makes a pass's changes is killed there, its watchers stopped and told `EV_ERROR`: with epoll,
+  `epoll_ctl`'s ENOSPC (`fs.epoll.max_user_watches` reached) or ENOMEM on a descriptor that is open, in every build, and
+  EBADF, ELOOP or EINVAL in a build without assertions. The pass then slept its whole timeout -- the next timer, or the
+  loop's longest wait -- before telling it. The loop now cuts the wait of a pass whose changes killed a descriptor
   (linux aio, which makes its changes inside its poll, cuts its own: below); an `EV_ERROR` callback that starts its
-  watcher again on a descriptor still refused has it told again at the next pass (below).
-
-- **A watcher its `EV_ERROR` callback starts again is asked for again (Huly QB-1283).** This concerns a program that
-  starts an `ev_io` of its own. A descriptor the backend refuses is killed: its watchers are stopped and told
-  `EV_ERROR`. In 3.3.0 a watcher that its callback started again with `ev_io_start` alone (same descriptor, same
-  events, no `ev_io_set`) stayed active and silent on Linux epoll, kqueue, event ports, io_uring and linux aio. The
-  loop now asks the backend again after every kill. A descriptor still refused is killed and told again at the next
-  pass. One no longer refused is watched. A callback that starts its watcher again at every `EV_ERROR` is therefore
-  called at every pass while the descriptor stays refused, as under poll and select. To stop that, leave the watcher
-  stopped.
+  watcher again on a descriptor still refused has it told again at the next pass (under Changed).
 
 - **A blocking pass of the event loop on linux aio waits for its deadline after a watcher was stopped, and tells a
   descriptor its submission killed without waiting (Huly QB-1283).** This is the linux aio backend
@@ -2063,35 +2123,6 @@ policy.
   is stopped: name one with `inactivity_timer_t`. Any other `with_timeout`, and a private one, ticks on. `getTimeout()`
   then reads 0: a holder that restarts the session sets it again. A timer re-armed in `on(event::extracted&&)` is
   stopped too. Input read and not consumed stays in the session's buffer.
-
-- **`qb::io::async::run()` resumes the coroutines it wakes (Huly QB-1350).** In 3.3.0 a coroutine woken under a `run()`
-  with no flag -- by a timer, a socket, a server's handler that spawned it -- was resumed once that run had ended: under a
-  server that runs until `break_parent()`, never. The run now resumes what is ready at every iteration of the loop, after
-  the deferred callbacks. It also waits for what a deferred callback or a coroutine queued before the call starts, where it
-  returned at once when nothing was watched yet. What a coroutine lets escape there is contained and logged, as a handler's
-  is. An actor's coroutines were never concerned, nor `run_until()`, `run_for()` and `run_sync()`. A core's pass and the
-  wake of a coroutine cost what they did.
-
-- **`run_once()` does not wait when it has something to run (Huly QB-1349).** `run_once()`, `run(EVRUN_ONCE)`, waited for an
-  event of the loop before it resumed a coroutine that was ready when it was called: until the next timer, for 0.743 s with
-  none, and for days with `QB_EV_USE_TIMERFD=ON`. It ran a deferred callback, or an event fed to the loop, and then waited
-  likewise. A turn that has one of the three now runs it and returns, as `listener::run_once_for()` did already. A turn run
-  from inside a coroutine resumes none, and waits as before; `run_once_for()` waits there too, where it returned at once,
-  again and again, for as long as another coroutine was ready. A turn that waits costs 642 instructions against 592 in
-  3.3.0 (g++ 14, x86-64, one descriptor ready), 691 against 651 with clang 19: 26 are the wait made again when its
-  events fed no watcher (Huly QB-1283), the rest this test and a break kept for the run it is for (Huly QB-1246). A
-  non-blocking pass costs 425 against 420 (Huly QB-1346).
-
-- **A deferred callback that runs the loop no longer waits for ever for what `defer()` delivers: the loop it runs
-  drains the deferred queue (Huly QB-1246).** In 3.3.0 a callback given to `defer()` that waited with `run_sync()`,
-  `run_until()` or a module's `await()` never saw what `defer()` delivers, such as a refused connect. Now:
-  - A deferred callback can run while another is on the stack, once that one runs the loop. Protect what relied on the
-    old order. Such turns nest.
-  - A `break_one()` or `async::break_parent()` asked while something pumps ends the innermost `run()` with no flag,
-    once the pump has returned to it. In a watcher's handler, end a pump written over `run(EVRUN_NOWAIT)` with
-    `listener::relay_break()` (new).
-  - `ev_break_state()` and `ev::loop_ref::break_state()` (new) read the break the loop holds.
-  - A listener destroyed by its own deferred callback stops the process, with a line, when that callback returns.
 
 - **A `qb::io::uri` read or parse that cannot allocate is reported as a failed read instead of terminating the process
   (Huly QB-1248).** In 3.3.0 these calls could end the process when memory ran out. Now:
@@ -2566,18 +2597,6 @@ policy.
   sleep. A connect timeout of `qb::duration::max()` is no deadline and arms no timer. No deadline of qb's library reads
   `ev_now()` any more.
 
-- **qb's event loop and another libev linked in one program each run their own code (Huly QB-1139).** In 3.3.0 both
-  exported the same names: one copy ran for both, or the program did not link. Each name of qb's loop now links as
-  `qb_` + libev's name (`qb_ev_run`). Code that includes qb still writes `ev_run`, and uses qb's loop; a unit that does
-  not reaches the other libev. **Two things no longer compile:**
-  - With cl, in a unit that includes qb's headers, a second `extern "C"` declaration of a loop function (C2732), or any
-    of `ev_default_loop_ptr` (C2372): remove it.
-  - With clang and clang-cl, a loop function you declare and use before qb's headers
-    (`cannot apply asm label to function after its first use`; in a template, it does not link): include qb first, or
-    remove the declaration.
-
-  With cl, `decltype(ev_default_loop_ptr)` is `ev_loop *&`.
-
 - **A libngtcp2 built against another OpenSSL major than qb's disables QUIC at configure time instead of crashing at
   the first handshake, on Linux, macOS and Windows (Huly QB-1179, QB-1183, QB-1184, QB-1185).** In 3.3.0 nothing
   compared the two. Two majors now give a warning that names the libraries and the remedy: the `OPENSSL_ROOT_DIR` to
@@ -2716,13 +2735,6 @@ policy.
   at all, and so did `ed25519_sign()` handed the PEM of an EC key, which signs with the key its PEM holds. The call now
   throws when OpenSSL gives 0 as the size to reserve, or answers a length past the room it was given.
 
-- **`verify_password()` throws when it could not judge the password, instead of answering false (Huly QB-1284).**
-  Argon2 takes 64 MiB to judge a password `hash_password()` hashed. With no memory left for them, or no thread for a
-  hash that asks for lanes, it judges nothing, and `verify_password()` answered false in 3.3.0. It now throws
-  `std::runtime_error` with Argon2's reason, as `hash_password()` does. A build without Argon2, whose PBKDF2 or base64
-  OpenSSL refuses memory to, throws as well. Answer such a request with a server error, not with a wrong password. A
-  wrong password, or a text that is no hash, is still answered false.
-
 - **The `error()` of a refused `ssl::Context` setting names the OpenSSL error of its own call, and the thread's OpenSSL
   error queue keeps what the call found there -- where OpenSSL does not empty it, or drop its oldest past 15 entries,
   itself (Huly QB-1284).** This concerns `min_version()`, `max_version()`, `trust()`, `trust_system()`, `identity()`,
@@ -2829,18 +2841,6 @@ policy.
 - **A failed `ssl::Context` is copied without asking for memory (Huly QB-1284).** Its copy is `noexcept` and copied the
   text of its error: refused the memory, the program ended, in 3.3.0 too. The copies share the text. A failure whose
   text there is no memory for is told as `out of memory`, and the context is not `ok()`.
-
-- **A client that has no memory for its protocol throws (Huly QB-1284).** The constructor of a `tcp::client<>` with no
-  server makes the `Protocol` its class names, and was `noexcept`: with the memory refused, `std::terminate()` ended
-  the process, in 3.3.0 too. It is not `noexcept` any more and throws `std::bad_alloc`, nothing of the client left, as
-  a session's, a UDP client's and a file's do. A class whose own constructor is `noexcept` still ends the process
-  there.
-
-- **`recv_n()` tells the peer's end of stream (Huly QB-1284).** When the peer ends its stream, a timed receive answers
-  the octets that came before and leaves `get_last_errno()` at 0. In 3.3.0 it left the last error of the thread there,
-  often the `EAGAIN` of its own wait: a program that calls again on that error never learned of the end. A bound that
-  has passed is told `ETIMEDOUT`, and any other error means that the connection is gone. A program that already reads a
-  short count as the end changes nothing.
 
 ### Documentation
 
