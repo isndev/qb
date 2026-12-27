@@ -185,6 +185,10 @@ namespace qb::protocol::base {
  * termination byte (e.g., '\0' for null-terminated strings, '\n' for line-based messages).
  * It inherits from `qb::io::async::AProtocol`.
  *
+ * It keeps where its search of an incomplete message stopped. A program that empties its input itself, in
+ * `on(event::pending_read)` for instance, calls `reset()` on the protocol too: the octets that follow are searched from
+ * their start then, however many they are. Without it, that holds only while they are fewer than what was searched.
+ *
  * @tparam _IO_ The I/O component type (e.g., a TCP session class) that will use this protocol.
  *              It needs to provide an `in()` method returning a reference to its input buffer (e.g., `qb::allocator::pipe<char>`).
  * @tparam _EndByte The single byte character that marks the end of a message. Defaults to '\0'.
@@ -238,6 +242,8 @@ class byte_terminated : public io::async::AProtocol<_IO_> {
         const std::size_t size  = buffer.size();
         const char *const first = buffer.begin();
         std::size_t       found = 0;
+        if (_offset > size) // the program emptied the input under the search: start over (Huly QB-1407)
+            _offset = 0;
         if (size - _offset > 16)
             found = __find_in_library__(first + _offset, size - _offset);
         else {
@@ -442,6 +448,10 @@ public:
             return __find__<qb::detail::octet_blocks>(buffer);
         } else {
             // A custom buffer may expose a non-copyable iterator or an unsized sentinel.
+            if constexpr (requires { static_cast<std::size_t>(buffer.size()); }) {
+                if (_offset > static_cast<std::size_t>(buffer.size())) // as in __resume__()
+                    _offset = 0;
+            }
             auto it = buffer.begin() + _offset;
             while (it != buffer.end()) {
                 if (*it == _EndByte) {
@@ -472,7 +482,8 @@ public:
  * This class implements a protocol where messages are framed by a specific sequence
  * of bytes, defined via a trait struct providing the `_EndBytes` sequence.
  * For example, it can be used for HTTP-like messages ending in "\r\n\r\n".
- * It inherits from `qb::io::async::AProtocol`.
+ * It inherits from `qb::io::async::AProtocol`. A program that empties its input itself calls `reset()` on the protocol too
+ * (see `byte_terminated`).
  *
  * @tparam _IO_ The I/O component type that will use this protocol.
  *              It needs to provide an `in()` method for input buffer access.
@@ -527,12 +538,14 @@ public:
      */
     std::size_t
     getMessageSize() noexcept final {
-        const auto &buffer = qb::io::async::detail::framed_input(this->_io);
-        auto        i      = buffer.begin() + _offset;
-
-        if (static_cast<std::size_t>(buffer.end() - i) < _SizeBytes)
+        const auto       &buffer = qb::io::async::detail::framed_input(this->_io);
+        const std::size_t size   = static_cast<std::size_t>(buffer.end() - buffer.begin());
+        if (_offset > size) // the program emptied the input under the search: start over (Huly QB-1407)
+            _offset = 0;
+        if (size - _offset < _SizeBytes)
             return 0;
 
+        auto       i   = buffer.begin() + _offset;
         const auto end = buffer.end() - _SizeBytes + 1;
         while (i != end) {
             if (!std::memcmp(i, _Trait::_EndBytes, _SizeBytes)) {

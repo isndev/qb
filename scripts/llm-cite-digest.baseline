@@ -276,7 +276,7 @@ llm/qb.llm.md	async/io.h:393-394	a4c543b645e5	base()
 llm/qb.llm.md	async/io.h:402-406	d6470b3638a4	~base() {
 llm/qb.llm.md	async/listener.h:237-249	04faa0f1d4e6	* Each thread has its own listener instance accessible via the thread...
 llm/qb.llm.md	awaiter.h:162-162	38e4fa4796b1	virtual void await_suspend(std::coroutine_handle<> h) = 0;
-llm/qb.llm.md	base.h:628-628	b16b009d8fe5	this->not_ok();
+llm/qb.llm.md	base.h:628-628	bd199f24daa7	if (pending < _size)
 llm/qb.llm.md	buffered_io.h:264-266	9e81b04033ae	protocol_pass() noexcept {
 llm/qb.llm.md	channel.h:1881-1881	1fdcebbed208	channel_select_awaiter(const channel_select_awaiter &)            = d...
 llm/qb.llm.md	channel.h:332-332	2f5606bfe61b	send_awaiter(const send_awaiter &)            = delete;

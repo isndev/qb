@@ -132,6 +132,48 @@ TEST(ProtocolBaseFraming, ByteAndSequenceTerminatorsTrackOffsetsAndReset) {
     EXPECT_EQ(header_protocol.getMessageSize(), 0u) << "still no full delimiter sequence";
 }
 
+/**
+ * @test An input emptied under a message that was only partly received, then filled with less, is searched from its start.
+ * @brief A program refuses a message that grows too long by emptying its input in `on(event::pending_read)`, and does not
+ *        reset the protocol (Huly QB-1407).
+ */
+template <typename Protocol>
+static void
+a_shorter_input_is_searched_from_its_start(std::string_view const end) {
+    for (std::size_t const searched : {std::size_t{5}, std::size_t{16}, std::size_t{17}, std::size_t{70}, std::size_t{5000}}) {
+        for (std::size_t length = 0; length + end.size() < searched && length <= 80; ++length) {
+            SCOPED_TRACE(::testing::Message() << searched << " octets searched, then a message of " << length);
+            ProtocolProbe probe;
+            Protocol      protocol{probe};
+            probe.append(std::string(searched, 'x'));
+            ASSERT_EQ(protocol.getMessageSize(), 0u);
+            probe.in().reset();
+            ASSERT_EQ(protocol.getMessageSize(), 0u) << "nothing received";
+            probe.append(std::string(length, 'y'));
+            ASSERT_EQ(protocol.getMessageSize(), 0u) << "no delimiter yet";
+            probe.append(end);
+            probe.append("z");
+            ASSERT_EQ(protocol.getMessageSize(), length + end.size());
+            ASSERT_EQ(protocol.shiftSize(length + end.size()), length);
+        }
+        // Emptied and filled between two searches: told apart while less is there than what was searched.
+        if (searched <= 2 * end.size())
+            continue;
+        ProtocolProbe probe;
+        Protocol      protocol{probe};
+        probe.append(std::string(searched, 'x'));
+        ASSERT_EQ(protocol.getMessageSize(), 0u);
+        probe.in().reset();
+        probe.append(end);
+        ASSERT_EQ(protocol.getMessageSize(), end.size()) << searched << " octets searched, then an empty message";
+    }
+}
+
+TEST(ProtocolBaseFraming, AShorterInputIsSearchedFromItsStart) {
+    a_shorter_input_is_searched_from_its_start<LineTerminatedProtocol>("\n");
+    a_shorter_input_is_searched_from_its_start<HeaderTerminatedProtocol>("\r\n\r\n");
+}
+
 // =============================================================================
 // size_as_header — zero-size rejection + Header() capacity guard
 // =============================================================================

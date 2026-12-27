@@ -1170,6 +1170,12 @@ policy.
 
 ### Fixed
 
+- **A delimiter is searched from the start of an input that the program emptied (Huly QB-1407).** `byte_terminated` and
+  `bytes_terminated` keep the place where the search of an incomplete message stopped. A program that empties its input
+  itself, for instance to refuse a message that grows too long, left that place past the octets that came next. The
+  search now starts over when fewer octets are there than it had read, as the JSON protocols do. When you empty the
+  input, call `reset()` on the protocol too: the search then starts over however many octets follow.
+
 - **A core no longer waits for a core that has stopped, nor for seconds for a full mailbox (Huly QB-1370).** What is
   queued for a stopped core whose mailbox is full is now discarded, as `peer_stopped` dead letters. It stayed queued
   until the sender's core shut down: its memory grew with each event sent there, and each pass spent its whole wait on
