@@ -2500,9 +2500,12 @@ ensure_not_inside_ready_drain(char const *api_name) {
 inline std::size_t
 run(int flag = 0) {
     ensure_not_inside_ready_drain("async::run()");
-    listener::current.run(flag);
-    listener::current.relay_break(); // a pass of a pump: a break asked under it is the run's to hear (`break_one()`)
-    return listener::current.nb_invoked_event();
+    // Named ONCE: `listener::current` is a thread_local with an initialiser, and each naming of it is a call of the
+    // function that checks it was built -- three of them a turn was 8 instructions of an empty one (Huly QB-1396).
+    listener &loop = listener::current;
+    loop.run(flag);
+    loop.relay_break(); // a pass of a pump: a break asked under it is the run's to hear (`break_one()`)
+    return loop.nb_invoked_event();
 }
 
 /**
@@ -2547,8 +2550,9 @@ defer(_Func &&func) {
 inline std::size_t
 run_once() {
     ensure_not_inside_ready_drain("async::run_once()");
-    listener::current.run(EVRUN_ONCE);
-    return listener::current.nb_invoked_event();
+    listener &loop = listener::current; // named once, as in `run()`
+    loop.run(EVRUN_ONCE);
+    return loop.nb_invoked_event();
 }
 
 /**
@@ -2562,10 +2566,11 @@ run_once() {
 inline std::size_t
 run_until(bool const &status) {
     ensure_not_inside_ready_drain("async::run_until()");
+    listener   &loop              = listener::current; // named once, as in `run()`: not twice a pass
     std::size_t nb_invoked_events = 0;
     while (status) {
-        listener::current.run(EVRUN_NOWAIT);
-        const auto processed = listener::current.nb_invoked_event();
+        loop.run(EVRUN_NOWAIT);
+        const auto processed = loop.nb_invoked_event();
         nb_invoked_events += processed;
         if (!processed) {
             // A pass that did nothing parks the loop in its own backend wait: a watcher that
@@ -2579,10 +2584,10 @@ run_until(bool const &status) {
             // flipped on this thread -- by a handler, a callback or a coroutine the loop runs --
             // and nothing legitimate waits on the cap. The cap timer is a heap timer, so a
             // timerfd build never computes MAX_BLOCKTIME2 here.
-            nb_invoked_events += listener::current.run_once_for(std::chrono::milliseconds(1));
+            nb_invoked_events += loop.run_once_for(std::chrono::milliseconds(1));
         }
     }
-    listener::current.relay_break(); // a break asked under this pump is the run's to hear (`break_one()`)
+    loop.relay_break(); // a break asked under this pump is the run's to hear (`break_one()`)
     return nb_invoked_events;
 }
 
