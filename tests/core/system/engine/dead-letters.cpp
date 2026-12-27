@@ -28,6 +28,10 @@
  *   - a failed asynchronous `onInit()` reports every stashed event as `init_failed`, and a full
  *     stash reports its overflow as `stash_overflow` -- each one disposed, none leaked;
  *   - the residue for a stopped core is `peer_stopped`;
+ *   - what a core that keeps running sends to a stopped one is discarded, not held until the sender ends
+ *     (Huly QB-1370): reported while the sender lives, destroyed once each, never waited for and not offered
+ *     to the full ring one by one; a pass discards for a limited time and no more than it found queued, what
+ *     is left does not grow behind it, and a watch queued behind the refused events still has its one answer;
  *   - a broadcast to a core the engine does not run reaches no actor and is `not_found` on the core it
  *     reached, the first one, whatever sent it (Huly QB-268);
  *   - a handler that throws is contained: the core carries on and the letter is still counted.
@@ -36,12 +40,14 @@
  * the stash of an actor killed in the very pass its init completed (init/init-gate-disposal.cpp).
  */
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -359,14 +365,18 @@ public:
 
 struct Again : qb::Event {};
 
-// Watches `gone` until the answer is that its core has stopped, then sends its burst: a core answers for its actors
-// until its last drain, so none of the burst is received there.
-class Survivor : public qb::Actor {
-    qb::ActorId         _gone;
+// Watches `gone` until the answer is that its core has stopped, then calls `core_stopped()`, whose burst that core receives none
+// of: it answers for its actors until its last drain.
+class Outlives : public qb::Actor {
     const qb::mono_time _give_up = qb::mono_now() + 30s;
 
+    virtual void core_stopped() = 0;
+
+protected:
+    const qb::ActorId _gone;
+
 public:
-    explicit Survivor(qb::ActorId gone) noexcept
+    explicit Outlives(qb::ActorId gone) noexcept
         : _gone(gone) {}
     qb::io::async::task<bool>
     onInit() override {
@@ -389,10 +399,20 @@ public:
             return;
         }
         EXPECT_EQ(down.reason, qb::DownReason::core_stopped) << "core 1 has no actor and still runs";
+        core_stopped();
+    }
+};
+
+class Survivor : public Outlives {
+    void
+    core_stopped() override {
         for (std::uint64_t i = 0; i < 4 * kRing; ++i) // four rings deep: the stopped core's ring takes one
             push<Ping>(_gone);
         kill(); // this core's shutdown drain finds the rest queued for a stopped core
     }
+
+public:
+    using Outlives::Outlives;
 };
 
 TEST(DeadLetters, TheResidueForAStoppedCoreIsPeerStopped) {
@@ -415,6 +435,331 @@ TEST(DeadLetters, TheResidueForAStoppedCoreIsPeerStopped) {
         EXPECT_EQ(l.destination, gone);
         EXPECT_EQ(l.core, 0);
     }
+}
+
+// --- 4b. a core that keeps running and sending to a stopped one (Huly QB-1370) --------------------
+// Until 3.4 what a stopped core's full ring refused stayed queued, and grew, until the sender's own end; every pass of
+// the sender waited for that ring to empty, up to 512 attempts, as if somebody still read it.
+
+constexpr std::uint32_t kPerRound = static_cast<std::uint32_t>(2 * kRing);
+constexpr std::uint32_t kSerials  = 1u << 17; // more than any case sends
+
+std::vector<std::atomic<std::uint8_t>> g_destroyed; // destructor runs, by serial number
+std::atomic<std::uint32_t>             g_nb_destroyed{0};
+
+struct Serial {
+    std::uint32_t n;
+    explicit Serial(std::uint32_t const serial) noexcept
+        : n(serial) {}
+    Serial(Serial const &)            = delete;
+    Serial &operator=(Serial const &) = delete;
+    ~Serial() {
+        g_destroyed[n].fetch_add(1, std::memory_order_relaxed);
+        g_nb_destroyed.fetch_add(1, std::memory_order_relaxed);
+    }
+};
+struct Numbered : qb::Event {
+    Serial serial;
+    explicit Numbered(std::uint32_t const n) noexcept
+        : serial(n) {}
+};
+struct Round : qb::Event {};
+
+void
+reset_serials() {
+    g_nb_destroyed.store(0);
+    g_destroyed = std::vector<std::atomic<std::uint8_t>>(kSerials);
+}
+std::uint32_t
+not_destroyed_once(std::uint32_t const sent) {
+    std::uint32_t wrong = 0;
+    for (std::uint32_t n = 0; n < sent; ++n)
+        wrong += g_destroyed[n].load() != 1;
+    return wrong;
+}
+
+// `kPerRound` events for the stopped core and one for itself, `rounds` times. The event to itself is received after a flush met
+// everything the round before pushed: what is alive then is what the engine still holds.
+class KeepsSending : public Outlives {
+    std::uint32_t _rounds;
+
+    void
+    core_stopped() override {
+        registerEvent<Round>(*this);
+        self = this;
+        round();
+    }
+    void
+    round() {
+        in_this_pass = 0;
+        for (std::uint32_t i = 0; i < kPerRound; ++i)
+            push<Numbered>(_gone, sent++);
+        push<Round>(id());
+    }
+
+public:
+    // Written by one core's thread, read by the test after join().
+    static inline KeepsSending *self         = nullptr; // whom a dead-letter handler sends as
+    static inline std::uint32_t sent         = 0;
+    static inline std::uint32_t most_alive   = 0;
+    static inline std::uint32_t in_this_pass = 0; // letters counted by the handler since the last round
+    static inline qb::CoreStats stats{};
+
+    KeepsSending(qb::ActorId gone, std::uint32_t rounds) noexcept
+        : Outlives(gone)
+        , _rounds(rounds) {
+        sent = most_alive = in_this_pass = 0;
+        stats                            = {};
+    }
+    ~KeepsSending() override {
+        self = nullptr;
+    }
+    void
+    on(Round const &) {
+        most_alive = std::max(most_alive, sent - g_nb_destroyed.load(std::memory_order_relaxed));
+        if (--_rounds == 0) {
+            stats = getCoreStats();
+            kill();
+        } else {
+            round();
+        }
+    }
+};
+
+TEST(DeadLetters, WhatAStoppedCoreRefusesIsDiscardedWhileItsSenderRuns) {
+    if (std::thread::hardware_concurrency() < 2u)
+        GTEST_SKIP() << "requires-multicore: a core must stop while another one runs";
+    constexpr std::uint32_t kSent = 32 * kPerRound;
+    reset();
+    reset_serials();
+    {
+        qb::Main main;
+        main.core(0).setDeadLetterHandler(&record);
+        const auto gone = main.addActor<Gone>(1);
+        main.addActor<KeepsSending>(0, gone, 32u);
+        main.start(false);
+        main.join();
+        ASSERT_FALSE(main.hasError());
+        for (auto const &l : letters()) {
+            ASSERT_EQ(l.reason, qb::DeadLetterReason::peer_stopped);
+            ASSERT_EQ(l.destination, gone);
+            ASSERT_EQ(l.core, 0);
+        }
+    }
+    ASSERT_EQ(KeepsSending::sent, kSent);
+    // What the ring took, and what a pass whose time was up may have left of a round.
+    EXPECT_LE(KeepsSending::most_alive, kRing + kPerRound) << "the sender holds what the stopped core's ring did not take";
+    const auto &stats   = KeepsSending::stats;
+    const auto  stopped = stats.dead_letters_by_reason[static_cast<std::size_t>(qb::DeadLetterReason::peer_stopped)];
+    EXPECT_GE(stopped, kSent - kRing - kPerRound) << "reported while the sender lives";
+    EXPECT_GT(stats.sends_blocked, 0u) << "the stopped core's ring was never full: nothing was tested";
+    EXPECT_LT(stats.sends_blocked, stopped / 16) << "nobody reads that ring: it is tried once a pass, not once an event";
+    EXPECT_EQ(stats.events_dropped, 0u) << "no best-effort event was sent";
+    EXPECT_GE(letters().size(), kSent - kRing) << "every event is reported but those the ring took";
+    EXPECT_EQ(not_destroyed_once(kSent), 0u) << "every event is destroyed once, refused or taken by the ring";
+}
+
+// A handler that answers every letter with another event for the stopped core: each is refused in its turn. The pass that
+// discards the first ones ends all the same, and the next one meets the answers.
+TEST(DeadLetters, WhatAHandlerSendsBackToAStoppedCoreDoesNotHoldThePass) {
+    if (std::thread::hardware_concurrency() < 2u)
+        GTEST_SKIP() << "requires-multicore: a core must stop while another one runs";
+    constexpr std::uint32_t kRounds = 8;
+    reset_serials();
+    static bool held;
+    held = false;
+    {
+        qb::Main main;
+        main.core(0).setDeadLetterHandler([](qb::DeadLetter const &letter) {
+            if (KeepsSending::self == nullptr || held)
+                return;
+            // A pass discards what it found queued: at most the events of every round so far, each sent or answered once.
+            held = ++KeepsSending::in_this_pass > kRounds * kPerRound;
+            if (!held)
+                KeepsSending::self->push<Numbered>(letter.destination, KeepsSending::sent++);
+        });
+        const auto gone = main.addActor<Gone>(1);
+        main.addActor<KeepsSending>(0, gone, kRounds);
+        main.start(false);
+        main.join();
+        ASSERT_FALSE(main.hasError());
+    }
+    EXPECT_GT(KeepsSending::sent, kRounds * kPerRound) << "no letter was answered: nothing was tested";
+    EXPECT_FALSE(held) << "one flush went on discarding what its own discards had the program send";
+    EXPECT_EQ(not_destroyed_once(KeepsSending::sent), 0u) << "every event is destroyed once, the answers included";
+}
+
+// A dead-letter handler that takes 20 us at least: the millisecond a pass gives to a stopped core (`kFlushYieldTime`,
+// VirtualCore.cpp) is over after 50 letters, and the clock is read every 64 events. A loaded host makes it fewer, never more.
+void
+slow_letter() {
+    for (const auto since = qb::mono_now(); qb::mono_now() - since < 20us;)
+        ;
+}
+
+// Queues four rings for the stopped core at once, then counts at each tick what the flush of that pass discarded.
+class LongQueue
+    : public Outlives
+    , public qb::ICallback {
+    const qb::mono_time _end_at = qb::mono_now() + 60s;
+
+    void
+    core_stopped() override {
+        for (std::uint32_t n = 0; n < kQueued; ++n)
+            push<Numbered>(_gone, n);
+        registerCallback(*this);
+    }
+
+public:
+    static constexpr std::uint32_t kQueued  = static_cast<std::uint32_t>(4 * kRing);
+    static inline std::uint32_t    reported = 0, in_this_pass = 0, most_in_a_pass = 0;
+    static inline std::uint64_t    blocked = 0;
+
+    using Outlives::Outlives;
+
+    void
+    on(qb::LoopEvent const &) override {
+        most_in_a_pass = std::max(most_in_a_pass, std::exchange(in_this_pass, 0u));
+        if (reported < kQueued - kRing && qb::mono_now() < _end_at)
+            return;
+        blocked = getCoreStats().sends_blocked;
+        kill();
+    }
+};
+
+TEST(DeadLetters, APassDiscardsALongQueueForAStoppedCoreInTurns) {
+    if (std::thread::hardware_concurrency() < 2u)
+        GTEST_SKIP() << "requires-multicore: a core must stop while another one runs";
+    reset_serials();
+    LongQueue::reported = LongQueue::in_this_pass = LongQueue::most_in_a_pass = 0;
+    LongQueue::blocked                                                        = 0;
+    {
+        qb::Main main;
+        main.core(0).setDeadLetterHandler([](qb::DeadLetter const &) {
+            ++LongQueue::reported;
+            ++LongQueue::in_this_pass;
+            slow_letter();
+        });
+        const auto gone = main.addActor<Gone>(1);
+        main.addActor<LongQueue>(0, gone);
+        main.start(false);
+        main.join();
+        ASSERT_FALSE(main.hasError());
+    }
+    EXPECT_GE(LongQueue::reported, LongQueue::kQueued - kRing) << "every event is reported but those the ring took";
+    EXPECT_GT(LongQueue::most_in_a_pass, 0u) << "no pass discarded anything: nothing was tested";
+    EXPECT_LE(LongQueue::most_in_a_pass, 128u) << "one pass went on past its time, with the rest of the core's work behind it";
+    EXPECT_LT(LongQueue::blocked, LongQueue::kQueued / 16) << "the full ring was tried for each event";
+    EXPECT_EQ(not_destroyed_once(LongQueue::kQueued), 0u) << "every event is destroyed once, discarded or taken by the ring";
+}
+
+// A core that queues more for a stopped one, at each pass, than the time of a pass discards: 40 ms of letters against 1 ms. The
+// pass then takes the time it needs, so that what is left does not grow with each of them.
+TEST(DeadLetters, WhatAPassLeavesForAStoppedCoreDoesNotGrow) {
+    if (std::thread::hardware_concurrency() < 2u)
+        GTEST_SKIP() << "requires-multicore: a core must stop while another one runs";
+    constexpr std::uint32_t kRounds = 8;
+    reset_serials();
+    {
+        qb::Main main;
+        main.core(0).setDeadLetterHandler([](qb::DeadLetter const &) { slow_letter(); });
+        const auto gone = main.addActor<Gone>(1);
+        main.addActor<KeepsSending>(0, gone, kRounds);
+        main.start(false);
+        main.join();
+        ASSERT_FALSE(main.hasError());
+    }
+    ASSERT_EQ(KeepsSending::sent, kRounds * kPerRound);
+    EXPECT_LE(KeepsSending::most_alive, kRing + kPerRound) << "each pass left more than the one before";
+    EXPECT_EQ(not_destroyed_once(KeepsSending::sent), 0u) << "every event is destroyed once";
+}
+
+// The core of a watched actor stops with the watch's request still queued behind the events it refused: the request goes with
+// them, unreported, and the watch has the answer of the stop, once. So does the next watch, asked of a stopped core.
+std::atomic<bool> g_queued{false};
+
+class Busy : public qb::Actor { // holds its core until everything is queued for it, then ends with it
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<Ping>(*this);
+        co_return true;
+    }
+    void
+    on(Ping const &) {
+        for (const auto give_up = qb::mono_now() + 30s; !g_queued.load(std::memory_order_acquire) && qb::mono_now() < give_up;)
+            std::this_thread::yield();
+        kill();
+    }
+};
+
+class WatchesBehind : public qb::Actor {
+    qb::ActorId _busy;
+    int         _quiet = 0;
+
+public:
+    static constexpr std::uint32_t            kSent = static_cast<std::uint32_t>(16 * kRing); // a core that ends reads few rings
+    static inline std::vector<qb::DownReason> answers;
+
+    explicit WatchesBehind(qb::ActorId busy) noexcept
+        : _busy(busy) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<qb::DownEvent>(*this);
+        registerEvent<Round>(*this);
+        spawn([](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> { // a watch left unanswered must not hang the test
+            co_await ctx.sleep(60s);
+            (void) ctx;
+            qb::Main::stop();
+        });
+        push<Ping>(_busy);
+        for (std::uint32_t i = 0; i < kSent; ++i)
+            push<Numbered>(_busy, i);
+        watch(_busy);
+        g_queued.store(true, std::memory_order_release);
+        co_return true;
+    }
+    void
+    on(qb::DownEvent const &down) {
+        answers.push_back(down.reason);
+        if (answers.size() == 1)
+            watch(_busy);
+        else
+            push<Round>(id());
+    }
+    void
+    on(Round const &) { // a few passes more, for an answer too many
+        if (++_quiet == 16)
+            kill();
+        else
+            push<Round>(id());
+    }
+};
+
+TEST(DeadLetters, AWatchQueuedBehindWhatAStoppedCoreRefusedHasItsOneAnswer) {
+    if (std::thread::hardware_concurrency() < 2u)
+        GTEST_SKIP() << "requires-multicore: the watched actor ends with its own core";
+    reset();
+    reset_serials();
+    g_queued.store(false);
+    WatchesBehind::answers.clear();
+    {
+        qb::Main main;
+        main.core(0).setDeadLetterHandler(&record);
+        const auto busy = main.addActor<Busy>(1);
+        main.addActor<WatchesBehind>(0, busy);
+        main.start(false);
+        main.join();
+        ASSERT_FALSE(main.hasError());
+    }
+    EXPECT_EQ(WatchesBehind::answers, (std::vector{qb::DownReason::core_stopped, qb::DownReason::core_stopped}))
+        << "two watches, one answer each";
+    EXPECT_GT(letters().size(), 0u) << "the core refused nothing: nothing was tested";
+    for (auto const &l : letters()) {
+        ASSERT_EQ(l.reason, qb::DeadLetterReason::peer_stopped);
+        ASSERT_EQ(l.event_id, qb::Event::type_to_id<Numbered>()) << "a watch's own events are never dead letters";
+    }
+    EXPECT_EQ(not_destroyed_once(WatchesBehind::kSent), 0u) << "every event is destroyed once, received, refused or left in the ring";
 }
 
 // --- 5. a handler that throws ---------------------------------------------------------------------

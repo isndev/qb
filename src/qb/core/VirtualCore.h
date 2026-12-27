@@ -629,7 +629,9 @@ private:
     /// Per outbound pipe (dense core index): the peer's consumer index as this core's producer ring saw
     /// it the last time the flush found that peer's ring full, and how many refusals in a row found it
     /// unmoved -- the stall test of the backpressure rule (Huly QB-979). Sized by the constructor;
-    /// `SIZE_MAX` and 0 until a first refusal.
+    /// `SIZE_MAX` and 0 until a first refusal. The top bit of the second says that the last wait for that
+    /// peer was ended by the clock; once the peer has stopped, the second is 255, and the first what
+    /// `__discard_rest__` left (Huly QB-1370).
     std::vector<std::size_t>  _peer_seen_read;
     std::vector<std::uint8_t> _peer_stalls;
     // This thread's io loop's lifetime count when the core was built (Huly QB-357): `getCoreStats().io_events` is the
@@ -741,10 +743,16 @@ private:
     //! The flush's question on backpressure (Huly QB-979): inbound work -- a peer's ring, the
     //! self pipe, the io loop -- that this pass would run if the flush gave it back now.
     [[nodiscard]] bool __has_inbound_work__() const noexcept;
-    //! The refused event of a flush (Huly QB-979): the blocked count, the QoS-0 drop, the stall test,
+    //! What becomes of an event its destination's full ring refused: `settled`, published or dropped, and the walk moves past
+    //! it; `kept` at its pipe's head, and the pass is given back; `discard`, with all that is left behind it.
+    enum class Refusal : std::uint8_t { settled, kept, discard };
+    //! The refused event of a flush (Huly QB-979): the blocked count, the stopped core, the QoS-0 drop, the stall test,
     //! the bounded backoff and the partial bails -- the cold half of `__flush_pipes__`, out of line.
-    //! True: give the pass back, the event stays at its pipe's head.
-    [[nodiscard]] QB_NOINLINE QB_COLD bool __refused__(Event &event, std::size_t pipe_idx) noexcept;
+    [[nodiscard]] QB_NOINLINE QB_COLD Refusal __refused__(Event &event, std::size_t pipe_idx) noexcept;
+    //! What the flush will not send of a pipe, from its head: a zero-width event and all behind it, or what is queued for a
+    //! core that has stopped (Huly QB-1370) -- each event then a `peer_stopped` dead letter, destroyed and consumed. What
+    //! that walk leaves, past its limits, is the next pass's.
+    QB_NOINLINE QB_COLD void __discard_rest__(std::size_t pipe_idx) noexcept;
     //! Shutdown residual drain helper: dispose the events queued in this core's outbound
     //! pipes whose destination core has already left __workflow__ (published its "stopped"
     //! flag) and will never drain its mailbox again — those events can never be delivered, so

@@ -1170,6 +1170,14 @@ policy.
 
 ### Fixed
 
+- **A core no longer waits for a core that has stopped, nor for seconds for a full mailbox (Huly QB-1370).** What is
+  queued for a stopped core whose mailbox is full is now discarded, as `peer_stopped` dead letters. It stayed queued
+  until the sender's core shut down: its memory grew with each event sent there, and each pass spent its whole wait on
+  that mailbox. A `DeadLetterHandler` may therefore be told `peer_stopped` while its core runs. The wait for the full
+  mailbox of a running core, 64 pauses then up to 448 yields, now also ends once its yields have lasted 1 ms. With every
+  CPU taken a yield can cost a whole time slice, and one pass could hold the core's timers and messages for seconds.
+  Nothing is lost there: the events stay queued, in order, for the next pass.
+
 - **A session leaves its registry when its server's own `disconnected()` throws (3.4, Huly QB-1352).** A server that
   overrides `disconnected(uuid)` runs its code, then calls the registry's, which removes the session. When that code
   threw first, the session that had ended stayed registered. The exception is now contained and logged, as those of the

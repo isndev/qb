@@ -267,7 +267,7 @@ What one `VirtualCore` has done since it started — `std::uint64_t` counters, e
 *   `loop_passes` — passes of the core's loop; equals `qb::LoopEvent::iteration` in the same pass.
 *   `events_received`, `buckets_received` — everything the core took in, from other cores' mailboxes AND from its own same-core queue, handled by an actor or not; the size in 64-byte buckets.
 *   `events_sent`, `buckets_sent` — events published into ANOTHER core's mailbox: a `push` once the flush publishes it, a `send` / `reply` / `forward` that went straight into the peer's ring. Same-core traffic is never "sent": it shows in `events_received` only.
-*   `sends_blocked` — publish attempts that found the destination's mailbox full, one per failed attempt of a retry, and one for a `send`/`reply`/`forward` whose direct publication was refused (the event then waits for the flush; Huly QB-356): the backpressure signal.
+*   `sends_blocked` — publish attempts that found the destination's mailbox full, one per failed attempt of a retry, and one for a `send`/`reply`/`forward` whose direct publication was refused (the event then waits for the flush; Huly QB-356): the backpressure signal. The flush sends that event later, or discards it if that core has stopped (a `peer_stopped` dead letter).
 *   `events_dropped` — `qb::EventQOS0` events discarded because the destination's mailbox was full; no other event is ever dropped on backpressure. A QoS-0 burst conserves: published + dropped = produced.
 *   `dead_letters`, `std::array<std::uint64_t, DeadLetterReasons> dead_letters_by_reason` — events that reached no actor, total and indexed by `qb::DeadLetterReason` (Huly QB-163).
 *   `io_events` — qb-io callbacks the core's loop ran since the core started (watchers, `defer()`ed callbacks, coroutine resumes), those an idle core's park delivered included — the listener's `total_events_processed()` less what that loop had run before the core was built: under `start(false)` the loop is the calling thread's and outlives the engine (Huly QB-357).
@@ -294,7 +294,7 @@ The model of what qb and its modules count, its Prometheus text exposition (form
 
 ### Dead letters (`<qb/core/DeadLetter.h>`, through `<qb/actor.h>` and `<qb/main.h>`)
 An event that reaches no actor is a dead letter: the core that dropped it counts it (`CoreStats::dead_letters`, `dead_letters_by_reason`), logs it as a WARN (the first 16 of the core, then one line at each power of two) and hands its metadata to its `DeadLetterHandler`, if any. The sender learns nothing (Huly QB-163).
-*   `enum class DeadLetterReason : std::uint8_t { not_found, unhandled, stash_overflow, init_failed, oversize, peer_stopped }` — `not_found`: no live actor holds the id (never existed, or removed -- an event reaching an actor that handles its type but was killed earlier in the same pass, before its reap, is skipped unreported); `unhandled`: a live actor holds it but has no handler for the type; `stash_overflow` / `init_failed`: the stash of an actor in its asynchronous `onInit()` was full / died with a failed, cancelled or killed activation; `oversize`: wider than the mailbox ring; `peer_stopped`: queued for a core that had stopped _(`DeadLetter.h:42-61`)_.
+*   `enum class DeadLetterReason : std::uint8_t { not_found, unhandled, stash_overflow, init_failed, oversize, peer_stopped }` — `not_found`: no live actor holds the id (never existed, or removed -- an event reaching an actor that handles its type but was killed earlier in the same pass, before its reap, is skipped unreported); `unhandled`: a live actor holds it but has no handler for the type; `stash_overflow` / `init_failed`: the stash of an actor in its asynchronous `onInit()` was full / died with a failed, cancelled or killed activation; `oversize`: wider than the mailbox ring; `peer_stopped`: queued for a core that has stopped and whose mailbox is full -- reported by the sender's core at the flush that meets it, whether that core goes on or shuts down (Huly QB-1370) _(`DeadLetter.h:42-61`)_.
 *   `inline constexpr std::size_t DeadLetterReasons = 6`; `constexpr std::string_view dead_letter_reason_name(DeadLetterReason) noexcept`.
 *   `struct DeadLetter { EventId event_id; ActorId source; ActorId destination; CoreId core; DeadLetterReason reason; }` — metadata only, never the event (disposed by the core); `qb::event_type_name(event_id)` names the type.
 *   `using DeadLetterHandler = std::function<void(DeadLetter const &)>` — called on the core's own thread, mid-pass; one callable shared by several cores is called concurrently.
@@ -327,8 +327,8 @@ Base class for all events; carries header state, id, dest, source. `dest`/`sourc
 
 #### QoS tiers
 *   `using EventQOS2 = Event;`, `using EventQOS1 = Event;` — the SAME type as each other and as the base
-    `Event`, so the engine really implements two tiers: `qos != 0` (guaranteed: bounded backoff, kept
-    in the pipe on backpressure) and `qos == 0` (best-effort: dropped on backpressure).
+    `Event`, so the engine really implements two tiers: `qos != 0` (guaranteed: bounded backoff, in
+    attempts and in time, then kept in the pipe on backpressure) and `qos == 0` (best-effort: dropped on backpressure).
 *   `struct EventQOS0 : public Event {}` — distinct type, `qos=0` (lowest; unordered fire-and-forget).
     Must be trivially destructible (static-asserted), and its QOS survives `reply()`/`forward()`.
 

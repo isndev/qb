@@ -1235,9 +1235,9 @@ routing_safe_type_id() noexcept {
     //
     // WHY ONLY EventQOS0. QoS is a binary backpressure policy, not a priority. A `qos == 0`
     // event is the one thing the cross-core flush is allowed to DISCARD when a peer's mailbox is
-    // full, and it discards it WITHOUT disposing it -- `__refused__` returns false for
+    // full, and it discards it WITHOUT disposing it -- `__refused__` answers `settled` for
     // `if (!event.state.bits.qos)`, with no `_router.dispose()` (VirtualCore.cpp:2264-2275). Every other event is
-    // retried, and every event that is actually DELIVERED has its destructor run exactly once by
+    // retried, or destroyed if that core has stopped, and an event that is DELIVERED has its destructor run once by
     // the receiving core whichever primitive queued it -- which is why a plain `qb::Event`
     // subclass owning heap is legitimate here and is deliberately NOT rejected. See
     // `qb/tests/core/system/messaging/send-nontrivial-payload.cpp`, which pins that to a zero

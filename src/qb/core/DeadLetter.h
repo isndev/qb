@@ -56,7 +56,9 @@ enum class DeadLetterReason : std::uint8_t {
     /// The event is wider than the cross-core mailbox ring -- the trailing bytes of a
     /// `qb::Pipe::allocated_push` -- so no amount of draining could ever deliver it.
     oversize,
-    /// The event was still queued for a core that had already stopped when this core shut down.
+    /// The destination's core has stopped, and the event was still queued on the sender's: nothing will read that core's
+    /// mailbox again. Reported by the flush once it finds the mailbox full, while the sender's core runs as when it shuts
+    /// down. What the mailbox still had room for is destroyed with the engine, unreported.
     peer_stopped,
 };
 

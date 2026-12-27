@@ -781,11 +781,10 @@ public:
 
     /**
      * @brief Dispose any events still sitting in the core mailboxes at teardown.
-     * @details Closes the narrow shutdown window in which a peer's last cross-core flush lands
-     *          in a core's mailbox AFTER that core's final __receive__ but before it publishes
-     *          its stopped flag: the core never drains it, so its non-trivial QoS-2 payload
-     *          would leak. Frees them via the global disposer registry (no-op for trivially
-     *          destructible events).
+     * @details What a peer's flush lands in a core's mailbox AFTER that core's final __receive__
+     *          -- up to a full ring of it, however long the peer goes on -- the core never drains,
+     *          so its non-trivial QoS-2 payload would leak. Frees them via the global disposer
+     *          registry (no-op for trivially destructible events).
      * @warning MUST be called only after every worker thread has joined — it is single-threaded
      *          and performs no synchronization against live producers/consumers.
      */

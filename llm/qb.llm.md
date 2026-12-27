@@ -992,7 +992,8 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
 - **An event that reaches no actor is a DEAD LETTER, reported by the core that dropped it -- never to the sender.** A
   unicast to a dead or unknown id (`not_found`), to a live actor with no handler for the type
   (`unhandled`), the stash of a failed async `onInit()` (`stash_overflow`, `init_failed`), an oversize tail (`oversize`),
-  the residue for a stopped core (`peer_stopped`): each is disposed, counted in `CoreStats::dead_letters`, logged (the first
+  what is queued for a stopped core once its mailbox is full (`peer_stopped`, by the flush since 3.4, Huly QB-1370; what that
+  mailbox still had room for is destroyed with the engine, unreported): each is disposed, counted in `CoreStats::dead_letters`, logged (the first
   16 of a core, then at powers of two) and handed as metadata to the core's `DeadLetterHandler`
   (`CoreInitializer::setDeadLetterHandler`, before `start()`; it runs on the core's thread). A broadcast that skips a dead
   actor and a QoS-0 drop are not dead letters, and an event reaching an actor that handles its type but was killed earlier

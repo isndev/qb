@@ -65,8 +65,9 @@ struct CoreStats {
     /// Attempts to publish an event that found the destination core's mailbox full -- the
     /// backpressure signal: the flush's, and those of a `send`, `reply` or `forward` whose direct
     /// publication was refused (the event then waits in the outbound queue for the flush). A retried
-    /// event counts once per failed attempt; the event itself is sent later (`events_sent`) or, for
-    /// a `qb::EventQOS0`, dropped (`events_dropped`).
+    /// event counts once per failed attempt; the event itself is sent later (`events_sent`), dropped
+    /// if it is a `qb::EventQOS0` (`events_dropped`), or discarded if that core has stopped (a
+    /// `DeadLetterReason::peer_stopped` dead letter).
     std::uint64_t sends_blocked = 0;
     /// `qb::EventQOS0` events discarded because the destination's mailbox was full, as their
     /// contract allows. No other event is ever discarded on backpressure.

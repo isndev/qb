@@ -239,6 +239,13 @@ qb_add_test(MODULE qb-core TIER system NAME service-registration SOURCES actor/s
 # that has inbound work -- a self-addressed chain -- tries the head once per pass while the peer is held still.
 # After two full warmup passes, 64 measured passes require 64 refusals (513 each without the rule); FIFO stays whole.
 qb_add_test(MODULE qb-core TIER system NAME flush-yields-to-inbound SOURCES concurrency/flush-yields-to-inbound.cpp DEPENDS ${PROJECT_NAME} LABELS requires-multicore)
+# flush-wait-is-bounded pins the limit in time of the flush's wait for a full ring (Huly QB-1370): where a yield costs a time
+# slice, a pass makes one, 66 attempts, not 448 of them, and a pass that no longer waits, its core having work of its own, still
+# makes one. On POSIX the executable defines the sched_yield() that qb-core calls, which a shared qb-core on Mach-O does not
+# bind to.
+if(NOT (APPLE AND QB_BUILD_SHARED_LIBS))
+    qb_add_test(MODULE qb-core TIER system NAME flush-wait-is-bounded SOURCES concurrency/flush-wait-is-bounded.cpp DEPENDS ${PROJECT_NAME} LABELS requires-multicore)
+endif()
 # engine-restart-faults and engine-restart-mailboxes pin that an engine started after another one in the same process
 # builds its per-core buffers in memory its predecessor left faulted (Huly QB-1012): the router's tables, the actor
 # registry, the kill queues and the broadcast snapshot of a 40 000-actor core in the first, re-faulted by every engine

@@ -27,6 +27,7 @@
 #include <climits>
 #include <cstddef>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <new>
 #include <ostream>
@@ -513,9 +514,14 @@ VirtualCore::__receive__() {
 //   [0, SPIN_THRESHOLD)   pure spin + `qb::spin_loop_pause()` (CPU hint — no
 //                         scheduler involvement, minimal latency)
 //   [SPIN_THRESHOLD, YIELD_THRESHOLD) `std::this_thread::yield()` — give the
-//                         OS a chance to run the peer consumer
+//                         OS a chance to run the peer consumer, for `kFlushYieldTime` at most:
+//                         on a host with every CPU taken, one yield is a time slice
 //   >= YIELD_THRESHOLD    partial bail: wake the destination's mailbox and
 //                         return to the workflow loop.
+//
+// A destination that has STOPPED is never waited for (Huly QB-1370): it drains nothing any more, so
+// what is queued for it once its ring is full is discarded, `peer_stopped` dead letters
+// (`__discard_rest__`).
 //
 // Non-QoS events (`event.state.bits.qos == 0`) preserve their original
 // best-effort semantics: a single `try_send` attempt, then drop on failure.
@@ -527,6 +533,10 @@ namespace {
 constexpr std::uint32_t kFlushSpinAttempts  = 64;  // `spin_loop_pause` phase.
 constexpr std::uint32_t kFlushYieldAttempts = 512; // total budget per event.
 static_assert(kFlushSpinAttempts < kFlushYieldAttempts, "spin phase must precede yield phase");
+// The longest the yield phase lasts (Huly QB-1370); the clock is read after each yield whose retry fails. On a quiet host the
+// attempts end it first: the 448 yields take ~0.1 ms, on Windows as on Linux. With every CPU taken a yield can cost this core a
+// whole time slice: the phase ends there, after the one yield that a peer sharing this CPU needs, not 448 slices later.
+constexpr qb::duration kFlushYieldTime = std::chrono::milliseconds{1};
 // Longest run of whole events `__flush_all__` publishes with ONE ring write (buckets, i.e.
 // cache lines). The run is what amortises the per-publish costs — the release store of the
 // ring's write index, the consumer's re-read of that line, the notify fence — and its cap is
@@ -542,6 +552,14 @@ constexpr std::size_t kFlushRunBuckets = 256;
 // own core's workers between two drains -- is given to show it is alive, and what a peer held for
 // milliseconds in one handler (savina/barber's factory) costs this core once per such episode.
 constexpr std::uint8_t kFlushStallRefusals = 2;
+// Beside that count in `_peer_stalls` (Huly QB-1370): the last wait for that peer was ended by the clock, not by its attempts.
+// A yield costs this core a time slice then, so another thread wants its CPU, and that thread may be the peer.
+constexpr std::uint8_t kWaitTimedOut = 0x80;
+// What `_peer_stalls` holds of a peer that has stopped, above anything a running one's can be (`__discard_rest__`).
+constexpr std::uint8_t kPeerStopped = std::numeric_limits<std::uint8_t>::max();
+static_assert((kWaitTimedOut | kFlushStallRefusals) < kPeerStopped && !(kWaitTimedOut & kFlushStallRefusals));
+// How many events a pass discards for a stopped peer between two reads of the clock.
+constexpr std::uint32_t kDiscardsPerClock = 64;
 // The idle poll's pacing floor (Huly QB-251): the least interval, in nanoseconds, between two ordered
 // counter reads of a spinning core's idle passes (`VirtualCore::__pace__`). 0, the value QB-251 measured on
 // both hosts, is one ordered read per idle pass and no re-read, ~11 ns on an i9-12900K P-core: the bare
@@ -574,8 +592,8 @@ VirtualCore::__flush_pipes__() noexcept {
         // One segment at a time: `front()` is the head segment's live range, and no event
         // straddles two segments, so a run never has to. A segment fully published is popped
         // (back to the pool); a partial bail consumes up to the event that would not go.
-        bool partial = false, discard = false;
-        while (!partial && !discard && !pipe.empty()) {
+        auto left = Refusal::settled; // what is left of this pipe, once the walk stops short of its end
+        while (left == Refusal::settled && !pipe.empty()) {
             auto const  seg = pipe.front();
             auto       *cur = seg.data();
             auto *const end = cur + seg.size();
@@ -641,10 +659,10 @@ VirtualCore::__flush_pipes__() noexcept {
                     // no longer be walked and the remaining events cannot even be identified to
                     // dispose them. Only reachable by overflowing `bucket_size`'s uint16 via a
                     // >= 65536-bucket `allocated_push`. Discard what is left of this pipe
-                    // (`discard` makes the trailing `pipe.reset()` free every segment).
+                    // (`__discard_rest__` frees every segment).
                     QB_LOG_CRIT(*this << " outbound pipe to core(" << pipe_idx << ") holds a zero-width event (bucket_size overflowed); "
                                       << "discarding the rest of the pipe");
-                    discard = true;
+                    left = Refusal::discard;
                     break;
                 }
                 if (unlikely(event.bucket_size > kMaxDeliverableBuckets)) {
@@ -659,8 +677,8 @@ VirtualCore::__flush_pipes__() noexcept {
                     continue;
                 }
 
-                // The ring is full: backpressure. The cold half of this function -- the count, the QoS-0
-                // drop, the stall test, the bounded backoff and the two partial bails -- is `__refused__`,
+                // The ring is full: backpressure. The cold half of this function -- the count, the stopped core, the
+                // QoS-0 drop, the stall test, the bounded backoff and the two partial bails -- is `__refused__`,
                 // out of line at the end of this file (Huly QB-979). What that does NOT buy is the
                 // compiler's schedule of the run-gathering loop above as it was before the rule: g++
                 // and MSVC redo it whenever this function changes, however cold the change, and
@@ -668,12 +686,11 @@ VirtualCore::__flush_pipes__() noexcept {
                 // for it on g++ (forty interleaved launches; the same with the branch inline, and worse,
                 // +6.5 %, with the loop in a function of its own, which pays a call per run). Size,
                 // member layout and alignment were excluded by their own controls; Windows is level
-                // (qb-vs-others docs/TUNING.md 21.8). `true` gives the pass back with the event still
-                // at the head of its pipe.
-                if (__refused__(event, pipe_idx)) {
-                    partial = true;
+                // (qb-vs-others docs/TUNING.md 21.8). `kept` gives the pass back with the event still
+                // at the head of its pipe; so does `discard`, and `__discard_rest__` takes it from there.
+                left = __refused__(event, pipe_idx);
+                if (left != Refusal::settled)
                     break;
-                }
                 cur += event.bucket_size;
             }
 
@@ -683,8 +700,8 @@ VirtualCore::__flush_pipes__() noexcept {
             pipe.consume_front(static_cast<std::size_t>(cur - seg.data()));
         }
 
-        if (discard)
-            pipe.reset();
+        if (unlikely(left == Refusal::discard))
+            __discard_rest__(pipe_idx);
 
         ++pipe_idx;
     }
@@ -1215,7 +1232,9 @@ VirtualCore::__workflow_loop__() {
     // destination core has published its "stopped" flag — it has left its own workflow and
     // will never drain its mailbox again, so that residue can never be delivered; we dispose
     // it (the events were never sent, so neither this core nor any peer would otherwise free
-    // a non-trivial QoS-2 payload) and drop it. A pipe to a still-live, merely backpressured
+    // a non-trivial QoS-2 payload) and drop it: in the flush once that core's ring is full, and
+    // below for what the flush left, or for a peer that stopped since. A pipe to a still-live,
+    // merely backpressured
     // peer is retried, never dropped — that peer's __receive__ keeps making room, so the loop
     // makes progress and ends when our outbound is empty or every remaining target has gone.
     for (;;) {
@@ -2257,21 +2276,22 @@ VirtualCore::__has_inbound_work__() const noexcept {
 // of the file for the layout reason above (what that does and does not buy the hot loop is said at its
 // call site). `event` is the head of
 // the pipe to `pipe_idx`'s core, whose ring `try_send` has just refused; the two undeliverable shapes
-// were taken out by the caller. Returns true when the pass must be given back with the event still at
-// the head of its pipe (a partial flush), false when the event was published or dropped and the walk
-// moves past it.
-bool
+// were taken out by the caller. `Refusal` (VirtualCore.h) says what the walk does next.
+VirtualCore::Refusal
 VirtualCore::__refused__(Event &event, std::size_t const pipe_idx) noexcept {
     // From here the destination's mailbox is full: backpressure, counted for
     // `Actor::getCoreStats()` once per failed attempt (Huly QB-162).
     ++_nb_send_blocked;
+    // Nobody reads a stopped core's ring any more: what is queued for it is discarded (Huly QB-1370).
+    if (_engine.is_core_stopped(static_cast<CoreId>(pipe_idx)))
+        return Refusal::discard;
     if (!event.state.bits.qos) {
         // Best-effort event: dropped on backpressure (preserves the
         // original fire-and-forget semantics for QoS-0 events such as
         // metrics or heartbeats). Counted as dropped, not as sent: it
         // was counted "sent" until 3.3, which made the two read the same.
         ++_nb_event_dropped;
-        return false;
+        return Refusal::settled;
     }
 
     // QoS-guaranteed event. Only the peer's own receive pass frees its ring, and what
@@ -2301,38 +2321,60 @@ VirtualCore::__refused__(Event &event, std::size_t const pipe_idx) noexcept {
     //     alone; 46 % with a stall called on the first unmoved refusal). A stall is
     //     called on the `kFlushStallRefusals`-th refusal in a row that finds the index
     //     unmoved; the refusals before it run the whole budget, the first of an episode
-    //     always (there is nothing to compare with yet).
+    //     always (there is nothing to compare with yet). Such a pass yields first when the
+    //     last wait for this peer was ended by the clock (Huly QB-1370): the thread that wants
+    //     this CPU may be the peer, whose ring to empty is what this core needs, and inbound
+    //     work that never ends would keep the CPU from it until this core's slice is over.
     //   * nothing else to do -- the bounded backoff: a spin that re-tries at the ring's
     //     latency, then yields that give the CPU to a peer that may share it. A core with
     //     nothing to do has nothing better to spend the time on, and the yield phase is
-    //     what keeps an oversubscribed pair out of a livelock.
+    //     what keeps an oversubscribed pair out of a livelock. It has a limit in time too
+    //     (Huly QB-1370): with every CPU taken, one yield is a time slice, and the timers
+    //     and messages of this core wait as long.
     //
     // Ticks (`_callback_list`) are not inbound work, on purpose: a ticking producer that
     // floods a slower peer keeps the throttle the backoff gives it.
     auto &peer_ring = _engine.getMailBox(event.dest.index()).ringOf(_resolved_index);
+    auto &stalls    = _peer_stalls[pipe_idx];
+    int   in_a_row  = 0;
     {
-        const std::size_t seen    = peer_ring.producer_seen_read_index();
-        const bool        unmoved = seen == _peer_seen_read[pipe_idx];
+        const std::size_t seen = peer_ring.producer_seen_read_index();
+        if (seen == _peer_seen_read[pipe_idx]) // unmoved
+            in_a_row = std::min((stalls & ~kWaitTimedOut) + 1, int{kFlushStallRefusals});
         _peer_seen_read[pipe_idx] = seen;
-        std::uint8_t &stalls      = _peer_stalls[pipe_idx];
-        stalls                    = unmoved ? static_cast<std::uint8_t>(stalls == 255 ? 255 : stalls + 1) : 0;
-        if (stalls >= kFlushStallRefusals && __has_inbound_work__()) {
+        if (in_a_row == kFlushStallRefusals && __has_inbound_work__()) {
+            const int timed_out = stalls & kWaitTimedOut; // kept: this pass does not wait
+            stalls              = static_cast<std::uint8_t>(in_a_row | timed_out);
             _engine.getMailBox(event.dest.index()).notify();
-            return true;
+            if (timed_out)
+                std::this_thread::yield();
+            return Refusal::kept;
         }
     }
+    stalls = static_cast<std::uint8_t>(in_a_row);
 
-    // Bounded backoff.
+    // Bounded backoff. Before each yield: has the peer stopped meanwhile -- the next pass discards --, and is the phase's
+    // time spent?
+    qb::mono_time yields_began;
     for (std::uint32_t attempt = 1; attempt <= kFlushYieldAttempts; ++attempt) {
         if (try_send(event)) {
             ++_metrics._nb_event_sent;
             _metrics._nb_bucket_sent += event.bucket_size;
-            return false;
+            return Refusal::settled;
         }
         ++_nb_send_blocked;
         if (attempt < kFlushSpinAttempts) {
             qb::spin_loop_pause();
         } else {
+            if (_engine.is_core_stopped(static_cast<CoreId>(pipe_idx)))
+                break;
+            const auto now = qb::mono_now();
+            if (attempt == kFlushSpinAttempts) {
+                yields_began = now;
+            } else if (now - yields_began >= kFlushYieldTime) {
+                stalls = static_cast<std::uint8_t>(in_a_row | kWaitTimedOut);
+                break;
+            }
             std::this_thread::yield();
         }
     }
@@ -2344,7 +2386,66 @@ VirtualCore::__refused__(Event &event, std::size_t const pipe_idx) noexcept {
     // the last attempt refreshed.
     _peer_seen_read[pipe_idx] = peer_ring.producer_seen_read_index();
     _engine.getMailBox(event.dest.index()).notify();
-    return true;
+    return Refusal::kept;
+}
+
+// What is left of a pipe the flush will not send. Behind a zero-width event nothing can be walked: every segment is freed.
+//
+// Otherwise it is what is queued for a core that has STOPPED, whose full ring has refused the head (Huly QB-1370). Nobody
+// reads that ring any more, so each event is a `peer_stopped` dead letter now, destroyed here as
+// `__dispose_residual_to_stopped_cores__` does at this core's own end. Until 3.4 it waited there for this core's end, with
+// all that was queued behind it, and every pass waited for that ring. None but the head is offered to the ring: a run is
+// gathered for each attempt. The death watch's own events go unreported, as everywhere: a watch still open on that core is
+// answered by its stop (`__announce_stop__`).
+//
+// Two limits end the walk, and with it the pass's part of the pipe:
+//   * what the pipe held as it began. A letter's handler and an event's destructor are the program's: they may queue more for
+//     that same core, which the next pass meets;
+//   * `kFlushYieldTime`, unless more is left than the last walk it ended had left. A core that queues for a stopped one more
+//     than a walk of that length discards would hold more at each pass; it discards as much as it queues instead.
+//     `_peer_seen_read` keeps what was left, in buckets: the peer's index moves no more.
+// An event that no ring can take is left at the head of the pipe, for the flush to meet.
+void
+VirtualCore::__discard_rest__(std::size_t const pipe_idx) noexcept {
+    auto &pipe = _pipes[pipe_idx];
+    if (reinterpret_cast<Event const *>(pipe.front().data())->bucket_size == 0) {
+        pipe.reset();
+        return;
+    }
+    std::size_t &last_left = _peer_seen_read[pipe_idx];
+    if (_peer_stalls[pipe_idx] != kPeerStopped) {
+        _peer_stalls[pipe_idx] = kPeerStopped;
+        last_left              = SIZE_MAX;
+    }
+
+    auto          found = pipe.mark();
+    std::size_t   left  = pipe.size();
+    std::uint32_t met   = 0;
+    const auto    began = qb::mono_now();
+    for (auto seg = pipe.front(found); !seg.empty(); seg = pipe.front(found)) {
+        auto       *cur = seg.data();
+        auto *const end = cur + seg.size();
+        while (cur < end) {
+            auto             &event = *reinterpret_cast<Event *>(cur);
+            const std::size_t width = event.bucket_size; // before the event is destroyed
+            if (width == 0 || width > kMaxDeliverableBuckets
+                || (++met % kDiscardsPerClock == 0 && left <= last_left && qb::mono_now() - began >= kFlushYieldTime)) {
+                pipe.consume_front(static_cast<std::size_t>(cur - seg.data()));
+                last_left = left;
+                return;
+            }
+            if (event.state.bits.qos) {
+                __dead_letter__(event, DeadLetterReason::peer_stopped);
+                _router.dispose(event);
+            } else {
+                ++_nb_event_dropped; // best-effort, as `__refused__` drops it
+            }
+            cur += width;
+            left -= width;
+        }
+        pipe.pop_front(found);
+    }
+    last_left = SIZE_MAX;
 }
 
 // The push-family answers (Huly QB-976). reply() and forward() publish straight into another core's ring
