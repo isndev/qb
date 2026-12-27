@@ -2792,7 +2792,7 @@ public:
             const auto *child = server_connection(named);
             return child ? child->do_peer_endpoint(named, backend_hook{}) : std::nullopt;
         }
-        if (!_conn || connection_id != _connection_id || !ngtcp2_conn_get_handshake_completed(_conn))
+        if (!_conn || connection_id != _connection_id || !ngtcp2_conn_get_handshake_completed(_conn) || close_was_told())
             return std::nullopt;
         if (!_moves) // the handshake's address, which it proved; a server's for a client
             return _remote;
@@ -2814,6 +2814,15 @@ public:
     }
 
 private:
+    /// Whether a drain handed over the close of this connection. A client's is told by its own drain; a server's by its
+    /// listener's, which marks it there (`_close_listed`): asked before, each still knows its peer (Huly QB-1379).
+    [[nodiscard]] bool
+    close_was_told() const noexcept {
+        return _close_event_queued && std::none_of(_events.begin(), _events.end(), [](backend_event const &event) {
+                   return event.type == backend_event::kind::connection_closed;
+               });
+    }
+
     /// The addresses a peer has proven to receive at after the handshake's (`_remote`), the last ones: made by its first move,
     /// for `do_peer_endpoint()` (Huly QB-1379).
     struct proven_addresses {

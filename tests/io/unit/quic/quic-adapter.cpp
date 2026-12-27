@@ -14404,6 +14404,60 @@ TEST(QuicAdapterEndpoint, ThePeersAddressIsTheBackendsOnlyWhileTheTransportIsUp)
     EXPECT_EQ(raw->peer_calls, asked) << "the backend asked once the transport failed";
 }
 
+namespace quic_adapter_started_test {
+/// A client that asks for its peer's address in its connection's close.
+class AsksAtItsClose : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    int  closes   = 0;
+    bool answered = false;
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &) override {
+        ++closes;
+        answered |= peer_endpoint().has_value();
+    }
+};
+} // namespace quic_adapter_started_test
+
+/**
+ * @test A client tells no address once its close was told, whatever its backend still answers
+ * @brief Huly QB-1379: the backend of a client that closed, or that the peer closed, goes on answering for the connection it
+ *        had: the endpoint tells no address of it, from the handler of that close on. A backend given since is asked: started by
+ *        the program, or by the next `connect()`.
+ */
+TEST(QuicAdapterEndpoint, AClientTellsNoAddressOnceItsCloseWasTold) {
+    namespace t = quic_adapter_started_test;
+    for (const bool by_the_peer : {false, true}) {
+        SCOPED_TRACE(by_the_peer ? "the peer closes" : "the client closes");
+        const qb::io::endpoint address{"192.0.2.7", 4242};
+        FakeQuicBackend       *raw = nullptr;
+        t::AsksAtItsClose      client{make_fake(raw)};
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        raw->peer_answer       = address;
+        raw->close_like_native = true;
+        ASSERT_TRUE(client.peer_endpoint().has_value());
+        if (by_the_peer) {
+            t::queue_close_of(*raw, 0);
+            EXPECT_TRUE(client.peer_endpoint().has_value()) << "no address before the close was told";
+            client.poll();
+        } else
+            client.close();
+        ASSERT_EQ(client.closes, 1);
+        EXPECT_FALSE(client.answered) << "the address told in the close's own handler";
+        EXPECT_FALSE(client.peer_endpoint().has_value()) << "the address of a connection whose close was told";
+        FakeQuicBackend *next  = nullptr;
+        auto             given = make_fake(next);
+        t::start(*next);
+        next->peer_answer = address;
+        client.set_backend(std::move(given));
+        EXPECT_TRUE(client.peer_endpoint().has_value()) << "the backend the program started since was not asked";
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        EXPECT_TRUE(client.peer_endpoint().has_value()) << "the next connection's address";
+    }
+}
+
 /**
  * @test A backend that keeps the base's default tells no credit: the endpoint answers no value, not 0
  * @brief Huly QB-1284: 0 was one answer for two facts -- "none left" and "this backend does not tell" --, and a caller

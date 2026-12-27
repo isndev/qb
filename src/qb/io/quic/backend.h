@@ -135,8 +135,8 @@ public:
     }
 
     /// The named connection's peer: the address it has proven it receives at, by the handshake, then on the path in use once
-    /// that is validated (RFC 9000 section 9) -- never one a packet claims alone. No value: no such connection, or this
-    /// backend does not tell it (Huly QB-1379).
+    /// that is validated (RFC 9000 section 9) -- never one a packet claims alone. No value: no such connection, one whose close
+    /// a drain handed over, or this backend does not tell it (Huly QB-1379).
     /// Not virtual: a backend answers through `do_peer_endpoint()`.
     [[nodiscard]] std::optional<qb::io::endpoint>
     peer_endpoint(std::uint64_t connection_id) const noexcept {

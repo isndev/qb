@@ -1634,6 +1634,50 @@ TEST(QuicHandshakeNativeBackend, AResetOfAStreamTheBackendDoesNotHoldMarksNothin
     EXPECT_EQ(told, (std::vector<std::string>{"data:1", "close:1:whole"})) << "the peer's stream of a reset id was told otherwise";
 }
 
+/**
+ * @test The peer's address has no value once the connection's close was told, on either side, whichever closed
+ * @brief Huly QB-1379: between a close, its own or its peer's, and the drain of the events that tells it, each side still tells
+ *        the address; from that drain on, none does. A client told it for as long as its backend lived.
+ */
+TEST(QuicHandshakeNativeBackend, ThePeersAddressHasNoValueOnceTheCloseWasTold) {
+    namespace t = quic_handshake_stop_test;
+    ASSERT_TRUE(require_ssl_files());
+    for (const bool by_the_client : {true, false}) {
+        SCOPED_TRACE(by_the_client ? "the client closes" : "the server closes");
+        t::pair p;
+        ASSERT_TRUE(p.connect()) << "the two backends did not handshake";
+        const auto told_by = [](qb::io::quic::backend &side, std::uint64_t id) {
+            EXPECT_TRUE(side.peer_endpoint(id).has_value()) << "no address before the close was told";
+            bool told = false;
+            for (auto const &event : side.drain_events())
+                told |= event.type == qb::io::quic::backend_event::kind::connection_closed;
+            EXPECT_TRUE(told) << "the drain told no close";
+            EXPECT_FALSE(side.peer_endpoint(id).has_value()) << "the address of a connection whose close was told";
+            static_cast<void>(side.drain_events());
+            EXPECT_FALSE(side.peer_endpoint(id).has_value()) << "and at a drain later";
+        };
+        const auto the_client = [&] {
+            SCOPED_TRACE("the client is asked");
+            told_by(*p.client, 0);
+        };
+        const auto the_server = [&] {
+            SCOPED_TRACE("the server is asked");
+            told_by(*p.server, p.connection);
+        };
+        if (by_the_client) {
+            p.client->close(7, "done");
+            qb::io::test::deliver_quic_packets(*p.client, *p.server);
+            the_client();
+            the_server();
+        } else {
+            p.server->close_connection(p.connection, 7, "done");
+            qb::io::test::deliver_quic_packets(*p.server, *p.client);
+            the_server();
+            the_client();
+        }
+    }
+}
+
 namespace quic_handshake_order_test {
 
 /// A native server backend and `n` native clients, each from its own port, handshaken one after the other.
