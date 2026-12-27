@@ -2400,6 +2400,9 @@ TEST(SSLSocketLoopback, AClosedSocketLeavesItsSessionNoDescriptor) {
         client.set_insecure();
         const int began = client.n_connect_v4("127.0.0.1", listener.local_endpoint().port());
         ASSERT_TRUE(began == 0 || qb::io::socket::connect_in_progress(qb::io::socket::get_last_errno()));
+        // Connected first: under way, the read asks to be made again once the descriptor is writable, and answers -1.
+        ASSERT_GT(qb::io::socket::handle_write_ready(client.native_handle(), std::chrono::seconds{30}), 0)
+            << "the loopback connect did not complete";
         if (programs) {
             BIO *const own = BIO_new_socket(static_cast<int>(client.native_handle()), BIO_CLOSE);
             SSL_set_bio(client.ssl_handle(), own, own);
