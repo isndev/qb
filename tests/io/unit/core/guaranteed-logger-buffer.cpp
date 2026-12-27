@@ -641,7 +641,9 @@ TEST(GuaranteedLoggerBuffer, ARecordThatMeetsTheAllocationOfTheNextBufferWaitsFo
         std::thread filling([&] { queue.push(line(1)); });
         wait_until([&] { return held.reached.load(std::memory_order_acquire); });
 
-        std::atomic<int>  yields{0};
+#if !defined(_WIN32)
+        std::atomic<int> yields{0};
+#endif
         std::atomic<bool> pushed{false};
         std::thread       waiting([&] {
 #if !defined(_WIN32)
