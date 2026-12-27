@@ -2642,17 +2642,35 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         release_under_a_frame(self, std::move(session));
     }
 
-    /// A session just made, given its ids and its place in the registry (`emplace_indexed_()`, which takes the owner last,
-    /// once nothing may throw). When one of them throws -- no memory for the place -- the session is let go under a frame of
-    /// the endpoint, its destructor being the program's, and the exception goes on.
+    /// The session of a stream, given its ids: `StreamSession`'s constructor, then `assign_quic_ids()`, the program's own for a
+    /// session of a type of its own.
+    QB_GNU_ALWAYS_INLINE static std::shared_ptr<StreamSession>
+    make_(io_handler &self, stream_key const &key) {
+        const auto constructed = [&] {
+            if constexpr (std::is_constructible_v<StreamSession, Derived &, std::uint64_t>)
+                return std::make_shared<StreamSession>(static_cast<Derived &>(self), key.stream_id);
+            else if constexpr (std::is_constructible_v<StreamSession, Derived &>)
+                return std::make_shared<StreamSession>(static_cast<Derived &>(self));
+            else if constexpr (std::is_constructible_v<StreamSession, std::uint64_t>)
+                return std::make_shared<StreamSession>(key.stream_id);
+            else
+                return std::make_shared<StreamSession>();
+        };
+        std::shared_ptr<StreamSession> session = constructed();
+        if constexpr (!std::is_constructible_v<StreamSession, Derived &, std::uint64_t>
+                      && (std::is_constructible_v<StreamSession, Derived &> || !std::is_constructible_v<StreamSession, std::uint64_t>) )
+            assign_stream_id(*session, key.stream_id); // a constructor that took no id: the two forms of the four that assigned it
+        assign_quic_ids(*session, key.connection_id, key.stream_id);
+        return session;
+    }
+
+    /// A session just made, given its place in the registry (`emplace_indexed_()`, which takes the owner last, once nothing may
+    /// throw). When that throws -- no memory for the place -- the session is let go under a frame of the endpoint, its
+    /// destructor being the program's, and the exception goes on.
     template <typename Owner>
     QB_GNU_ALWAYS_INLINE static std::pair<typename session_map_t::iterator, bool>
     place_made_(io_handler &self, stream_key const &key, Owner &&session) {
         try {
-            if constexpr (!std::is_constructible_v<StreamSession, Derived &, std::uint64_t>
-                          && (std::is_constructible_v<StreamSession, Derived &> || !std::is_constructible_v<StreamSession, std::uint64_t>) )
-                assign_stream_id(*session, key.stream_id); // a constructor that took no id: the two forms of the four that assigned it
-            assign_quic_ids(*session, key.connection_id, key.stream_id);
             return emplace_indexed_(self, key, std::forward<Owner>(session));
         } catch (...) {
             let_go_unplaced_(self, session);
@@ -2696,23 +2714,16 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         // A session that cannot be made -- its constructor throws, no memory for it or for its place in the registry --
         // refuses its stream, as a creation hook that throws does: what it throws is contained here (Huly QB-1382).
         try {
-            std::shared_ptr<StreamSession> session = under_a_frame(self, [&] { // its constructor is the program's (Huly QB-1284)
-                if constexpr (std::is_constructible_v<StreamSession, Derived &, std::uint64_t>)
-                    return std::make_shared<StreamSession>(static_cast<Derived &>(self), stream_id);
-                else if constexpr (std::is_constructible_v<StreamSession, Derived &>)
-                    return std::make_shared<StreamSession>(static_cast<Derived &>(self));
-                else if constexpr (std::is_constructible_v<StreamSession, std::uint64_t>)
-                    return std::make_shared<StreamSession>(stream_id);
-                else
-                    return std::make_shared<StreamSession>();
-            });
-            // Its transport ended under its constructor, its stream closed whole there, or its connection did: nothing would
-            // tell it its end.
+            // Its constructor is the program's (Huly QB-1284), and so may be what takes its ids: both run before the checks below,
+            // and nothing of the program's between those and its registration (Huly QB-1382).
+            std::shared_ptr<StreamSession> session = under_a_frame(self, [&] { return make_(self, key); });
+            // Its transport ended under its making, its stream closed whole there, or its connection did: nothing would tell it
+            // its end.
             if (!marks() || making.forgotten() || (making.cleared() && marks.closed(connection_id))) [[unlikely]] {
                 let_go_unplaced_(self, session);
                 return making.forgotten() || marks.over() ? nobody.closed.owner : nobody.refused.owner;
             }
-            // Its constructor may have registered another session in the last place. One for the same stream has that place.
+            // Its making may have registered another session in the last place. One for the same stream has that place.
             const auto most = self._max_stream_sessions;
             if (most > 0 && self._sessions.size() >= most && !self._sessions.contains(key)) [[unlikely]] {
                 let_go_unplaced_(self, session);

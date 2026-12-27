@@ -21343,9 +21343,9 @@ TEST(QuicAdapterFacadeEnd, ASessionItsProgramOwnsTellsItsEndWhileItsFacadeLives)
 // =============================================================================
 
 namespace quic_adapter_unmade_test {
-/// Where the making of a session throws, or ends what it is made for: in its constructor, or in the creation hook, whose
-/// refusal is the reference.
-enum class place { constructor, hook };
+/// Where the making of a session throws, or ends what it is made for: in its constructor, where it is given its ids -- the
+/// program's own function, for a session of a type of its own --, or in the creation hook, whose refusal is the reference.
+enum class place { constructor, ids, hook };
 constexpr std::uint64_t      peer  = 42;
 inline int                   alive = 0;  ///< the sessions made and not destroyed
 inline std::function<void()> at_release; ///< run once, by the next session destroyed
@@ -21374,7 +21374,7 @@ struct Making {
     }
 };
 
-template <template <typename, typename> class Facade, bool Hooked>
+template <template <typename, typename> class Facade, bool Hooked, bool Own = false>
 class Host;
 
 /// A session that reads lines, made with its facade and its stream's id.
@@ -21403,13 +21403,79 @@ public:
     }
 };
 
-/// A facade that declares no creation hook.
+/// The same of a type of the program's own, on none of qb's bases: the registry gives it its ids through a function of the
+/// program's, which ends or refuses it.
 template <template <typename, typename> class Facade>
-class Host<Facade, false>
-    : public Facade<Host<Facade, false>, Session<Facade, false>>
+class OwnSession {
+    Host<Facade, false, true> &_host;
+    std::uint64_t              _connection_id = 0;
+    std::uint64_t              _stream_id;
+    std::string                _in;
+    qb::allocator::pipe<char>  _out;
+
+public:
+    OwnSession(Host<Facade, false, true> &host, std::uint64_t stream_id)
+        : _host(host)
+        , _stream_id(stream_id) {
+        ++alive;
+    }
+    ~OwnSession() {
+        --alive;
+        if (at_release)
+            std::exchange(at_release, nullptr)();
+    }
+    void
+    assign_quic_ids(std::uint64_t connection_id, std::uint64_t stream_id) {
+        _connection_id = connection_id;
+        _stream_id     = stream_id;
+        _host.run(place::ids, stream_id);
+    }
+    [[nodiscard]] std::uint64_t
+    id() const noexcept {
+        return _stream_id;
+    }
+    [[nodiscard]] std::uint64_t
+    connection_id() const noexcept {
+        return _connection_id;
+    }
+    bool
+    append(std::string_view data) {
+        _in += data;
+        return true;
+    }
+    bool
+    process() {
+        for (auto end = _in.find('\n'); end != std::string::npos; end = _in.find('\n')) {
+            _host.read.push_back(_in.substr(0, end));
+            _in.erase(0, end + 1);
+        }
+        return true;
+    }
+    [[nodiscard]] std::size_t
+    pendingRead() const noexcept {
+        return _in.size();
+    }
+    [[nodiscard]] std::size_t
+    pendingWrite() const noexcept {
+        return _out.size();
+    }
+    [[nodiscard]] qb::allocator::pipe<char> &
+    out() noexcept {
+        return _out;
+    }
+    void
+    dispose() noexcept {}
+};
+template <template <typename, typename> class Facade, bool Hooked, bool Own>
+using session_of = std::conditional_t<Own, OwnSession<Facade>, Session<Facade, Hooked>>;
+
+/// A facade that declares no creation hook.
+template <template <typename, typename> class Facade, bool Own>
+class Host<Facade, false, Own>
+    : public Facade<Host<Facade, false, Own>, session_of<Facade, false, Own>>
     , public Making {
 public:
-    using Facade<Host<Facade, false>, Session<Facade, false>>::Facade;
+    using Facade<Host<Facade, false, Own>, session_of<Facade, false, Own>>::Facade;
     void
     forget(qb::io::async::quic::event::stream_closed const &ev) {
         this->__forget_stream__(*this, ev, this->server_role());
@@ -21426,7 +21492,7 @@ public:
 
 /// A facade that declares one.
 template <template <typename, typename> class Facade>
-class Host<Facade, true>
+class Host<Facade, true, false>
     : public Facade<Host<Facade, true>, Session<Facade, true>>
     , public Making {
 public:
@@ -21447,15 +21513,15 @@ public:
 
 /// A facade over the fake backend, its peer connected. A reset tells no close, unless a case says so: what the backend had
 /// queued for the stream before the reset still comes.
-template <template <typename, typename> class Facade, bool Hooked>
+template <template <typename, typename> class Facade, bool Hooked, bool Own = false>
 struct Rig {
-    using host_type = Host<Facade, Hooked>;
-    static constexpr bool a_server =
-        std::is_same_v<Facade<host_type, Session<Facade, Hooked>>, qb::io::async::quic::server<host_type, Session<Facade, Hooked>>>;
-    FakeQuicBackend *raw = nullptr;
-    host_type        host{make_fake(raw)};
-    std::string      thrown;     ///< what a drain or a call of the case threw
-    std::size_t      queued = 0; ///< the bytes the peer sent
+    using host_type                = Host<Facade, Hooked, Own>;
+    using session_type             = session_of<Facade, Hooked, Own>;
+    static constexpr bool a_server = std::is_same_v<Facade<host_type, session_type>, qb::io::async::quic::server<host_type, session_type>>;
+    FakeQuicBackend      *raw      = nullptr;
+    host_type             host{make_fake(raw)};
+    std::string           thrown;     ///< what a drain or a call of the case threw
+    std::size_t           queued = 0; ///< the bytes the peer sent
 
     bool
     starts() {
@@ -21517,7 +21583,8 @@ struct Rig {
     }
 };
 
-/// One case under each making: a constructor, with no creation hook declared and with one, then that hook.
+/// One case under each making: a constructor, with no creation hook declared and with one, the program's function that takes the
+/// ids, then the creation hook.
 template <template <typename, typename> class Facade, typename Case>
 void
 under_each_making(Case const &run) {
@@ -21529,6 +21596,11 @@ under_each_making(Case const &run) {
     {
         SCOPED_TRACE("in the constructor, a creation hook declared");
         Rig<Facade, true> rig{place::constructor};
+        run(rig);
+    }
+    {
+        SCOPED_TRACE("where it is given its ids, a session of a type of the program's own");
+        Rig<Facade, false, true> rig{place::ids};
         run(rig);
     }
     {
@@ -21652,7 +21724,7 @@ a_session_installed_before_the_throw_ends() {
         rig.data(0, "one line in ");
         rig.data(0, "two parts\n");
         rig.drain();
-        EXPECT_EQ(rig.host.told_end, 1) << "the session installed was let go without a word";
+        EXPECT_EQ(rig.host.told_end, rig.host.at == place::ids ? 0 : 1) << "one of qb's was let go without a word";
         EXPECT_EQ(rig.seen(), "sessions tried 2, kept 0; read; resets 1 (stream 0, code 1); given back 22 of 22; stream 0 remembered; "
                               "nothing thrown");
     });
@@ -21706,6 +21778,7 @@ enum class ends {
     connection,
     endpoint,
     generation, ///< the endpoint closed, then started again: the session's stream was the other transport's
+    backend,    ///< the backend replaced: the session's stream was the other one's
     transport   ///< the class's own `fail_transport()`
 };
 /// Where the session is made.
@@ -21724,7 +21797,7 @@ enum class door {
 template <template <typename, typename> class Facade>
 void
 a_session_whose_making_ends_its_stream_is_not_kept() {
-    for (const auto what : {ends::stream, ends::connection, ends::endpoint, ends::generation, ends::transport})
+    for (const auto what : {ends::stream, ends::connection, ends::endpoint, ends::generation, ends::backend, ends::transport})
         for (const auto where : {door::opened, door::registered, door::fed, door::fed_in_a_call, door::started, door::received}) {
             SCOPED_TRACE("ends " + std::to_string(static_cast<int>(what)) + ", door " + std::to_string(static_cast<int>(where)));
             under_each_making<Facade>([&](auto &rig) {
@@ -21741,6 +21814,8 @@ a_session_whose_making_ends_its_stream_is_not_kept() {
                         rig.host.close_connection(peer);
                     else if (what == ends::transport)
                         rig.host.fail();
+                    else if (what == ends::backend)
+                        rig.host.set_backend(make_fake(rig.raw));
                     else {
                         rig.host.close();
                         if (what == ends::generation) {
@@ -21768,8 +21843,9 @@ a_session_whose_making_ends_its_stream_is_not_kept() {
                 rig.drain();
                 EXPECT_EQ(rig.host.tried, 1);
                 const bool drained = where == door::started || where == door::received;
-                const bool served  = what == ends::transport ? rig.host.at == place::hook : drained && what != ends::generation;
-                const bool asked   = where == door::opened || where == door::registered;
+                const bool served =
+                    what == ends::transport ? rig.host.at == place::hook : drained && what != ends::generation && what != ends::backend;
+                const bool asked = where == door::opened || where == door::registered;
                 EXPECT_EQ(given, served && asked) << "a session no close will ever be told to";
                 EXPECT_EQ(rig.host.session_count(), 0u) << "the session of a stream that ended, or of another transport";
                 EXPECT_EQ(alive, 0);
@@ -21856,7 +21932,7 @@ a_closed_client_opens_on_the_backend_given() {
                 };
                 void const *session = nullptr;
                 rig.calls([&] { session = rig.host.open_bidirectional_stream_session(); });
-                const bool kept = rig.host.at == place::constructor && !fails;
+                const bool kept = rig.host.at != place::hook && !fails;
                 EXPECT_EQ(rig.raw->open_bidi_calls, 1);
                 EXPECT_EQ(session != nullptr, kept);
                 EXPECT_EQ(rig.host.session_count(), kept ? 1u : 0u);
@@ -21880,8 +21956,8 @@ the_one_place_is_taken_once() {
         };
         rig.data(0, "one line\n");
         rig.drain();
-        // Under a constructor the other session takes the place first; under the creation hook the first one has it.
-        const bool first = rig.host.at == place::constructor;
+        // The other session takes the place first, but under the creation hook: the first one has it there.
+        const bool first = rig.host.at != place::hook;
         EXPECT_EQ(inner != nullptr, first);
         EXPECT_NE(rig.host.stream_session(peer, rig.stream(first ? 1 : 0)), nullptr);
         EXPECT_EQ(rig.seen(), first ? "sessions tried 2, kept 1; read; resets 1 (stream 0, code 1); given back 9 of 9; stream 0 "
