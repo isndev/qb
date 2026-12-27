@@ -141,14 +141,12 @@ public:
     }
 };
 
-/// An address of this host whose connect every system answers with a reset: its port was free a moment ago. One that a
-/// socket holds without listening will not do: macOS answers nothing there, and the connect meets its deadline.
+/// An address of this host whose connect every system answers with a reset: its port is a reserved one, which the system hands
+/// to no socket that asks for any. One that a socket holds without listening will not do: macOS answers nothing there, and
+/// the connect meets its deadline.
 [[nodiscard]] qb::io::endpoint
 nobody_listens() {
-    qb::io::socket once;
-    EXPECT_TRUE(once.open(AF_INET, SOCK_STREAM, 0));
-    EXPECT_EQ(once.bind("127.0.0.1", 0), 0);
-    return once.local_endpoint();
+    return qb::io::endpoint("127.0.0.1", 1);
 }
 
 /// What a connect of a socket to its own address is told: qb's refusal, or that of macOS, which makes no such connection
@@ -1050,10 +1048,8 @@ TEST(SocketRefusals, ARefusedTimedConnectIsToldRefused) {
  *        error is the connect's. It connects again on the same socket (Huly QB-1424).
  */
 TEST(SocketRefusals, AConnectThatFailsClosesTheDescriptorItOpened) {
-    qb::io::tcp::socket bound; // its port is taken, and nobody listens there
-    ASSERT_EQ(bound.bind(qb::io::endpoint("127.0.0.1", 0)), 0);
-    auto const            nobody = bound.local_endpoint();
-    qb::io::tcp::listener server;
+    qb::io::endpoint const nobody = nobody_listens();
+    qb::io::tcp::listener  server;
     ASSERT_EQ(server.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
 
     auto const closes = [&](char const *what, auto &&socket, auto const &connects) {

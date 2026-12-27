@@ -389,19 +389,9 @@ public:
     }
 };
 
-/// An address of this host where nothing listens, and nobody else can: a connect to it is refused.
-class Nobody {
-    qb::io::tcp::socket _holder;
-
-public:
-    Nobody() {
-        EXPECT_EQ(_holder.bind(qb::io::endpoint("127.0.0.1", 0)), 0);
-    }
-    [[nodiscard]] std::uint16_t
-    port() const {
-        return _holder.local_endpoint().port();
-    }
-};
+/// A loopback port nobody listens on, whose connect every system refuses: a reserved one, which the system hands to no socket
+/// that asks for any. One that a socket holds without listening will not do: macOS answers nothing there.
+constexpr std::uint16_t kRefusedPort = 1;
 
 /// Runs the loop one pass at a time until `seen`: what a pass leaves is asked before the next one, however late the host
 /// serves this thread -- a wait of 30 ms begun by one is not over yet.
@@ -1189,7 +1179,6 @@ TYPED_TEST_SUITE(AStreamObject, StreamKinds, ObjectName);
  */
 TYPED_TEST(AStreamObject, WhoseHandlerIsRefusedItsNextConnectionEndsOnce) {
     using object_t = typename TypeParam::object;
-    const Nobody nobody;
     for (const bool given : {false, true})
         for (const bool queued : {false, true}) {
             if (queued && object_t::reads_only)
@@ -1205,7 +1194,7 @@ TYPED_TEST(AStreamObject, WhoseHandlerIsRefusedItsNextConnectionEndsOnce) {
                     object.transport().close();
                     if (given)
                         successor.takes(number);
-                    EXPECT_NE(object.transport().connect_v4("127.0.0.1", nobody.port()), 0);
+                    EXPECT_NE(object.transport().connect_v4("127.0.0.1", kRefusedPort), 0);
                     EXPECT_FALSE(object.transport().is_open()) << "the refused connect left the descriptor it had opened";
                 };
                 object_t                                 object;
@@ -1698,7 +1687,6 @@ TYPED_TEST(ASession, WhoseServerClosesItsListeningSocketGoesOn) {
  *        is written on it, nor read from it.
  */
 TEST_F(ATlsSocket, WhoseNextConnectIsRefusedSpeaksForNoOtherConnection) {
-    const Nobody nobody;
     for (int tries = 0; tries < 16; ++tries) {
         Client                        client;
         Wire<qb::io::transport::stcp> wire;
@@ -1711,7 +1699,7 @@ TEST_F(ATlsSocket, WhoseNextConnectIsRefusedSpeaksForNoOtherConnection) {
             continue;
         ASSERT_EQ(client.transport().bind(qb::io::endpoint("127.0.0.1", 0)), 0);
         ASSERT_NE(client.transport().native_handle(), number);
-        EXPECT_NE(client.transport().connect_v4("127.0.0.1", nobody.port()), 0);
+        EXPECT_NE(client.transport().connect_v4("127.0.0.1", kRefusedPort), 0);
         EXPECT_TRUE(client.transport().is_open()) << "a descriptor the program opened is the program's";
         client.transport().set_nonblocking(true);
         EXPECT_LT(client.transport().write("never sent", 10), 0);
