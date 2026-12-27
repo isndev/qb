@@ -87,7 +87,7 @@ Re-route a received event to a new destination, reusing the event object. `forwa
 
 #### `getPipe(dest)`
 
-Return the [`Pipe`](#pipe-communication-channel-qbpipe) to a destination actor for lower-level sends — repeated pushes to one destination, or `Pipe::allocated_push()` for large events that benefit from a size hint. `getPipe(ActorId dest)` is declared in `src/qb/core/Actor.h`. See [Messaging](../4_qb_core/messaging.md).
+Return the [`Pipe`](#pipe-communication-channel-qbpipe) to a destination actor for lower-level sends — repeated pushes to one destination, or `Pipe::allocated_push()` for an event that carries raw bytes after the object. `getPipe(ActorId dest)` is declared in `src/qb/core/Actor.h`. See [Messaging](../4_qb_core/messaging.md).
 
 #### `ICallback`
 
@@ -95,7 +95,7 @@ See [Callback, actor](#callback-actor-qbicallback).
 
 #### `kill()`
 
-Flag an actor for termination. It sets `_alive = false` and asks the `VirtualCore` to retire the actor; the actor stops receiving new events but may still drain already-queued events, and `~Actor()` runs later under core control. Declared in `src/qb/core/Actor.h`. See [Core invariants](./core_invariants.md).
+Flag an actor for termination. `kill()` clears `_alive` immediately. The current handler finishes. The core disposes of queued events for the actor without calling its handlers and runs `~Actor()` later. See [Core invariants](./core_invariants.md).
 
 #### Mailbox
 
@@ -129,7 +129,7 @@ The primary way to send an event. `push<Event>(dest, args...)` is `noexcept`, gu
 
 #### `ActorHandle<T>` (`qb::ActorHandle`, alias `qb::RefActorHandle`)
 
-The phase-aware handle returned by [`addRefActor<T>()`](#addrefactort-addrefhandlet) for a [referenced actor](#referenced-actor). It caches the `ActorId` and resolves the live pointer on demand via `findActor<T>()`, so it never dangles: `get()` returns `nullptr` unless the actor is **active** (`is_active()`) — while Activating, after a failed init, or once it died. `operator->` and `operator*` require `ready()` and assert in debug when unavailable; dereferencing an unavailable handle is invalid (`Actor.h:2660-2674`). `ready()` / `co_await ready_async(ctx, timeout)` wait for an async-init child. It may only be dereferenced from the owning `VirtualCore`'s worker thread; cross-thread use is a logic error, asserted in debug builds. Declared in `src/qb/core/Actor.h`.
+The phase-aware handle returned by [`addRefActor<T>()`](#addrefactort-addrefhandlet) for a [referenced actor](#referenced-actor). It caches the `ActorId` and resolves the live pointer on demand via `findActor<T>()`, so it never dangles: `get()` returns `nullptr` unless the actor is **active** (`is_active()`) — while Activating, after a failed init, or once it died. `operator->` and `operator*` require `ready()` and assert in debug when unavailable; dereferencing an unavailable handle is invalid (`Actor.h:2660-2674`). `ready()` / `co_await ready_async(ctx, timeout)` wait for an async-init child. It may only be dereferenced from the owning `VirtualCore`'s worker thread; off a worker thread, `get()` returns `nullptr`. Debug builds assert on null dereference. They do not check thread ownership. Declared in `src/qb/core/Actor.h`.
 
 #### Referenced actor
 

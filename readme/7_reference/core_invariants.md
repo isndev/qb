@@ -35,7 +35,7 @@ The common unparked enqueue path uses SPSC atomics and fences without a mutex. W
 ### Steady state
 
 - Event handlers (`on(...)`), `on(qb::LoopEvent const&)`, `onInit()`, and any coroutine resumed inside the actor all execute on the owning core's worker thread. You may read and write `this` members without synchronization.
-- `on(qb::LoopEvent const&)` (from `qb::ICallback`) runs once per `VirtualCore` loop iteration, near the end of the iteration: the worker flushes its outbound pipes, drains its inbound mailbox, removes any actors killed during the drain, and only then dispatches callbacks (`src/qb/core/VirtualCore.cpp:1140-1166`). The `qb::LoopEvent` carries per-loop context (`now`, `iteration`). Events an `on(qb::LoopEvent const&)` pushes are therefore flushed at the start of the next iteration. It must be fast and non-blocking; blocking it stalls the entire core and every actor on it (`src/qb/core/ICallback.h:16-19`).
+- `on(qb::LoopEvent const&)` (from `qb::ICallback`) runs once per pass, after the flush and the drain. If any actor awaits removal after the drain, the core skips **all** ticks on that pass and reaps the killed actors (`src/qb/core/VirtualCore.cpp:1160-1166`). A tick receives `now` and `iteration`. Its cross-core pushes wait for the next flush. Keep ticks short. Blocking one stalls the entire core (`src/qb/core/ICallback.h:16-19`).
 - `Actor::time()` returns the `VirtualCore`'s cached nanosecond timestamp, refreshed once per loop iteration, so it is constant within a single handler or `on(qb::LoopEvent const&)` invocation (`src/qb/core/Actor.h:810-828`). For a continuously updating value use `qb::unix_nanos(qb::wall_now())` from `<qb/system/time.h>`.
 - `Actor::_alive` is a plain `bool`, not an atomic, by design: it is single-writer / single-reader, always touched on the one owning thread, because remote senders enqueue a `KillEvent` rather than flipping the flag (`src/qb/core/Actor.h:345`). External code **must not** read `_alive`. To test liveness of a referenced actor, dereference a `qb::RefActorHandle<T>` (below), which re-queries the owning core.
 
@@ -85,7 +85,7 @@ The common unparked enqueue path uses SPSC atomics and fences without a mutex. W
 - `reply(event)` returns a received event to its source by swapping `dest` and `source` (`src/qb/core/Actor.cpp:860-866`). `forward(dest, event)` re-routes it to a new destination while **preserving the original source** (`src/qb/core/Actor.cpp:869-877`).
 - Both reuse the received event object, so the `on()` handler must take the event by non-const reference. After the call the event is consumed and must not be touched again.
 - Broadcast events cannot be replied to or forwarded; the attempt is logged and dropped (`src/qb/core/Actor.cpp:861-864`, `src/qb/core/Actor.cpp:872-875`).
-- Both are `send`-family, eager and unordered: cross-core the answer is published at once and precedes the handler's earlier pushes to the same actor. `push_reply(event)` / `push_forward(dest, event)` are the same answers through `push` — FIFO with everything this actor pushed to that destination, delivered at the end of the pass — with the same reuse, guard and consumption rules.
+- Across cores, `reply` and `forward` try the ring immediately. They can overtake earlier pushes. If the ring is full, the answer joins the pipe. Use `push_reply(event)` or `push_forward(dest, event)` to keep FIFO order with earlier pushes to that destination. For a cross-core answer queued during the drain, the first flush attempt comes on the next pass.
 
 ### Events must be trivially relocatable
 
@@ -98,7 +98,7 @@ The requirement is **not** scoped to cross-core delivery. Two independent reloca
 
 (Until 3.2 there was a third — the contiguous pipe `memcpy`d what it held on growth and `memmove`d it on compaction, on the sending core's own events too. The segmented pipe never moves an event, but the two above keep the requirement exactly as it was.)
 
-The debug-only scan in `SharedCoreCommunication::send` (`src/qb/core/Main.cpp:259-301`) catches the common case but is not a proof of absence: it runs **only** on the cross-core hop, and it searches for a word addressing the event's *current* bytes, so a self-pointer that an earlier pipe growth already left dangling now points at the old buffer and is outside the scanned range. It is compiled out under `NDEBUG`.
+The debug-only scan in `SharedCoreCommunication::send` (`src/qb/core/Main.cpp:259-301`) catches the common case but is not a proof of absence: it runs **only** on the cross-core hop, and it searches for a word addressing the event's *current* bytes, so a self-pointer left dangling by an earlier `reply` or `forward` points at the old bytes and is outside the scanned range. It is compiled out under `NDEBUG`.
 
 ### noexcept on the message path
 
@@ -106,17 +106,18 @@ The debug-only scan in `SharedCoreCommunication::send` (`src/qb/core/Main.cpp:25
 
 ### Bounded inter-core flush (no cross-core deadlock)
 
-`VirtualCore::__flush_all__` scans the peer pipes inline and enters `__flush_pipes__`, the drain of outbound pipes into peer mailboxes, once one of them holds events (`src/qb/core/VirtualCore.cpp:578-579`). A failed `try_send` falls into one of four cases, tested in this order:
+`VirtualCore::__flush_all__` scans the peer pipes inline and enters `__flush_pipes__`, the drain of outbound pipes into peer mailboxes, once one of them holds events (`src/qb/core/VirtualCore.cpp:578-579`). A failed `try_send` falls into one of five cases, tested in this order:
 
-- **Permanently unsendable — not backpressure.** An event wider than the peer's ring (`bucket_size > kMaxDeliverableBuckets`) can never be enqueued, because the ring enqueue is all-or-nothing: no amount of draining helps, and retrying would hold the whole FIFO pipe hostage behind it. The flush logs at `LOG_CRIT`, reports an `oversize` dead letter, **disposes** the event (its destructor runs) and skips it; what is queued behind it goes with the next pass, so a program that answers the letter with another such event does not hold this one (Huly QB-1375) (`src/qb/core/VirtualCore.cpp:668-681`). A malformed `bucket_size == 0` — reachable only by overflowing that `uint16_t` field — cannot even be stepped over, so the rest of that pipe is discarded instead (`src/qb/core/VirtualCore.cpp:656-665`). Separating these two shapes from genuine backpressure is what keeps the flush terminating.
-- **An event for a core that has stopped**: nothing will read that core's mailbox again, so what is queued for it is disposed and reported as `peer_stopped` dead letters, whether this core still runs or shuts down (Huly QB-1370); a best-effort event is dropped as below. A pass discards what it found queued for that core at that refusal, and gives up after `kFlushYieldTime` (1 ms) unless more is left than the last pass so ended had left; the rest, and what the program queues for it meanwhile, waits for the next pass (`src/qb/core/VirtualCore.cpp:2413-2453`).
+- **Zero width.** With `bucket_size == 0`, the core cannot find the next event. It discards the rest of the pipe (`src/qb/core/VirtualCore.cpp:657-667`).
+- **Oversize.** An event wider than `kMaxDeliverableBuckets` cannot fit in the ring. The core logs the failure, reports an `oversize` dead letter and disposes of the event. What is queued behind it goes with the next pass (`src/qb/core/VirtualCore.cpp:668-682`).
+- **Stopped destination.** Nothing reads that core's mailbox any more. What is queued for it is disposed and reported as `peer_stopped` dead letters, whether this core still runs or shuts down; a best-effort event is dropped as below. A pass discards what the pipe held at that refusal. It gives up after `kFlushYieldTime` (1 ms) unless more is left than the last pass so ended had left. The rest, and what the program queues for that core meanwhile, waits for the next pass (`src/qb/core/VirtualCore.cpp:2413-2453`).
 - **Best-effort events** (`event.state.bits.qos == 0`): a single `try_send` attempt, then dropped on failure — and dropped *without* being disposed, which is exactly why `routing_safe_type_id` `static_assert`s that an `EventQOS0`-derived event is trivially destructible.
 - **QoS-guaranteed events**: a partial flush at once when the peer is stalled — its consumer index, as this core's producer ring last saw it, unmoved over `kFlushStallRefusals = 2` refusals in a row (`src/qb/core/VirtualCore.cpp:547-554`) — and the core has inbound work of its own — a peer's ring into it holds events, its self pipe holds the last pass's same-core pushes, or its io loop has something to deliver (`src/qb/core/VirtualCore.cpp:2341-2357`, Huly QB-979) — and otherwise a bounded spin-then-yield backoff before the partial flush, with tunables `kFlushSpinAttempts = 64` and `kFlushYieldAttempts = 512` (`src/qb/core/VirtualCore.cpp:533-534`):
-  - attempts `[0, 64)` — `qb::spin_loop_pause()` (CPU hint, no scheduler involvement);
-  - attempts `[64, 512)` — `std::this_thread::yield()` (give the peer consumer a slot), for `kFlushYieldTime` (1 ms, `src/qb/core/VirtualCore.cpp:539`) at most: with every CPU taken, one yield can be a whole time slice (Huly QB-1370);
-  - at `512`, or once that time is spent — partial flush: keep the unsent tail in the pipe, notify the peer, and return to the workflow. After a backoff that its time ended, a partial flush taken at once yields one time first: the peer may be the thread that waits for this CPU.
+  - After failed retries 1 through 63, the core calls `qb::spin_loop_pause()`.
+  - After failed retries 64 through 512, it calls `std::this_thread::yield()`. The yields end after `kFlushYieldTime` (1 ms, `src/qb/core/VirtualCore.cpp:539`): with every CPU taken, one yield can be a whole time slice.
+  - If all retries fail, or that time is spent, it keeps the unsent tail in order and notifies the peer (`src/qb/core/VirtualCore.cpp:2360-2394`). After a backoff that its time ended, a partial flush taken at once yields one time first: the peer may be the thread that waits for this CPU.
 
-Termination is guaranteed in bounded time: after a partial flush the workflow drains its own mailbox, which frees space for peers, whose next `try_send` then succeeds. The design admits no cross-core deadlock and no starvation.
+A partial flush lets the core drain its own mailbox. This frees room for peers even if the destination still has no space.
 
 ## Coroutines inside actors
 
@@ -145,14 +146,14 @@ Termination is guaranteed in bounded time: after a partial flush the workflow dr
 | Service-id registration | `ServiceIndex` once initialised, else a per-tag atomic slot (release/acquire) + registry mutex | one-time cross-thread publish; refused while a core is alive (`src/qb/core/VirtualCore.h:1617-1627`) |
 | Inter-core mailbox | lock-free MPSC ring buffer | own internal acquire/release (see [concurrency primitives](../0_foundations/concurrency_primitives.md)) |
 
-There is no `std::mutex` on the message path. The only locks in `qb-core` guard the one-time service-id map (static-init only) and the mailbox condition variable used when a core parks while truly idle at non-zero latency.
+A producer that sees a polling core skips the mailbox mutex. If the consumer announces a park, the producer takes the mutex to check how to wake it. It wakes the I/O loop or signals the condition variable.
 
 ## Pitfalls
 
 - **Touching another actor's state directly.** Calling a public method via `handle->` bypasses the mailbox and the actor model's guarantees. It is safe only when `handle.ready()` (the actor is active); on a non-ready handle `get()` returns `nullptr`, while `operator->` asserts in debug (`Actor.h:2660-2665`). Prefer sending an event to `handle.id()`.
 - **Reading `_alive` from outside the owning thread.** It is not atomic; a cross-thread read is a data race (`src/qb/core/Actor.h:345`). Use `qb::ActorHandle<T>` (alias `RefActorHandle<T>`).
 - **Capturing `this` (or any member by reference) into a `spawn_detached` coroutine.** The actor can die while the coroutine is suspended (`src/qb/core/Actor.h:1469-1475`). Capture by value; reach the actor only through `CoroContext`.
-- **Blocking the worker thread.** `std::this_thread::sleep_for`, a heavy syscall, or a long computation in a handler or `on(qb::LoopEvent const&)` stalls every actor on the core (`src/qb/core/ICallback.h:16-19`). Offload to a coroutine or a dedicated I/O actor.
+- **Blocking the worker thread.** `std::this_thread::sleep_for`, a heavy syscall, or a long computation in a handler or `on(qb::LoopEvent const&)` stalls every actor on the core (`src/qb/core/ICallback.h:16-19`). A coroutine started with `spawn` runs on that same thread. In the coroutine, use `co_await ctx.offload(fn, copied_values...)` to run blocking work on the pool. You can also give the work to an actor on a dedicated core.
 - **Letting an event constructor throw under load.** The `noexcept` message path terminates the process on a thrown exception (`src/qb/core/Pipe.h:148-160`). Keep events small and allocation-light.
 - **Using `send()` for ordered work.** `send()` is unordered (`src/qb/core/VirtualCore.h:1349-1376`). The EventQOS0 path requires trivial destructibility at compile time (`src/qb/core/VirtualCore.h:1334-1337`). When ordering matters, use `push()`.
 - **Persisting `type_id<T>()`.** It is process-local and not stable across runs.
