@@ -35,7 +35,7 @@ jobs:
           }
           $t = 'qb-io-test-unit-scheduler-lifecycle'
           $red = 0
-          foreach ($rev in '686c87993ad6ed5c38f582349e622e0087721415', '${{ github.sha }}') {
+          foreach ($rev in '${{ github.sha }}') {
             git checkout --quiet --force $rev; git submodule update --quiet --init --recursive
             "== qb $(git rev-parse --short HEAD)"
             cmake -S . -B build/t -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type }} -DCMAKE_CXX_STANDARD=20 -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DQB_WITH_SSL=OFF -DQB_WITH_QUIC=OFF -DQB_WITH_COMPRESSION=OFF -DQB_INSTALL=OFF -DQB_BUILD_TESTS=ON -DQB_BUILD_BENCHMARKS=OFF -DQB_BUILD_EXAMPLES=OFF *> cfg.log
