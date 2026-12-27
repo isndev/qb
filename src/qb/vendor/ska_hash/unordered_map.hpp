@@ -1008,7 +1008,7 @@ private:
                                     || std::is_same_v<decltype(hash_policy), power_of_two_hash_policy>;
         const size_t   had        = bucket_count();
         EntryPointer   lost       = nullptr;
-        if (slot_tells && slots < had) {
+        if (slots < had && slot_tells) {
             // several slots went to one: its chain is theirs, one after the other, the last entry moved first
             for (EntryPointer *slot = at;; --slot) {
                 EntryPointer &from  = fresh[slot_in_fewer(static_cast<size_t>(slot - entries), had, slots)];
