@@ -123,7 +123,7 @@ policy.
   `set_max_read_buffer_size()` on a session did not compile. The four are public now, on a server's session and on a
   standalone client, over TCP or TLS. `publish()` enforces the write cap (`QB_MAX_WRITE_BUFFER_SIZE` by default) and
   disconnects past it, with `disconnect_reason::buffer_overflow`. A cap below what is already queued disconnects at the
-  next `publish()`. The read cap is `QB_MAX_READ_BUFFER_SIZE` by default, 200 MB, and applies from the next read. Once
+  next `publish()`. The read cap is `QB_MAX_READ_BUFFER_SIZE` by default, 200 MiB, and applies from the next read. Once
   the input buffer holds that much with no message consumed, the next read ends the session with
   `disconnect_reason::buffer_overflow`. A cap of 0 refuses every read. A member of the same name in your session hides
   them. Over a transport of your own that lacks one of the four, a session gets none of them, and `publish()` works as
@@ -2155,7 +2155,7 @@ policy.
   QB-86).** `read_all()` reads until a read returns nothing. A read the cap refuses returns neither nothing nor a
   failure, and `read_all()` took it for octets read: it read again, was refused again, and never returned -- the
   thread's loop stopped inside it, with every actor of that core. A watched file reached it by growing to within a
-  bucket of the cap (200 MB by default) with nothing its protocol frames, and so did an `async::file` given that much
+  bucket of the cap (200 MiB by default) with nothing its protocol frames, and so did an `async::file` given that much
   content its protocol does not frame. It answers -1 now, as for a read that fails: the watcher stops and the file is
   closed.
 
