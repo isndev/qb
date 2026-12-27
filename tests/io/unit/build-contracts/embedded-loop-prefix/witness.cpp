@@ -14,9 +14,8 @@
  * qb embeds its own fork of libev, and that copy used to keep libev's link names (`ev_run`,
  * `ev_loop_new`, ...). A program that also linked another libev -- a system one, or a library
  * that embeds one -- then had two definitions of each name, and the link line chose between them
- * without a word: measured on ld64, the foreign archive first made qb's loop call the foreign
- * `ev_default_loop`; both objects loaded refused the link with `duplicate symbol`. A real libev's
- * `struct ev_loop` is not qev's, so the first case is a memory corruption at the first `ev_run`.
+ * without a word, or the link failed. A real libev's `struct ev_loop` is not qev's, so the first
+ * case is a memory corruption at the first `ev_run`.
  *
  * The embedded copy now links as `qb_` + libev's name (`qb_ev_run`), the link name each declaration
  * of its `ev.h` carries; in a translation unit that includes qb, `ev_run` still SPELLS qb's
@@ -27,8 +26,8 @@
  *   - qb's loop runs a timer on qb's own copy and never calls the foreign one;
  *   - in this translation unit `ev_run` names a different function from the foreign `ev_run`.
  *
- * Without the renaming this target does not link: foreign-libev.cpp's object is loaded (the test
- * references its marker) beside qb's ev.o, and every linker refuses the second `ev_run`.
+ * Without the renaming foreign-libev.cpp's object, which the test loads by its marker, and qb's ev.o
+ * both define `ev_run`: the link fails, or, where the linker keeps one of them, these assertions do.
  */
 
 #include <atomic>

@@ -22,7 +22,7 @@
  * -- and which of the two it met: a write that took ALL of the
  * answer left nothing to watch for; one that took NONE of it left all of it queued, and the watch is asserted for it.
  *
- * What is held here, over TCP and -- as pins: `rearm_queued_output()` watched there already -- over TLS:
+ * What is held here, over TCP and over TLS, where `rearm_queued_output()` watches (3.4: 3.3.0 stalled there too):
  *  - a raw build past the socket's send buffer arrives whole, the peer only reading; the drain goes back to
  *    readability alone, one `eos`, and the session reads on;
  *  - the same with the session's reading SUSPENDED by the handler (`pause_reading()`): writability on, readability
@@ -535,8 +535,8 @@ TEST(RawOutputDrains, ARawBuildATransportTakesInPartsArrivesWholeOverTcp) {
 }
 
 #ifdef QB_HAS_SSL
-// Over TLS: a pin -- a TLS write pass that leaves output queued watched both directions already
-// (`rearm_queued_output()`), and one OpenSSL takes none of for a full socket watches writability by itself.
+// Over TLS: a write pass that leaves output queued watches both directions (`rearm_queued_output()`), and one OpenSSL
+// takes none of for a full socket watches writability by itself. On 3.3.0 the answer stopped at its first record.
 TEST(RawOutputDrains, ARawBuildPastTheSendBufferArrivesWholeOverTls) {
     expect_a_raw_build_past_the_send_buffer_arrives_whole<Session, transport::stcp, transport::saccept>(kAnswer, 0);
 }
@@ -583,7 +583,7 @@ TEST(RawOutputDrains, ARawBuildATransportTakesInPartsUnderASuspensionArrivesWhol
 }
 
 #ifdef QB_HAS_SSL
-// Over TLS: a pin.
+// Over TLS: `rearm_queued_output()` watches.
 TEST(RawOutputDrains, ARawBuildOfAHandlerThatSuspendsItsReadingArrivesWholeOverTls) {
     expect_a_raw_build_under_a_suspension_arrives_whole<Session, transport::stcp, transport::saccept>(kAnswer, 0);
 }
@@ -631,7 +631,7 @@ TEST(RawOutputDrains, ARawBuildIsDeliveredBeforeACloseItsHandlerAskedOverTcp) {
 }
 
 #ifdef QB_HAS_SSL
-// Over TLS: pins.
+// Over TLS: `rearm_queued_output()` watches.
 TEST(RawOutputDrains, ARawBuildIsDeliveredBeforeACloseAskedAtTheReadsEndOverTls) {
     expect_a_raw_build_is_delivered_before_the_close<Session, transport::stcp, transport::saccept>("raw-eof-close", kAnswer, 0);
 }
