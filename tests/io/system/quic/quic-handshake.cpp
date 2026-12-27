@@ -58,6 +58,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -80,6 +81,9 @@
 
 #ifdef QB_HAS_QUIC
 #include <ngtcp2/ngtcp2.h>
+#include <ngtcp2/ngtcp2_crypto.h>
+#include <ngtcp2/ngtcp2_crypto_ossl.h>
+#include <openssl/ssl.h>
 #endif
 #if !defined(_WIN32)
 #include <netinet/in.h>
@@ -4500,12 +4504,6 @@ TEST(QuicHandshakeCloseCode, ASharedAlpnNegotiatesAndTheConnectedEventsCarryIt) 
     EXPECT_EQ(qb::io::quic::test::received_close(*client), (std::pair<int, std::uint64_t>{t::kTransportClose, 0}))
         << "a close was received on a negotiated connection";
 }
-
-// Included here: the pages cite the lines above, which do not move.
-#include <cstring>
-#include <ngtcp2/ngtcp2_crypto.h>
-#include <ngtcp2/ngtcp2_crypto_ossl.h>
-#include <openssl/ssl.h>
 
 namespace quic_handshake_close_code_test {
 
