@@ -123,6 +123,7 @@
 #endif
 #if defined(__linux__)
 #include <linux/sockios.h> // SIOCOUTQ
+#include <sys/syscall.h>
 #endif
 
 #include <gtest/gtest.h>
@@ -179,6 +180,43 @@ struct socket_test_peer {
     }
 };
 } // namespace qb::io::udp
+#endif
+
+#if defined(QB_DATAGRAM_CASES) && QB_DATAGRAM_CASES == 1 && defined(__linux__)
+namespace datagram_own_errors_test {
+/// A receiver that reads one datagram at the very moment a send is refused with a would-block: after the system has
+/// refused it, before the sender has the answer. A thread would have to hit a window one system call wide.
+struct reads_at_a_refusal {
+    static inline int sender   = -1; ///< The next refused send of this socket; -1: none.
+    static inline int receiver = -1; ///< The socket that reads then.
+    static inline int taken    = 0;  ///< How many datagrams it read.
+
+    static void
+    refused() noexcept {
+        sender = -1;
+        char octets[8192];
+        taken += ::recv(receiver, octets, sizeof(octets), MSG_DONTWAIT) > 0 ? 1 : 0;
+    }
+};
+} // namespace datagram_own_errors_test
+
+extern "C" {
+/// A sanitizer's own `sendto()`, when the build has one: what it checks of a send, it still checks.
+ssize_t __interceptor_sendto(int, const void *, size_t, int, const sockaddr *, socklen_t) __attribute__((weak));
+
+/// The system call, for this binary: a refusal that a case waits for hands over to its receiver first.
+ssize_t
+sendto(int fd, const void *data, size_t size, int flags, const sockaddr *to, socklen_t length) {
+    const ssize_t sent  = __interceptor_sendto != nullptr ? __interceptor_sendto(fd, data, size, flags, to, length)
+                                                          : static_cast<ssize_t>(::syscall(SYS_sendto, fd, data, size, flags, to, length));
+    const int     error = errno;
+    if (sent < 0 && (error == EAGAIN || error == EWOULDBLOCK) && fd == datagram_own_errors_test::reads_at_a_refusal::sender) {
+        datagram_own_errors_test::reads_at_a_refusal::refused();
+        errno = error;
+    }
+    return sent;
+}
+}
 #endif
 
 #ifndef QB_DATAGRAM_CASES
@@ -4713,14 +4751,9 @@ TEST(UdpDatagramOwnErrors, AnAfUnixServerWhoseBufferAConnectedPeerHoldsWaitsWith
 // An answer the server's own buffer refuses is not dropped when a receiver reads a datagram before that refusal is told
 // apart. What is charged to the server falls as its peers read: one reading of it, taken after the refused send, read a
 // buffer a receiver had just read from as a destination's full queue, and dropped an answer for a peer that reads. Here
-// a thread reads one datagram from the hog 500 µs after the request whose answer the buffer refuses; nothing is
-// dropped, and every answer arrives. The window is a system call wide: the case is deterministic -- red under that one
-// reading of the charge -- with a 2 ms pause planted where the refusal is told apart (a plant no build carries), and
-// it holds without one; the case after this one needs no plant.
-//
-// What this case witnesses and what it does not. As the tree builds it, it cannot go red: a tree with the defect --
-// one reading of the charge -- passed it five times of five. It is a witness with the plant alone, which no build
-// carries: planted, the case is red on that tree and green on the fix.
+// the hog reads one datagram AT the refusal (`reads_at_a_refusal`), not a while after the request: nothing is dropped,
+// and every answer arrives. Red under that one reading of the charge, every time. The case after this one has the hog
+// read from a thread, at a load.
 TEST(UdpDatagramOwnErrors, AnAnswerItsOwnBufferRefusedIsNotDroppedWhenAReceiverReadsMeanwhile) {
     unix_path server_path{"race-srv"}, hog_path{"race-hog"};
     qb::io::async::init();
@@ -4747,28 +4780,20 @@ TEST(UdpDatagramOwnErrors, AnAnswerItsOwnBufferRefusedIsNotDroppedWhenAReceiverR
         ASSERT_GE(charged_to(fd), send_buffer_of(fd)) << "the hog never filled the server's buffer: the case proves nothing";
         ASSERT_EQ(server.dropped_writes(), 0u);
 
-        std::atomic<bool> go{false};
-        std::atomic<int>  taken{0};
-        std::thread       reader([&go, &taken, hog_fd = hog.native_handle()] {
-            while (!go.load())
-                std::this_thread::yield();
-            std::this_thread::sleep_for(500us);
-            char buffer[8192];
-            if (::recv(hog_fd, buffer, sizeof(buffer), 0) > 0)
-                taken.fetch_add(1);
-        });
-        const bool        sent = hog.write("big", 3, qb::io::endpoint{}) == 3; // its answer is refused: the server's buffer is full
-        go.store(true);
-        const bool heard = pump_until([&] { return server.received.size() > asked || server.disconnected_events > 0; });
-        reader.join();
+        reads_at_a_refusal::receiver = hog.native_handle();
+        reads_at_a_refusal::taken    = 0;
+        reads_at_a_refusal::sender   = fd;
+        const bool sent              = hog.write("big", 3, qb::io::endpoint{}) == 3; // its answer is refused: the server's buffer is full
+        const bool heard             = pump_until([&] { return server.received.size() > asked || server.disconnected_events > 0; });
+        reads_at_a_refusal::sender   = -1;
         ASSERT_TRUE(sent) << "errno " << errno;
         ASSERT_TRUE(heard) << "the server never heard the request whose answer its buffer refuses";
-        EXPECT_EQ(taken.load(), 1) << "the thread read no datagram from the hog";
+        ASSERT_EQ(reads_at_a_refusal::taken, 1) << "no answer was refused, or the hog had nothing to read: the case proves nothing";
         EXPECT_EQ(server.dropped_writes(), 0u)
             << "an answer the server's own buffer refused was dropped: a receiver read one datagram before the refusal was told apart";
 
         // The hog reads on: what was kept leaves, and every answer it asked for arrives.
-        std::size_t answers = static_cast<std::size_t>(taken.load());
+        std::size_t answers = static_cast<std::size_t>(reads_at_a_refusal::taken);
         EXPECT_TRUE(pump_until([&] {
             answers += drain(hog).size();
             return (server.pendingWrite() == 0u && answers == asked + 1) || server.disconnected_events > 0;
@@ -4780,7 +4805,7 @@ TEST(UdpDatagramOwnErrors, AnAnswerItsOwnBufferRefusedIsNotDroppedWhenAReceiverR
     qb::io::async::listener::current.clear();
 }
 
-// The same with no plant, at a load: a peer connected to the server reads its answers from a thread, one each time the
+// The same from a thread, at a load: a peer connected to the server reads its answers from a thread, one each time the
 // server's buffer is full -- a peer that reads, slower than it is written to --, while it asks for more than 200 000 of
 // them, three a request. Every refusal there is the server's own buffer, which that peer empties as the refusal is told
 // apart: not one answer is dropped, and each arrives -- a peer connected to the server has no queue to overflow (red
@@ -4788,7 +4813,7 @@ TEST(UdpDatagramOwnErrors, AnAnswerItsOwnBufferRefusedIsNotDroppedWhenAReceiverR
 // witness on a host of two processors or more: the reader's thread must read between a
 // refused send and what tells it apart, and on one processor it runs only once the server's thread is descheduled --
 // there the case may hold on a tree that drops. Its premise, an answer KEPT at least once, is the tree's as it is
-// built: with the 2 ms pause of the case before this one planted, the reader has read by the time a refusal is told
+// built: with a 2 ms pause planted where a refusal is told apart, the reader has read by the time a refusal is told
 // apart, each refused answer leaves at that second send, and none is kept unless the reader's thread stalls --
 // measured on two trees -- one run of five, then two of five: those end on that premise alone, nothing dropped.
 TEST(UdpDatagramOwnErrors, AnAfUnixServerLosesNoAnswerToAPeerThatReadsWhileItsBufferFills) {

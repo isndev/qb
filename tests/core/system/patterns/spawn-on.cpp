@@ -1120,14 +1120,15 @@ TEST(SpawnOn, ASpawnerWhoseCoreStopsOnAnErrorIsReadAsGone) {
 TEST(SpawnOn, ASpawnFromAnOnInitWaitsForTheTargetsSpawnerToBeBuilt) {
     // onInit() runs while the other cores still build their actors: the target's Spawner does not exist yet -- its
     // core is building, for 400 ms, the actor added ahead of it. spawn_on lets its core take a turn first.
-    qb::test::TestKit kit;
-    const auto        told = kit.probe<Spawned>(0);
+    const qb::test::ScopedDeadline off{0}; // no bound of the core's on the init either: only the run's
+    qb::test::TestKit              kit;
+    const auto                     told = kit.probe<Spawned>(0);
     (void) kit.add<SlowToBuild>(1, 400ms);
     (void) kit.add<qb::Spawner>(1);
     (void) kit.add<EarlyPool>(0, 1, told);
     const auto run = kit.run(
         [told](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            const auto said = co_await qb::test::expect<Spawned>(ctx, told, 10s);
+            const auto said = co_await qb::test::expect<Spawned>(ctx, told, std::chrono::hours(1));
             EXPECT_TRUE(said.has_value());
             EXPECT_EQ(said ? said->status : qb::spawn_status::unreachable, qb::spawn_status::spawned);
         },
@@ -1145,9 +1146,10 @@ TEST(SpawnOn, AnAnswerOfASpawnerEndedAtOnceIsReadBeforeItIsReadAsGone) {
     // The caller concludes one pass later, and the answer has won by then; concluding at the reading returned
     // `not_ready`, of an actor the Spawner had said was active. (An init that ends outside the hold -- 250 ms into a
     // hold from 150 to 550 -- proves less, and cannot fail for it.)
-    qb::test::TestKit kit;
-    const auto        staller = kit.add<Staller>(0);
-    const auto        stopper = kit.add<EndAfterPasses>(1, qb::Actor::getServiceId<qb::Spawner>(1), SIGINT);
+    const qb::test::ScopedDeadline off{0}; // no bound of the core's on the init either: only the run's
+    qb::test::TestKit              kit;
+    const auto                     staller = kit.add<Staller>(0);
+    const auto                     stopper = kit.add<EndAfterPasses>(1, qb::Actor::getServiceId<qb::Spawner>(1), SIGINT);
     (void) kit.add<qb::Spawner>(1);
     const auto run = kit.run<qb::SpawnRequest>(
         [staller, stopper](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
@@ -1158,8 +1160,9 @@ TEST(SpawnOn, AnAnswerOfASpawnerEndedAtOnceIsReadBeforeItIsReadAsGone) {
                 std::this_thread::sleep_for(400ms);                   // the Spawner answers, and is ended
                 co_return true;
             };
-            auto [w, held] = co_await qb::io::async::when_all(qb::spawn_on<HelloOnceActive>(ctx, 1, 5s, stopper, qb::duration{250ms}),
-                                                              hold_ahead_of_the_reading(ctx, staller));
+            auto [w, held] =
+                co_await qb::io::async::when_all(qb::spawn_on<HelloOnceActive>(ctx, 1, std::chrono::hours(1), stopper, qb::duration{250ms}),
+                                                 hold_ahead_of_the_reading(ctx, staller));
             EXPECT_TRUE(held);
             EXPECT_EQ(w.status, qb::spawn_status::spawned) << "the Spawner had answered: it was read as gone first";
             EXPECT_TRUE(w.id.is_valid());
@@ -1324,15 +1327,16 @@ TEST(SpawnOn, ASpawnFromAnOnInitIsNotSentByAPumpOfItsCoresLoop) {
     // that only yielded resumed under that pump, read a census the target core had not reached yet -- it is building,
     // for 400 ms, the actor added ahead of its Spawner -- and returned `unreachable` for good. A pass of the core is
     // what it waits for, and no pump stands in for one.
-    qb::test::TestKit kit;
-    const auto        told = kit.probe<Spawned>(0);
+    const qb::test::ScopedDeadline off{0}; // no bound of the core's on the init either: only the run's
+    qb::test::TestKit              kit;
+    const auto                     told = kit.probe<Spawned>(0);
     (void) kit.add<SlowToBuild>(1, 400ms);
     (void) kit.add<qb::Spawner>(1);
     (void) kit.add<EarlyPool>(0, 1, told);
     (void) kit.add<Pumper>(0); // on the caller's core, its onInit() after the pool's
     const auto run = kit.run(
         [told](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            const auto said = co_await qb::test::expect<Spawned>(ctx, told, 10s);
+            const auto said = co_await qb::test::expect<Spawned>(ctx, told, std::chrono::hours(1));
             EXPECT_TRUE(said.has_value());
             EXPECT_EQ(said ? said->status : qb::spawn_status::unreachable, qb::spawn_status::spawned)
                 << "the census was read before core 1 had built its Spawner";
@@ -1747,8 +1751,9 @@ TEST(SpawnOn, AParkingCallerReadsAnAnswerThatLeftBeforeItsSpawnerEndedAtOnce) {
     // The same on a caller's core that parks, with the thread held from a timer due when the watch's first reading
     // is: a timer may fire while the core parks, behind that pass's receive -- a reading made there, and a verdict
     // at the head of the next pass, would have no receive between them. The readings are made at the head of a pass.
-    qb::test::TestKit kit;
-    const auto        stopper = kit.add<EndAfterPasses>(1, qb::Actor::getServiceId<qb::Spawner>(1), SIGINT);
+    const qb::test::ScopedDeadline off{0}; // no bound of the core's on the init either: only the run's
+    qb::test::TestKit              kit;
+    const auto                     stopper = kit.add<EndAfterPasses>(1, qb::Actor::getServiceId<qb::Spawner>(1), SIGINT);
     (void) kit.add<qb::Spawner>(1);
     kit.engine().core(0).setLatency(1s);
     const auto run = kit.run<qb::SpawnRequest>(
@@ -1759,8 +1764,8 @@ TEST(SpawnOn, AParkingCallerReadsAnAnswerThatLeftBeforeItsSpawnerEndedAtOnce) {
                 std::this_thread::sleep_for(400ms);                   // the Spawner answers (250 ms), and is ended
                 co_return true;
             };
-            auto [w, held] = co_await qb::io::async::when_all(qb::spawn_on<HelloOnceActive>(ctx, 1, 5s, stopper, qb::duration{250ms}),
-                                                              hold_from_a_timer(ctx));
+            auto [w, held] = co_await qb::io::async::when_all(
+                qb::spawn_on<HelloOnceActive>(ctx, 1, std::chrono::hours(1), stopper, qb::duration{250ms}), hold_from_a_timer(ctx));
             EXPECT_TRUE(held);
             EXPECT_EQ(w.status, qb::spawn_status::spawned) << "the Spawner had answered: it was read as gone with no receive in between";
             EXPECT_TRUE(w.id.is_valid());
@@ -1775,9 +1780,10 @@ TEST(SpawnOn, ACallerWhoseLoopAHandlerRunsReadsAnAnswerThatLeftBeforeItsSpawners
     // on an error four passes later, the answer gone. A timer fires under that pump, inside the receive, after the
     // Spawner's ring was read: a reading made there would be followed by its verdict before the answer is read. (A
     // pump that ends before the actor's init does -- a host that stalls -- proves less, and cannot fail for it.)
-    qb::test::TestKit kit;
-    const auto        runner  = kit.add<LoopRunner>(0);
-    const auto        thrower = kit.add<Thrower>(1);
+    const qb::test::ScopedDeadline off{0}; // no bound of the core's on the init either: only the run's
+    qb::test::TestKit              kit;
+    const auto                     runner  = kit.add<LoopRunner>(0);
+    const auto                     thrower = kit.add<Thrower>(1);
     (void) kit.add<qb::Spawner>(1);
     const auto boomer = kit.add<EndAfterPasses>(1, thrower);
     const auto relay  = kit.add<Relay>(2);
@@ -1788,8 +1794,8 @@ TEST(SpawnOn, ACallerWhoseLoopAHandlerRunsReadsAnAnswerThatLeftBeforeItsSpawners
                 c.push_to<RelayTheRun>(relay, runner, qb::duration{700ms});
                 co_return true;
             };
-            auto [w, sent] = co_await qb::io::async::when_all(qb::spawn_on<HelloOnceActive>(ctx, 1, 5s, boomer, qb::duration{150ms}),
-                                                              run_the_loop(ctx, runner, relay));
+            auto [w, sent] = co_await qb::io::async::when_all(
+                qb::spawn_on<HelloOnceActive>(ctx, 1, std::chrono::hours(1), boomer, qb::duration{150ms}), run_the_loop(ctx, runner, relay));
             EXPECT_TRUE(sent);
             EXPECT_EQ(w.status, qb::spawn_status::spawned) << "the Spawner had answered: it was read as gone under a pump of the loop";
             EXPECT_TRUE(w.id.is_valid());

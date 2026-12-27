@@ -951,7 +951,7 @@ Whatever `timeout` says, the target core bounds an `onInit()` that suspends by i
 deadline (`qb::VirtualCore::activation_deadline_ns`, 5 s by default, as for every actor; 0 disables
 it): an init that outlasts it is failed by the core and answered `not_ready`.
 
-<!-- src: qb/src/qb/core/patterns/spawn.h:61-591; qb/tests/core/system/patterns/spawn-on.cpp:826-1920 -->
+<!-- src: qb/src/qb/core/patterns/spawn.h:61-591; qb/tests/core/system/patterns/spawn-on.cpp:826-1926 -->
 
 ### Example
 
