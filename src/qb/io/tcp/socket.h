@@ -280,8 +280,8 @@ public:
      * @brief Read data from the connected TCP socket.
      * @param dest Pointer to the buffer where received data will be stored.
      * @param len Maximum number of bytes to read into the buffer.
-     * @return Number of bytes actually read. `0` indicates graceful shutdown by the peer.
-     *         A negative value indicates an error (e.g., `WSAEWOULDBLOCK` or `EAGAIN` if non-blocking and no data).
+     * @return Bytes read. For a nonempty buffer, -1 with system error 0 means the peer closed.
+     *         Other failures return -1 with the error set, including a non-blocking read that would block.
      * @see qb::io::socket::recv(void*, int, int)
      */
     int read(void *dest, std::size_t len) const noexcept;

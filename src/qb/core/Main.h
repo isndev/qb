@@ -327,9 +327,9 @@ public:
      * keeps a request/response exchange on the lock-free path: a core that parked the moment
      * it found nothing would pay an OS park + wake on every hop of a ping-pong (~2–13 µs,
      * against ~300 ns polling), because a reply always arrives a few hundred nanoseconds after
-     * the request left. `qb::duration::zero()` parks on the first idle pass (the 3.0 behaviour
-     * for a one-event-per-pass workload); a larger value trades idle CPU for a longer window in
-     * which a late reply is still picked up at polling latency.
+     * the request left. The first idle pass starts the timer. With `qb::duration::zero()`, the
+     * core can park on the second consecutive idle pass. A larger value spends more CPU time
+     * polling so that a late reply can still arrive before the park.
      * This setting takes effect when the engine starts.
      */
     CoreInitializer &setIdleSpin(qb::duration idle_spin = kDefaultIdleSpin) noexcept;
