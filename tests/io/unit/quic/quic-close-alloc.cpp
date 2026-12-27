@@ -908,6 +908,113 @@ TEST(QuicCloseAlloc, AFailedTransportsOwnCloseIsToldOnceWhateverItsAllocationsDo
     }
 }
 
+namespace quic_close_withdrawn_test {
+using endpoint = qb::io::async::quic::endpoint;
+
+/// A client that its handler of a stream's data closes, every allocation refused until the close is told; its handler of
+/// the close puts `next` in place of its backend: none when it is null.
+struct Client : endpoint {
+    using endpoint::endpoint;
+    std::unique_ptr<qb::io::quic::backend> next;
+    int                                    closes  = 0;     ///< Closes told...
+    int                                    nested  = 0;     ///< ...while the data's handler was in its `close()`.
+    bool                                   closing = false; ///< Whether that `close()` runs.
+
+protected:
+    void
+    dispatch(qb::io::async::quic::event::stream_data const &) override {
+        closing                                 = true;
+        quic_close_alloc_test::injection::every = true;
+        close(3, "over");
+        quic_close_alloc_test::injection::every = false;
+        closing                                 = false;
+    }
+    void
+    dispatch(qb::io::async::quic::event::connection_closed const &) override {
+        quic_close_alloc_test::injection::every = false;
+        nested += closing;
+        if (++closes == 1)
+            set_backend(std::move(next));
+    }
+};
+
+/// One read of the client: a datagram arrives, its backend answers with a stream's data and with a packet that the
+/// system refuses. The data's handler calls `close()`, which writes that packet first: the transport fails there, and its
+/// close, with no memory to keep it, is told at once.
+void
+closes_under_a_read(Client &client, qb::io::test::FakeQuicBackend &wire) {
+    qb::io::async::init();
+    qb::io::udp::socket peer;
+    ASSERT_TRUE(peer.init(AF_INET));
+    ASSERT_EQ(peer.bind_v4(0, "127.0.0.1"), 0);
+    qb::io::endpoint at;
+    at.as_in("127.0.0.1", peer.local_endpoint().port());
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(at.port())}));
+    client.poll();
+
+    qb::io::quic::packet refused;
+    refused.remote = at;
+    refused.payload.assign(qb::io::udp::socket::MaxDatagramSize + 8192, std::byte{'z'});
+    wire.queued_packets.push_back(std::move(refused));
+    wire.queued_events.push_back({qb::io::quic::backend_event::kind::stream_data, 0, 0, 0, {}, {std::byte{'x'}}});
+    qb::io::endpoint to;
+    to.as_in("127.0.0.1", client.local_endpoint().port());
+    const char byte = 'd';
+    ASSERT_EQ(peer.write(&byte, 1, to), 1);
+    for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+         client.closes == 0 && std::chrono::steady_clock::now() < until;) {
+        qb::io::async::run(EVRUN_NOWAIT);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_EQ(client.nested, 1) << "the failed transport's close was not told inside close(): the case proves nothing";
+}
+} // namespace quic_close_withdrawn_test
+
+/**
+ * @test close() closes the backend that is in place when it reaches it: none, once a handler withdrew it
+ * @brief Under a read's handler, close() first writes what the read owes. The system may refuse that packet: the
+ *        transport fails, and where there is no memory to keep its close, the close is told there. Its handler may take
+ *        the backend away (`set_backend(nullptr)`): close() reads it again, and calls none.
+ */
+TEST(QuicCloseAlloc, ACloseWhoseBackendAHandlerWithdrewCallsNone) {
+    namespace t = quic_close_withdrawn_test;
+    if (quic_close_alloc_test::debug_library())
+        GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
+    auto     *raw = new qb::io::test::FakeQuicBackend;
+    t::Client client{std::unique_ptr<qb::io::quic::backend>{raw}};
+    ASSERT_NO_FATAL_FAILURE(t::closes_under_a_read(client, *raw));
+
+    EXPECT_EQ(client.backend(), nullptr);
+    EXPECT_FALSE(client.is_open());
+    client.poll();
+    EXPECT_EQ(client.closes, 1);
+}
+
+/**
+ * @test The same close leaves alone the backend that a handler put in place of its own
+ * @brief The one put in place was never started: it has no connection to close. The next start starts it.
+ */
+TEST(QuicCloseAlloc, ACloseWhoseBackendAHandlerReplacedLeavesTheNewOneAlone) {
+    namespace t = quic_close_withdrawn_test;
+    if (quic_close_alloc_test::debug_library())
+        GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
+    auto     *raw    = new qb::io::test::FakeQuicBackend;
+    auto     *second = new qb::io::test::FakeQuicBackend;
+    t::Client client{std::unique_ptr<qb::io::quic::backend>{raw}};
+    client.next.reset(second);
+    ASSERT_NO_FATAL_FAILURE(t::closes_under_a_read(client, *raw));
+
+    ASSERT_EQ(client.backend(), second);
+    EXPECT_EQ(second->close_calls, 0) << "a backend that no start returned on was closed";
+    EXPECT_FALSE(client.is_open());
+    client.poll();
+    EXPECT_EQ(client.closes, 1);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    EXPECT_EQ(second->start_client_calls, 1);
+    client.close();
+    EXPECT_EQ(second->close_calls, 1);
+}
+
 /**
  * @test A registry of few slots asks for the memory of its sessions and of its table, no more
  * @brief Huly QB-1284: 64 connections of 4 streams admitted, one stream taken out of each, then every other connection

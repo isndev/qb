@@ -2230,7 +2230,10 @@ public:
                 const bool had_kept_batch = !_batch.empty(); // from an earlier drain: under a batch's handler the passes
                                                              // below leave everything to the drain on the stack
                 try {
-                    _backend->close(application_error_code, reason);
+                    // Read again: under that write a handler may have withdrawn the backend, or put another in place,
+                    // which no start returned on; or the transport failed there, its close told (Huly QB-1398).
+                    if (_backend && !_transport_failed && _backend_started)
+                        _backend->close(application_error_code, reason);
                 } catch (...) {
                     // Its own failure -- an allocation in a server's loop over its connections --: held, and what it
                     // queued before it, closes and CONNECTION_CLOSEs, still drained (Huly QB-1283).
