@@ -4,7 +4,8 @@
  *
  * Secure TCP sockets over OpenSSL, client and server side. Requires OpenSSL to be linked and `QB_HAS_SSL` to be defined.
  * A free function of `qb::io::ssl` that OpenSSL refuses answers `false` or `nullptr` and leaves OpenSSL's reason in the
- * calling thread's error queue: read it there with `ERR_get_error()`, or drop it with `ERR_clear_error()`.
+ * calling thread's error queue. `ERR_get_error()` takes the oldest entry there: call `ERR_clear_error()` before the
+ * function, and what is read after it is its own, or nothing where OpenSSL refuses without a word.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
