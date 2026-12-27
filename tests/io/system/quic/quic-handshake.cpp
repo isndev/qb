@@ -560,6 +560,8 @@ TEST(QuicHandshakeNativeBackend, DirectBackendsRouteServerChildOperations) {
     auto client = qb::io::quic::make_native_backend();
     EXPECT_FALSE(server->smoothed_rtt(0).has_value());
     EXPECT_FALSE(client->smoothed_rtt(0).has_value());
+    EXPECT_FALSE(server->peer_endpoint(0).has_value());
+    EXPECT_FALSE(client->peer_endpoint(0).has_value());
     EXPECT_FALSE(server->set_accepting_connections(false));
     server->configure(settings);
     client->configure(settings);
@@ -605,6 +607,15 @@ TEST(QuicHandshakeNativeBackend, DirectBackendsRouteServerChildOperations) {
     EXPECT_EQ(server->smoothed_rtt(0), server->smoothed_rtt(server_connection_id));
     EXPECT_FALSE(server->smoothed_rtt(server_connection_id + 1).has_value());
     EXPECT_FALSE(client->smoothed_rtt(1).has_value());
+    // Each side tells the other's address (Huly QB-1379).
+    ASSERT_TRUE(server->peer_endpoint(server_connection_id).has_value());
+    ASSERT_TRUE(server->peer_endpoint(0).has_value());
+    ASSERT_TRUE(client->peer_endpoint(0).has_value());
+    EXPECT_EQ(server->peer_endpoint(server_connection_id)->to_string(), client_endpoint.to_string());
+    EXPECT_EQ(server->peer_endpoint(0)->to_string(), client_endpoint.to_string()) << "id 0 names the sole connection";
+    EXPECT_EQ(client->peer_endpoint(0)->to_string(), server_endpoint.to_string());
+    EXPECT_FALSE(server->peer_endpoint(server_connection_id + 1).has_value());
+    EXPECT_FALSE(client->peer_endpoint(1).has_value());
     EXPECT_FALSE(client->set_accepting_connections(false));
     ASSERT_TRUE(server->set_accepting_connections(false)); // the established child below remains routable
 
@@ -625,9 +636,91 @@ TEST(QuicHandshakeNativeBackend, DirectBackendsRouteServerChildOperations) {
     auto closed = std::find_if(events.begin(), events.end(),
                                [](auto const &event) { return event.type == qb::io::quic::backend_event::kind::connection_closed; });
     ASSERT_NE(closed, events.end());
+    EXPECT_FALSE(server->peer_endpoint(server_connection_id).has_value()) << "a connection whose close was told";
     EXPECT_EQ(closed->connection_id, server_connection_id);
     EXPECT_EQ(closed->error_code, 19u);
     EXPECT_EQ(closed->connection_reason, qb::io::quic::disconnect_reason::application_close);
+}
+
+/**
+ * @test A client whose packets come from another address: the server tells the new one once it has validated that path
+ * @brief Huly QB-1379: a NAT gives the client another port in the middle of a connection (RFC 9000 section 9.3). Until the
+ *        client has answered the challenge sent to its new address, the address told is the one already validated: a peer
+ *        cannot take another's by writing it on a packet.
+ */
+TEST(QuicHandshakeNativeBackend, ThePeersAddressFollowsAMoveOnceItsPathIsValidated) {
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    using kind = qb::io::quic::backend_event::kind;
+
+    const qb::io::endpoint server_endpoint{"127.0.0.1", 4433};
+    const qb::io::endpoint first{"127.0.0.1", 54321};
+    const qb::io::endpoint second{"127.0.0.1", 54322};
+
+    auto server = qb::io::quic::make_native_backend();
+    auto client = qb::io::quic::make_native_backend();
+    server->configure({});
+    client->configure({});
+    qb::io::quic::tls_config server_tls;
+    server_tls.certificate_file = ssl_resource_path("cert.pem");
+    server_tls.private_key_file = ssl_resource_path("key.pem");
+    server->start_server(server_endpoint, {"h3"}, server_tls);
+    qb::io::quic::tls_config client_tls;
+    client_tls.server_name = "localhost";
+    client_tls.verify_peer = false;
+    client->start_client(first, server_endpoint, {"h3"}, client_tls);
+
+    // The NAT: the client's packets come from `seen_as`, and what the server sends to either address reaches the client.
+    qb::io::endpoint seen_as          = first;
+    bool             client_connected = false;
+    std::uint64_t    id               = 0;
+    const auto       deadline         = std::chrono::steady_clock::now() + kHang;
+    const auto       exchange         = [&](bool answers) {
+        for (auto *side : {client.get(), server.get()})
+            if (!side->wants_write() && side->next_timeout() <= std::chrono::steady_clock::now())
+                side->on_timeout(std::chrono::steady_clock::now());
+        for (auto &packet : client->drain_packets())
+            if (answers)
+                server->on_udp_datagram({seen_as, server_endpoint, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}});
+        for (auto &packet : server->drain_packets())
+            client->on_udp_datagram({server_endpoint, first, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}});
+        for (auto const &event : client->drain_events())
+            client_connected = client_connected || event.type == kind::connected;
+        for (auto const &event : server->drain_events())
+            if (event.type == kind::connected)
+                id = event.connection_id;
+    };
+    while ((!client_connected || id == 0) && std::chrono::steady_clock::now() < deadline)
+        exchange(true);
+    ASSERT_TRUE(client_connected);
+    ASSERT_NE(id, 0u);
+    ASSERT_TRUE(server->peer_endpoint(id).has_value());
+    EXPECT_EQ(server->peer_endpoint(id)->to_string(), first.to_string());
+
+    // The client speaks from its new address, and answers nothing more: the challenge stays unanswered.
+    seen_as           = second;
+    const auto stream = client->open_stream(0, qb::io::quic::stream_direction::bidirectional);
+    client->send_stream_data(0, stream, std::as_bytes(std::span{"moved", 5}), false);
+    exchange(true);
+    for (int turn = 0; turn < 5; ++turn)
+        exchange(false);
+    ASSERT_TRUE(server->peer_endpoint(id).has_value());
+    EXPECT_EQ(server->peer_endpoint(id)->to_string(), first.to_string()) << "an address told before its path was validated";
+
+    // It answers: the path is validated, and the address told is the new one.
+    while (server->peer_endpoint(id) && server->peer_endpoint(id)->to_string() != second.to_string()
+           && std::chrono::steady_clock::now() < deadline) {
+        client->send_stream_data(0, stream, std::as_bytes(std::span{"again", 5}), false);
+        exchange(true);
+    }
+    ASSERT_TRUE(server->peer_endpoint(id).has_value());
+    EXPECT_EQ(server->peer_endpoint(id)->to_string(), second.to_string());
+
+    // It goes back to its first address, proven already: told at once, whether or not the library validates it again.
+    seen_as = first;
+    client->send_stream_data(0, stream, std::as_bytes(std::span{"home", 4}), false);
+    exchange(true);
+    EXPECT_EQ(server->peer_endpoint(id)->to_string(), first.to_string());
+    EXPECT_EQ(client->peer_endpoint(0)->to_string(), server_endpoint.to_string());
 }
 
 // =============================================================================

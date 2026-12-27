@@ -134,12 +134,23 @@ public:
         return do_tells_received_stop_sending(backend_hook{});
     }
 
+    /// The named connection's peer: the address it has proven it receives at, by the handshake, then on the path in use once
+    /// that is validated (RFC 9000 section 9) -- never one a packet claims alone. No value: no such connection, or this
+    /// backend does not tell it (Huly QB-1379).
+    /// Not virtual: a backend answers through `do_peer_endpoint()`.
+    [[nodiscard]] std::optional<qb::io::endpoint>
+    peer_endpoint(std::uint64_t connection_id) const noexcept {
+        return do_peer_endpoint(connection_id, backend_hook{});
+    }
+
 protected:
     /// What `local_streams_left()` answers. Default: no value.
     [[nodiscard]] virtual std::optional<std::uint64_t> do_local_streams_left(std::uint64_t connection_id, stream_direction direction,
                                                                              backend_hook) const noexcept;
     /// What `tells_received_stop_sending()` answers. Default: no.
     [[nodiscard]] virtual bool do_tells_received_stop_sending(backend_hook) const noexcept;
+    /// What `peer_endpoint()` answers. Default: no value.
+    [[nodiscard]] virtual std::optional<qb::io::endpoint> do_peer_endpoint(std::uint64_t connection_id, backend_hook) const noexcept;
 };
 
 [[nodiscard]] std::unique_ptr<backend> make_native_backend();

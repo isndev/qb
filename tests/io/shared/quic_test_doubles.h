@@ -535,6 +535,17 @@ public:
             return backend::do_local_streams_left(connection_id, direction, hook); // the base class's own answer
         return streams_left_answer;
     }
+
+    std::optional<qb::io::endpoint> peer_answer; ///< what peer_endpoint() answers; none: the base class's own answer
+    mutable int                     peer_calls      = 0;
+    mutable std::uint64_t           peer_connection = 0;
+
+    std::optional<qb::io::endpoint>
+    do_peer_endpoint(std::uint64_t connection_id, qb::io::quic::backend_hook hook) const noexcept override {
+        ++peer_calls;
+        peer_connection = connection_id;
+        return peer_answer ? peer_answer : backend::do_peer_endpoint(connection_id, hook);
+    }
 };
 
 // ---------------------------------------------------------------------------
@@ -911,6 +922,10 @@ public:
     [[nodiscard]] bool
     do_tells_received_stop_sending(qb::io::quic::backend_hook) const noexcept override {
         return _native->tells_received_stop_sending();
+    }
+    [[nodiscard]] std::optional<qb::io::endpoint>
+    do_peer_endpoint(std::uint64_t connection_id, qb::io::quic::backend_hook) const noexcept override {
+        return _native->peer_endpoint(connection_id);
     }
 };
 #endif // QB_HAS_QUIC

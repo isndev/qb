@@ -20,6 +20,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <new>
 #include <optional>
 #include <qb/system/container/unordered_map.h>
 #include <qb/system/container/unordered_set.h>
@@ -455,8 +456,9 @@ public:
         _server        = false;
         _local         = local;
         _remote        = remote;
-        _alpn          = alpn_protocols;
-        _wire_alpn     = std::move(wire_alpn);
+        _moves.reset();
+        _alpn      = alpn_protocols;
+        _wire_alpn = std::move(wire_alpn);
         try {
             make_ssl_context(tls, false);
             make_client_connection();
@@ -2741,12 +2743,76 @@ public:
 #endif
     }
 
+    std::optional<qb::io::endpoint>
+    do_peer_endpoint(std::uint64_t connection_id, backend_hook) const noexcept override {
+        if (_server_parent) { // id 0 names the sole child it holds, as for an open
+            const auto  named = named_connection(connection_id);
+            const auto *child = server_connection(named);
+            return child ? child->do_peer_endpoint(named, backend_hook{}) : std::nullopt;
+        }
+        if (!_conn || connection_id != _connection_id)
+            return std::nullopt;
+        if (!_moves) // the handshake's address, which it proved; a server's for a client
+            return _remote;
+#if NGTCP2_VERSION_NUM >= 0x011700 // 1.23.0 adds the reader of a const connection and deprecates the other
+        const auto *path = ngtcp2_conn_get_path2(_conn);
+#else
+        const auto *path = ngtcp2_conn_get_path(_conn);
+#endif
+        // ngtcp2 sends to a peer's new address while it still validates it, and goes back to an address already validated
+        // without a word: the one in use is told when it is a proven one, the last proven otherwise.
+        qb::io::endpoint in_use;
+        in_use.as_is_raw(path->remote.addr, path->remote.addrlen);
+        return std::operator==(in_use, _remote) || _moves->holds(in_use) ? in_use : _moves->last();
+    }
+
 private:
-    /// `callbacks` with the two that tell a raise of the stream limit this side opens to.
+    /// The addresses a peer has proven to receive at after the handshake's (`_remote`), the last ones: made by its first move,
+    /// for `do_peer_endpoint()` (Huly QB-1379).
+    struct proven_addresses {
+        std::array<qb::io::endpoint, 4> addresses;
+        std::size_t                     count = 0; ///< proven ever: the last one's place is that of `count - 1`
+
+        void
+        add(qb::io::endpoint const &address) noexcept {
+            addresses[count++ % addresses.size()] = address;
+        }
+        [[nodiscard]] qb::io::endpoint const &
+        last() const noexcept {
+            return addresses[(count - 1) % addresses.size()];
+        }
+        [[nodiscard]] bool
+        holds(qb::io::endpoint const &address) const noexcept {
+            for (std::size_t i = 0; i < std::min(count, addresses.size()); ++i)
+                if (std::operator==(addresses[i], address))
+                    return true;
+            return false;
+        }
+    };
+    std::unique_ptr<proven_addresses> _moves;
+
+    /// The peer answered the challenge sent on `path`: its address there is proven (RFC 9000 section 8.2).
+    static int
+    path_validation_cb(ngtcp2_conn *, uint32_t, const ngtcp2_path *path, const ngtcp2_path *, ngtcp2_path_validation_result result,
+                       void *user_data) {
+        if (result == NGTCP2_PATH_VALIDATION_RESULT_SUCCESS) {
+            auto &self = *static_cast<native_backend *>(user_data);
+            if (!self._moves)
+                self._moves.reset(new (std::nothrow) proven_addresses{}); // no memory: the last address told stays
+            qb::io::endpoint address;
+            address.as_is_raw(path->remote.addr, path->remote.addrlen);
+            if (self._moves && !self._moves->holds(address))
+                self._moves->add(address);
+        }
+        return 0;
+    }
+
+    /// `callbacks` with the two that tell a raise of the stream limit this side opens to, and the one of a proven path.
     static ngtcp2_callbacks
     with_stream_limit_callbacks(ngtcp2_callbacks callbacks) noexcept {
         callbacks.extend_max_local_streams_bidi = &guarded<extend_max_local_streams_bidi_cb>::call;
         callbacks.extend_max_local_streams_uni  = &guarded<extend_max_local_streams_uni_cb>::call;
+        callbacks.path_validation               = &guarded<path_validation_cb>::call;
         return callbacks;
     }
 
@@ -3566,6 +3632,10 @@ public:
     do_tells_received_stop_sending(backend_hook) const noexcept override {
         return inner.tells_received_stop_sending();
     }
+    [[nodiscard]] std::optional<qb::io::endpoint>
+    do_peer_endpoint(std::uint64_t connection_id, backend_hook) const noexcept override {
+        return inner.peer_endpoint(connection_id);
+    }
 };
 #endif
 
@@ -3591,6 +3661,11 @@ backend::do_local_streams_left(std::uint64_t, stream_direction, backend_hook) co
 bool
 backend::do_tells_received_stop_sending(backend_hook) const noexcept {
     return false; // this backend tells no received STOP_SENDING (Huly QB-1284)
+}
+
+std::optional<qb::io::endpoint>
+backend::do_peer_endpoint(std::uint64_t, backend_hook) const noexcept {
+    return std::nullopt; // this backend does not tell its peers' addresses (Huly QB-1379)
 }
 
 backend_info

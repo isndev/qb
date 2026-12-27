@@ -11,7 +11,7 @@
 QUIC in `qb-io` is transport infrastructure only. The layer owns UDP sockets, timers, connection-id routing, streams, stream credit, resets, stop-sending, datagrams, and typed lifecycle events. Request/response semantics such as HTTP/3 framing and QPACK belong to higher modules such as `qbm/http`, not to `qb-io`. The default Application-Layer Protocol Negotiation (ALPN) identifier is `h3`, so an endpoint is wired for HTTP/3 out of the box, but the transport itself carries opaque stream bytes.
 
 The feature is gated at build time, and it is worth being precise about *what* the gate removes. **The QUIC types always compile**: `quic.cpp` is unconditionally in the library's sources, all six headers are unconditional, and `use<_Derived>::quic` sits inside no `#ifdef` — unlike `use<>::tcp::ssl`. What `QB_HAS_QUIC` gates is the **native backend's body** and what `make_native_backend()` returns. An endpoint declared in a QUIC-off build compiles and links; `listen` or `connect` throws on a default endpoint with no backend, while a backend supplied through `set_backend()` bypasses that availability check. Branch on `qb::io::quic::available()` before **native** use, or on `QB_HAS_QUIC` at compile time — and note that `available()` is a compile-time constant: for whether the OpenSSL crypto helper actually initialised at process start, ask `qb::io::quic::native_backend_ready()`.
-<!-- src: qb/src/qb/io/CMakeLists.txt:85 (quic.cpp unconditional), qb/src/qb/io/async.h:147 (use<>::quic is not #ifdef'd), qb/src/qb/io/quic.cpp:3612-3621 (make_native_backend), qb/src/qb/io/async/quic/endpoint.h:524-533,1858-1887 (injected backend), qb/src/qb/io/quic/types.h:122 (available), :140 (native_backend_ready) -->
+<!-- src: qb/src/qb/io/CMakeLists.txt:85 (quic.cpp unconditional), qb/src/qb/io/async.h:147 (use<>::quic is not #ifdef'd), qb/src/qb/io/quic.cpp:3687-3696 (make_native_backend), qb/src/qb/io/async/quic/endpoint.h:524-533,1858-1887 (injected backend), qb/src/qb/io/quic/types.h:122 (available), :140 (native_backend_ready) -->
 
 ## Build
 
@@ -106,11 +106,11 @@ Three types carry the model.
 The **endpoint** (`qb::io::async::quic::endpoint`) is the reactor object. It owns the UDP socket, holds a `std::unique_ptr<qb::io::quic::backend>`, bridges the libev I/O watcher and **one** libev timer, flushes outbound packets, and dispatches backend events to virtual hooks. It is the only polymorphic class in `qb::io::async::quic` — it has a virtual destructor and virtual `dispatch(...)` overloads, while `stream`, `session_base`, `client`, `io_handler` and `stream_key` have none. (`qb::io::quic::backend` is polymorphic too, of course: it is the abstract engine contract described next.) The endpoint is **non-copyable and non-movable** — all four special member operations are deleted — so it must be held in place and cannot be relocated after construction.
 
 Two things it does *not* do, both easy to attribute to it and both one layer down: it does not arm the handshake or idle timeouts — those are ngtcp2 settings and transport parameters written by the backend, and the endpoint's single timer is armed from whatever `backend::next_timeout()` reports; and it does not route by connection id — it hands **every** datagram to `_backend->on_udp_datagram(...)` unrouted, and the DCID lookup happens inside the native backend.
-<!-- src: qb/src/qb/io/async/quic/endpoint.h:890-970 (the one timer, armed from next_timeout), :2597-2600 (every datagram goes to the backend unrouted); qb/src/qb/io/quic.cpp:1346-1351 (the server CID index lookup), :1691-1693 (handshake_timeout is an ngtcp2 setting), :1711-1713 (max_idle_timeout is a transport parameter) -->
+<!-- src: qb/src/qb/io/async/quic/endpoint.h:890-970 (the one timer, armed from next_timeout), :2597-2600 (every datagram goes to the backend unrouted); qb/src/qb/io/quic.cpp:1348-1353 (the server CID index lookup), :1693-1695 (handshake_timeout is an ngtcp2 setting), :1713-1715 (max_idle_timeout is a transport parameter) -->
 
 The **backend** (`qb::io::quic::backend`) is the abstract engine contract: `configure`, `start_server`, `start_client`, `on_udp_datagram`, `on_timeout`, `next_timeout`, `wants_write`, `drain_packets`, `drain_events`, the stream and datagram mutators, and `current_stats`. Per-connection RTT and listener admission are optional capabilities with default implementations. The shipped implementation drives libngtcp2 plus OpenSSL and is obtained through `qb::io::quic::make_native_backend()`. Custom backends are possible by implementing the contract and passing the instance to the endpoint constructor or `set_backend(...)`.
 
-<!-- src: qb/src/qb/io/quic/backend.h:79-143 -->
+<!-- src: qb/src/qb/io/quic/backend.h:79-154 -->
 
 A direct driver of the native backend processes inbound datagrams, drains packets when
 `wants_write()` indicates work, and then samples `next_timeout()` for a fresh timer deadline.
@@ -137,7 +137,7 @@ A handler that calls the backend itself (`backend()`) acts before the rest of th
 its acknowledgements, a stream count raised, the answers to the peer's control frames, the data an acknowledgement it
 read declared lost --, all of which the connection's close makes moot; the endpoint's own `close()` and
 `close_connection()` write them first.
-<!-- src: qb/src/qb/io/quic/backend.h:68-93; qb/src/qb/io/quic.cpp:871-904,603-611,613-699; qb/src/qb/io/async/quic/endpoint.h:1194-1252,1550-1581,2151-2170,2197-2268,2597-2636 -->
+<!-- src: qb/src/qb/io/quic/backend.h:68-93; qb/src/qb/io/quic.cpp:873-906,605-613,615-701; qb/src/qb/io/async/quic/endpoint.h:1194-1252,1550-1581,2151-2170,2197-2268,2597-2636 -->
 
 Receive counters and read callbacks update immediately. Sent-byte and sent-packet counters describe
 encoded packets and advance during packet generation, before the endpoint attempts UDP transmission.
@@ -226,18 +226,18 @@ A server derives from `server<Derived, StreamSession>`; a client that manages st
 
 `handshake_timeout` bounds how long the QUIC/TLS handshake may take before failing, counted from the start of the connection; it maps to `ngtcp2_settings.handshake_timeout`. `idle_timeout` is the inactivity ceiling after which the connection closes with `disconnect_reason::idle_timeout`; it maps to the QUIC `max_idle_timeout` transport parameter. Both are converted to milliseconds and multiplied by `NGTCP2_MILLISECONDS` when the native settings are built, so any sub-millisecond precision is truncated.
 
-<!-- src: qb/src/qb/io/quic.cpp:1691-1693 (handshake_timeout), :1711-1713 (max_idle_timeout) -->
+<!-- src: qb/src/qb/io/quic.cpp:1693-1695 (handshake_timeout), :1713-1715 (max_idle_timeout) -->
 
 Not every field is wired in the shipped backend. The verified enforcement points are:
 
-- The transport-parameter fields (`max_stream_data_*`, `connection_recv_window` → `initial_max_data`, `max_streams_bidi`, `max_streams_uni`, `max_datagram_frame_size`) are written into the ngtcp2 transport parameters when the connection starts — `max_datagram_frame_size` only when `enable_datagrams` is set, otherwise the parameter goes on the wire as `0`. <!-- src: qb/src/qb/io/quic.cpp:1698-1715 (make_transport_params), :1715 (max_datagram_frame_size, gated on enable_datagrams) -->
-- `max_pending_stream_bytes` / `max_pending_stream_frames` and `max_pending_datagram_bytes` / `max_pending_datagram_frames` are enforced inside the native backend; overrunning a pending queue closes the connection with `disconnect_reason::buffer_overflow`. A stream queue's overrun also tells the peer, with a transport CONNECTION_CLOSE carrying INTERNAL_ERROR (`0x1`), qb's own failure, never that enum's value (3.4, Huly QB-1275: the enum cast onto the wire went out as an application close with code `0`); a datagram queue's overrun tells the peer the same way (3.4, Huly QB-1283: it closed locally only, and the peer learnt of the end by its idle timeout). <!-- src: qb/src/qb/io/quic.cpp:823-830, :988-995 -->
+- The transport-parameter fields (`max_stream_data_*`, `connection_recv_window` → `initial_max_data`, `max_streams_bidi`, `max_streams_uni`, `max_datagram_frame_size`) are written into the ngtcp2 transport parameters when the connection starts — `max_datagram_frame_size` only when `enable_datagrams` is set, otherwise the parameter goes on the wire as `0`. <!-- src: qb/src/qb/io/quic.cpp:1700-1717 (make_transport_params), :1717 (max_datagram_frame_size, gated on enable_datagrams) -->
+- `max_pending_stream_bytes` / `max_pending_stream_frames` and `max_pending_datagram_bytes` / `max_pending_datagram_frames` are enforced inside the native backend; overrunning a pending queue closes the connection with `disconnect_reason::buffer_overflow`. A stream queue's overrun also tells the peer, with a transport CONNECTION_CLOSE carrying INTERNAL_ERROR (`0x1`), qb's own failure, never that enum's value (3.4, Huly QB-1275: the enum cast onto the wire went out as an application close with code `0`); a datagram queue's overrun tells the peer the same way (3.4, Huly QB-1283: it closed locally only, and the peer learnt of the end by its idle timeout). <!-- src: qb/src/qb/io/quic.cpp:825-832, :990-997 -->
 - `udp_rx_batch_size` and `udp_tx_batch_size` are enforced by the endpoint's UDP read and write loops, not the backend; a value of `0` means an unbounded batch. <!-- src: qb/src/qb/io/async/quic/endpoint.h:1093 (udp_tx_batch_size), :2563 (udp_rx_batch_size) -->
 
-`enable_stateless_retry` (default on) performs **address validation via Retry** (RFC 9000 §8.1): the server answers a first Initial with a Retry packet carrying an address-bound token and allocates **no** connection state (`send_retry(...); return;`). Only once the client re-sends its Initial echoing a token that passes `ngtcp2_crypto_verify_retry_token` does the server construct the child connection. This defends against off-path spoofed-Initial floods. The token also proves the client's address to ngtcp2, which then holds the handshake flight to its congestion window alone. With Retry off, an address that has not answered yet is sent at most three times the bytes it sent (RFC 9000 §8.1): a certificate chain longer than about 2 800 bytes for a client whose first flight is one datagram, 5 200 for one with a post-quantum key share, whose first flight is two, takes one more round trip. With Retry off, the server still sends one in one case (3.4): the first datagram it gets of a client is a later part of a first flight that takes several, the first lost or late. The client sends the whole flight again at once, with the token, instead of waiting a second for its probe. With Retry or without, a client that comes back from another address is sent there three times what came from there at most, until that address answers (RFC 9000 §9.3.1). (`ngtcp2_accept` itself runs on **both** datagrams — it is what parses the header so the token can be tested for absence in the first place.) <!-- src: qb/src/qb/io/quic.cpp:1455 (ngtcp2_accept), :1473 (tokenlen == 0), :1474-1475 (send_retry, no state), :1461-1465 (verify_retry_token), :1483-1490 (the child connection) -->
+`enable_stateless_retry` (default on) performs **address validation via Retry** (RFC 9000 §8.1): the server answers a first Initial with a Retry packet carrying an address-bound token and allocates **no** connection state (`send_retry(...); return;`). Only once the client re-sends its Initial echoing a token that passes `ngtcp2_crypto_verify_retry_token` does the server construct the child connection. This defends against off-path spoofed-Initial floods. The token also proves the client's address to ngtcp2, which then holds the handshake flight to its congestion window alone. With Retry off, an address that has not answered yet is sent at most three times the bytes it sent (RFC 9000 §8.1): a certificate chain longer than about 2 800 bytes for a client whose first flight is one datagram, 5 200 for one with a post-quantum key share, whose first flight is two, takes one more round trip. With Retry off, the server still sends one in one case (3.4): the first datagram it gets of a client is a later part of a first flight that takes several, the first lost or late. The client sends the whole flight again at once, with the token, instead of waiting a second for its probe. With Retry or without, a client that comes back from another address is sent there three times what came from there at most, until that address answers (RFC 9000 §9.3.1). (`ngtcp2_accept` itself runs on **both** datagrams — it is what parses the header so the token can be tested for absence in the first place.) <!-- src: qb/src/qb/io/quic.cpp:1457 (ngtcp2_accept), :1475 (tokenlen == 0), :1476-1477 (send_retry, no state), :1463-1467 (verify_retry_token), :1485-1492 (the child connection) -->
 
 The tokens are keyed by a 32-byte secret the listener draws from the CSPRNG at its first Retry. A failed draw keeps no secret: that Initial is dropped — no Retry, no connection, since nothing could be minted or verified — and the next Initial (the client retransmits) draws again. A listener never mints or verifies tokens under a zeroed key.
-<!-- src: qb/src/qb/io/quic.cpp:1195-1199 (ensure_retry_secret: ready only after a successful fill), :1210-1211 (the Initial dropped while it is missing) -->
+<!-- src: qb/src/qb/io/quic.cpp:1197-1201 (ensure_retry_secret: ready only after a successful fill), :1212-1213 (the Initial dropped while it is missing) -->
 
 The following fields are carried in the struct but have **no observed effect** in the shipped native backend, so do not rely on them: `stream_recv_window` is not read anywhere; `enable_keylog` has no TLS keylog wiring. Treat both as reserved until the backend implements them.
 
@@ -255,7 +255,7 @@ endpoint.set_settings(cfg);
 
 `settings.max_connections` caps concurrent server connections; `0` means unlimited. When a server is at the cap, an over-limit new-connection datagram is **silently dropped**, not closed. Dropping rejects only that one new connection, keeps the listener up, and is repeatable; existing connections (matched by their destination connection id) are unaffected and a client may retry after a timeout. The drop is deliberate: queuing a close event on the parent listener would carry the listener's sentinel connection id `0`, which the endpoint interprets as "the listener itself closed", and that close is sticky — a single over-limit datagram would otherwise permanently shut the whole server down, turning a per-client limit into a full-server denial of service.
 
-<!-- src: qb/src/qb/io/quic.cpp:1426-1442 -->
+<!-- src: qb/src/qb/io/quic.cpp:1428-1444 -->
 
 ### Per-connection RTT and listener admission
 
@@ -276,10 +276,10 @@ Bytes that wait for the peer's credit, the congestion window or
 the pacing instant are not work: a read or the library's expiry makes the connection due. A due connection gets the
 attempts of one loop pass's packet drains at most before the endpoint's timer serves it; while that timer retries after
 a failed pass, the due connections are attempted at each drain (3.4). Each connection's events keep their order and the closes are told as before; no order is promised between
-the events of different connections. Each connection's native backend object is 2 160 bytes on Linux x86-64 with
-g++ 14, 624 more than in 3.3.0, and 2 080 on Windows x64 with MSVC 19.51 in Release, 632 more -- 200 of them the listener's own state, which every connection carries --. The growth is under 1 % of
+the events of different connections. Each connection's native backend object is a little over 2 KiB
+on 64-bit Linux and Windows, some 640 bytes more than in 3.3.0 -- 200 of them the listener's own state, which every connection carries --. The growth is under 1 % of
 what the heap holds for a handshaken connection on macOS (about 89 KB) (3.4).
-<!-- src: qb/src/qb/io/async/quic/endpoint.h:1820-1824 (smoothed_rtt); qb/src/qb/io/quic.cpp:1075-1104 (aggregate and per-connection RTT), :613-658 (collecting packets and servicing due writes), :2900-2950 (refreshing the heaps) -->
+<!-- src: qb/src/qb/io/async/quic/endpoint.h:1820-1824 (smoothed_rtt); qb/src/qb/io/quic.cpp:1077-1106 (aggregate and per-connection RTT), :615-660 (collecting packets and servicing due writes), :2966-3016 (refreshing the heaps) -->
 
 `endpoint::set_accepting_connections(false)` asks a live listener to refuse new handshakes without closing
 its established peers. Check the returned boolean: the native backend accepts this control only for a
@@ -288,15 +288,23 @@ check. An admissible new Initial receives at most one stateless CONNECTION_REFUS
 the incoming datagram's byte size; malformed/unsupported input and crypto failures produce no response.
 This branch creates no retained native child connection or TLS session, though packet and crypto work
 may allocate transient storage. Passing `true` enables admission again.
-<!-- src: qb/src/qb/io/async/quic/endpoint.h:1825-1829 (set_accepting_connections); qb/src/qb/io/quic.cpp:1107-1112 (capability check), :1239-1258 (stateless refusal), :1337-1357 (known-CID routing), :1421-1431 (cold admission/refusal) -->
+<!-- src: qb/src/qb/io/async/quic/endpoint.h:1825-1829 (set_accepting_connections); qb/src/qb/io/quic.cpp:1109-1114 (capability check), :1241-1260 (stateless refusal), :1339-1359 (known-CID routing), :1423-1433 (cold admission/refusal) -->
 
-The backend capabilities have defaults: `smoothed_rtt` returns `nullopt`,
-`set_accepting_connections` returns `false` and `local_streams_left` returns no value -- this backend does not tell its credit, and tells no `stream_limit_raised` (Huly QB-1284). `local_streams_left` and `tells_received_stop_sending`, added in 3.4, are public and not virtual: a backend answers them by overriding the protected hooks `do_local_streams_left(connection_id, direction, backend_hook)` and `do_tells_received_stop_sending(backend_hook)`, whose last parameter is a type 3.3 does not declare -- a function a backend written against 3.3 has under either name is never taken for the library's. Existing custom backend source can keep those defaults;
+`endpoint::peer_endpoint(connection_id)` returns `std::optional<qb::io::endpoint>`, the address and port of that
+connection's peer, by the same rule for id 0 (Huly QB-1379). It is an address the peer has proven it receives at: the one
+its handshake completed from, then, when the peer moves -- a client that changes network, a NAT that gives it another
+port --, the new one once ngtcp2 has validated the path. Meanwhile it is still the previous one, so a datagram with a
+forged source cannot change what a server counts or logs. No value before the connection exists, after it closed, and
+from a backend that does not tell it (`do_peer_endpoint`).
+<!-- src: qb/src/qb/io/async/quic/endpoint.h (peer_endpoint); qb/src/qb/io/quic/backend.h (peer_endpoint, do_peer_endpoint); qb/src/qb/io/quic.cpp (do_peer_endpoint, proven_addresses, path_validation_cb) -->
+
+The backend capabilities have defaults: `smoothed_rtt` returns `nullopt`, `peer_endpoint` too,
+`set_accepting_connections` returns `false` and `local_streams_left` returns no value -- this backend does not tell its credit, and tells no `stream_limit_raised` (Huly QB-1284). `local_streams_left`, `tells_received_stop_sending` and `peer_endpoint`, added in 3.4, are public and not virtual: a backend answers them by overriding the protected hooks `do_local_streams_left(connection_id, direction, backend_hook)`, `do_tells_received_stop_sending(backend_hook)` and `do_peer_endpoint(connection_id, backend_hook)`, whose last parameter is a type 3.3 does not declare -- a function a backend written against 3.3 has under one of these names is never taken for the library's. Existing custom backend source can keep those defaults;
 the caller must explicitly select its fallback when a capability is unavailable. An endpoint without a
-backend creates none for these calls: `smoothed_rtt()` returns `nullopt`, `set_accepting_connections()` returns `false`, and `bidirectional_streams_left()` / `unidirectional_streams_left()` return 0 -- nothing can be opened --, not "no value". Rebuild custom backend
+backend creates none for these calls: `smoothed_rtt()` and `peer_endpoint()` return `nullopt`, `set_accepting_connections()` returns `false`, and `bidirectional_streams_left()` / `unidirectional_streams_left()` return 0 -- nothing can be opened --, not "no value". Rebuild custom backend
 implementations and consumers for the extended vtable under the existing
 [binary compatibility policy](../../VERSIONING.md#binary-compatibility).
-<!-- src: qb/src/qb/io/quic/backend.h:109-143 (optional capabilities); qb/src/qb/io/quic.cpp:3577-3595 (default implementations); qb/src/qb/io/async/quic/endpoint.h:1820-1829 (no backend: the estimate and the admission), :2692-2697 (no backend: the credit) -->
+<!-- src: qb/src/qb/io/quic/backend.h:109-154 (optional capabilities); qb/src/qb/io/quic.cpp:3647-3670 (default implementations); qb/src/qb/io/async/quic/endpoint.h:1820-1829 (no backend: the estimate and the admission), :2703-2708 (no backend: the credit) -->
 
 ### The stream limit this side opens to
 
@@ -318,20 +326,20 @@ with the other events and told by the endpoint's drain, never from inside ngtcp2
 `open_bidirectional_stream()` past the limit throws `std::runtime_error` ("ngtcp2 stream open failed with -206",
 ngtcp2's NGTCP2_ERR_STREAM_ID_BLOCKED) and opens nothing; the connection stays connected. A caller that may open past
 the limit reads the credit first and waits for the raise when it reads 0, never when it reads no value.
-<!-- src: qb/src/qb/io/async/quic/endpoint.h:2675-2697 (the credit), :1757-1758 (the raise told), :1987-1998 (the open's doc); qb/src/qb/io/async/quic/events.h:131-139 (stream_limit_raised); qb/src/qb/io/quic/backend.h:115-123 (local_streams_left); qb/src/qb/io/quic.cpp:2722-2742 (the native count), :2765-2771 (the raise queued), :3586-3589 (the default); qb/tests/io/system/quic/quic-endpoint-loop.cpp:774 (read, refused, raised), :864 (not up) -->
+<!-- src: qb/src/qb/io/async/quic/endpoint.h:2675-2708 (the credit), :1757-1758 (the raise told), :1987-1998 (the open's doc); qb/src/qb/io/async/quic/events.h:131-139 (stream_limit_raised); qb/src/qb/io/quic/backend.h:115-123 (local_streams_left); qb/src/qb/io/quic.cpp:2724-2744 (the native count), :2831-2837 (the raise queued), :3656-3659 (the default); qb/tests/io/system/quic/quic-endpoint-loop.cpp:774 (read, refused, raised), :864 (not up) -->
 
 ### Connection migration
 
 QUIC connection migration is supported within the owning endpoint: a peer that changes its network path — a client whose NAT rebinds it to a new source port, or one that deliberately migrates — keeps its connection instead of being dropped. Two mechanisms cooperate:
 
 - **Path rebind on send.** Outgoing packets are addressed to the peer's *current*, path-validated address that ngtcp2 writes back after each `writev`, not the address cached when the connection was accepted. Sending to the stale accept-time address would black-hole every packet and idle-time-out the connection.
-  <!-- src: qb/src/qb/io/quic.cpp:1867-1876 (fill_packet_path), :1868-1869 (the rebind onto the path ngtcp2 wrote back) -->
+  <!-- src: qb/src/qb/io/quic.cpp:1869-1878 (fill_packet_path), :1870-1871 (the rebind onto the path ngtcp2 wrote back) -->
 - **Connection-id rotation.** When ngtcp2 issues fresh Source Connection IDs (which the peer may migrate onto), the server re-indexes the connection's current SCID set, so a later datagram carrying a rotated destination connection id still routes to the existing connection rather than being mistaken for a brand-new one.
-  <!-- src: qb/src/qb/io/quic.cpp:490-497 (the per-datagram call), :1267-1331 (reconcile_server_cids), :1321-1330 (the set difference that retires and re-indexes) -->
+  <!-- src: qb/src/qb/io/quic.cpp:492-499 (the per-datagram call), :1269-1333 (reconcile_server_cids), :1323-1332 (the set difference that retires and re-indexes) -->
 
 Active migration is enabled at the transport-parameter level (`disable_active_migration = 0`). This is path migration *within* the one core that owns the endpoint; moving a connection across cores/threads is a separate concern (see [V1 limits](#v1-limits)).
 
-<!-- src: qb/src/qb/io/quic.cpp:1716 -->
+<!-- src: qb/src/qb/io/quic.cpp:1718 -->
 
 ### TLS and hostname verification
 
@@ -340,9 +348,9 @@ Active migration is enabled at the transport-parameter level (`disable_active_mi
 <!-- src: qb/src/qb/io/quic/types.h:86-91 -->
 
 A server requires `certificate_file` and `private_key_file`. For a client, `verify_peer` validates the certificate chain against the system's authorities ([on Windows, those Windows trusts](./ssl_transport.md#the-systems-authorities-and-windows)), but chain validation alone accepts any CA-trusted certificate for any host. The backend binds OpenSSL hostname verification only when `verify_peer` is true **and** `server_name` is set: an IP literal through `X509_VERIFY_PARAM_set1_ip_asc`, any other name through `X509_VERIFY_PARAM_set1_host` (what `SSL_set1_host`, deprecated by OpenSSL 4.0, did), and a name OpenSSL refuses to install fails the handshake rather than leaving the chain check alone — OpenSSL 4.0 validates it (no single-character name, no label over 63 bytes, no trailing dot). **Every `connect` overload fills `server_name` from the URI host when it is empty** — the `tls_config` one included, since it takes its config by value and mutates the copy — so a hand-built `tls_config` still gets hostname verification. Use a URI with a host. If you override `server_name`, set it to the name you intend to verify.
-<!-- src: qb/src/qb/io/async/quic/endpoint.h:2419-2420 (server_name filled when empty); qb/src/qb/io/quic.cpp:1638-1655 (X509_VERIFY_PARAM_set1_host gated on verify_peer + server_name, fail closed) -->
+<!-- src: qb/src/qb/io/async/quic/endpoint.h:2419-2420 (server_name filled when empty); qb/src/qb/io/quic.cpp:1640-1657 (X509_VERIFY_PARAM_set1_host gated on verify_peer + server_name, fail closed) -->
 
-<!-- src: qb/src/qb/io/quic.cpp:1638-1655 -->
+<!-- src: qb/src/qb/io/quic.cpp:1640-1657 -->
 
 ## Examples
 
@@ -357,7 +365,7 @@ its first connection. The snippets below are the same shapes, trimmed.
 ### Server
 
 ```cpp
-// src: qb/tests/io/system/quic/quic-handshake.cpp:1798-1802 (stream session), :1809 (listen), :2078 (server) (shape)
+// src: qb/tests/io/system/quic/quic-handshake.cpp:1890-1894 (stream session), :1901 (listen), :2170 (server) (shape)
 #include <qb/io/async.h>
 
 // The per-stream session: a buffered session with its own protocol pipe.
@@ -390,14 +398,14 @@ void run_server(Server& server) {
 
 Both roles turn broadcast off on the socket they bind: `qb::io::udp::socket::init()` asks every socket it opens for it (`SO_BROADCAST`), and QUIC runs between two hosts. A client given a broadcast address therefore cannot start -- the system refuses its first datagram at once, and the endpoint delivers that close inside its own `connect()` --, where Linux, Windows and macOS sent its Initial to every host of the local network (3.4, Huly QB-1246). On macOS that send failed only when the interface it would leave by could not broadcast (`EADDRNOTAVAIL`, which XNU checks before `SO_BROADCAST`).
 
-<!-- src: qb/src/qb/io/async/quic/endpoint.h:877-883 (configure_socket), :2372, :2417; qb/src/qb/io/udp/socket.cpp:277; qb/tests/io/system/quic/quic-handshake.cpp:2199-2228 -->
+<!-- src: qb/src/qb/io/async/quic/endpoint.h:877-883 (configure_socket), :2372, :2417; qb/src/qb/io/udp/socket.cpp:277; qb/tests/io/system/quic/quic-handshake.cpp:2291-2320 -->
 
 <!-- src: qb/src/qb/io/async/quic/endpoint.h:1918-1939,2367-2402 -->
 
 ### Client
 
 ```cpp
-// src: qb/tests/io/system/quic/quic-handshake.cpp:1885-1891 (shape), :2087 (connector)
+// src: qb/tests/io/system/quic/quic-handshake.cpp:1977-1983 (shape), :2179 (connector)
 #include <qb/io/async.h>
 
 class Client : public qb::io::use<Client>::quic::connector<StreamSession> {
@@ -430,7 +438,7 @@ address, and keep the original hostname in `tls.server_name` for certificate ver
 documentation address above is a placeholder; replace it with the resolved peer address.
 
 > **Do not open a stream before `event::connected`.** `connect()` returns as soon as the endpoint reaches `state::connecting`; the peer's `initial_max_streams_bidi` has not arrived yet, so `ngtcp2_conn_open_bidi_stream` answers `NGTCP2_ERR_STREAM_ID_BLOCKED` — and the backend turns **any** non-zero ngtcp2 return into `throw std::runtime_error("ngtcp2 stream open failed with …")`. Every stream-opening call site in the test suite opens only after reaching `connected`. Drive it from the `event::connected` hook, or pump the loop until the endpoint reports `connected` before opening.
-> <!-- src: qb/src/qb/io/async/quic/endpoint.h:2433 (connect returns at state::connecting), :2000-2007 (open_bidirectional_stream); qb/src/qb/io/quic.cpp:801-802 (the throw); qb/tests/io/system/quic/quic-handshake.cpp:1849 (establish_loopback pumps to connected), :1855 (then opens) -->
+> <!-- src: qb/src/qb/io/async/quic/endpoint.h:2433 (connect returns at state::connecting), :2000-2007 (open_bidirectional_stream); qb/src/qb/io/quic.cpp:803-804 (the throw); qb/tests/io/system/quic/quic-handshake.cpp:1941 (establish_loopback pumps to connected), :1947 (then opens) -->
 
 `connect(remote_uri, alpn_protocols = {"h3"})`, its `tls_config` overload, and a third
 `connect(uri, std::initializer_list<std::string>)` disambiguator all init and bind a local UDP
@@ -445,10 +453,10 @@ all — a braced list is otherwise ambiguous against the `tls_config` overload. 
 `tls_config` therefore still gets hostname verification when the URI supplies a host and verification is enabled. Check any explicit override for the correct name.
 
 <!-- src: qb/src/qb/io/async/quic/endpoint.h:1941-1945 (the no-tls_config overload), :1961-1964 (the initializer_list disambiguator), :1966-1991 (the tls_config overload), :2419-2420 (server_name filled from the URI host) -->
-<!-- src: qb/src/qb/io/quic.cpp:55-66 (make_wire_alpn), :58-59 (the 1..255 throw), :63-64 (the at-least-one throw), :198-209 (alpn_select_cb: no shared ALPN is a fatal alert), :2550-2555 (the client's check, the same alert), :1638-1655 (hostname verification) -->
+<!-- src: qb/src/qb/io/quic.cpp:56-67 (make_wire_alpn), :59-60 (the 1..255 throw), :64-65 (the at-least-one throw), :199-210 (alpn_select_cb: no shared ALPN is a fatal alert), :2552-2557 (the client's check, the same alert), :1640-1657 (hostname verification) -->
 
 After `close()` stops the UDP watcher and closes the socket, `connect()` or `listen()` refreshes a native backend the endpoint created itself. A backend supplied through the constructor or `set_backend(...)` stays under the caller's control: qb's native backend starts once -- a second `listen()` or `connect()` on it throws `std::logic_error`, the socket it bound closed again; attach a fresh one first. A start its own validation refused (an ALPN list, the server's TLS files) opened nothing and does not count: the backend can be started again. An endpoint's own backend whose start threw is replaced at the next `connect()` or `listen()`. Replaced by `set_backend()` on a live endpoint, a backend's connections end with it, their closes untold; after a `close()`, a replacement or that refresh takes out what the old backend still holds, and each connection's close is told (below). Either way what named them is over (`transport_epoch()` moves), and qb's facades clear their stream sessions and ended streams at `backend_replaced`; an endpoint of one's own clears there what it built. On a live endpoint whoever calls `set_backend()` clears what was built on the old connections: an endpoint of one's own built on them -- qbm-http's HTTP/3 server and client -- is closed first. A session type of one's own that the application holds past its connection's end is the application's to drop: nothing tells it its stream is gone, and a flush of it acts on the stream of that id of whichever connection the id names then. A facade of one's own clears its registry at the listener's close and at `backend_replaced`, and tells its own handlers nothing of an event once `transport_epoch()` moved under it. The next connection binds the existing watcher to its new socket descriptor and starts it, so the listener receives packets from that attempt. `close()` does not arm the endpoint's timer on the way: it holds it aside while the backend closes, so an endpoint kept in static storage -- an HTTP/3 client, a server -- which its destructor closes after its thread's event loop, writes nothing into the loop that is gone (3.4, Huly QB-1246). The closes it makes are told before it returns -- from a handler, once that handler returned. When memory runs out under the drain that tells them, twice in a row, they are not lost: the endpoint's timer makes that drain again on its thread's live loop, after 1 ms and twice as long at each failure, 1024 ms at most, until every close is told, once (Huly QB-1284).
-<!-- src: qb/src/qb/io/async/quic/endpoint.h:524-780,1858-1887,1918-1939,1966-1991,1858-1887,2197-2268,2367-2447,2450-2460,3161-3166; qb/tests/io/system/quic/quic-endpoint-loop.cpp:327-356 -->
+<!-- src: qb/src/qb/io/async/quic/endpoint.h:524-780,1858-1887,1918-1939,1966-1991,1858-1887,2197-2268,2367-2447,2450-2460,3172-3177; qb/tests/io/system/quic/quic-endpoint-loop.cpp:327-356 -->
 
 ### Streams and protocols
 
@@ -514,7 +522,7 @@ one connection, opened it there. On a client an id is 0 or its connection's own:
 names nothing -- the open throws the same; a send, a DATAGRAM, a reset, a stop, a credit and `close_connection()` act
 on nothing, where 3.3.0 acted on the client's one connection. The endpoint checks a server's ids only: a backend of
 your own checks a client's itself.
-<!-- src: qb/src/qb/io/async/quic/endpoint.h:517-521 (connection_for), :2640-2656 (open_stream resolves, throws, or opens on the peer it names), :1677-1733 (the connected peers follow connected / connection_closed), :1987-1998 (which id an open takes); qb/src/qb/io/quic.cpp:791-800 (the native open), :1131-1137 (a client's id) -->
+<!-- src: qb/src/qb/io/async/quic/endpoint.h:517-521 (connection_for), :2640-2656 (open_stream resolves, throws, or opens on the peer it names), :1677-1733 (the connected peers follow connected / connection_closed), :1987-1998 (which id an open takes); qb/src/qb/io/quic.cpp:793-802 (the native open), :1133-1139 (a client's id) -->
 
 A server's peer is one of its peers from its `connected` to its `connection_closed`. In one drain, qb's native backend
 tells a server's events in this order: connection `0`'s close first when the server's `close()` closed it, then every
@@ -525,7 +533,7 @@ peer -- `open_bidirectional_stream()` and `open_unidirectional_stream()` throw, 
 `send_datagram(data)` and `close_connection(0)` reach no connection. Name the peer by the id its `connected` carries.
 A failed transport's closes are the endpoint's own, in the order `event::connection_closed` says: the peers', then
 connection `0`'s.
-<!-- src: qb/src/qb/io/quic.cpp:702-787 (the order of a server's drain), qb/src/qb/io/async/quic/endpoint.h:517-521 (connection 0 names the sole peer) -->
+<!-- src: qb/src/qb/io/quic.cpp:704-789 (the order of a server's drain), qb/src/qb/io/async/quic/endpoint.h:517-521 (connection 0 names the sole peer) -->
 
 ## Lifecycle events
 
@@ -553,10 +561,10 @@ The peer's STOP_SENDING for a stream is told when it is received, with the code 
 `reason` on `connection_closed` is a `qb::io::quic::disconnect_reason` (`idle_timeout`, `handshake_failed`, `stateless_retry_failed`, `transport_error`, `application_close`, and others). `reason` on `stream_closed` is a `qb::io::quic::stream_close_reason` that distinguishes normal finish from `reset`, `stop_sending`, `flow_control_error`, and `connection_closed`. `reset_stream(...)` maps to an abrupt stream shutdown; `stop_stream(...)` maps to the QUIC read-side stop-sending path.
 
 A close the peer sent is told as it sent it (3.4, Huly QB-1284): `reason` is `application_close` for an application close, `handshake_failed` for a TLS alert (a transport close in CRYPTO_ERROR's range, RFC 9001 §4.8), `transport_error` for any other transport close; `error_code` is the code the peer sent -- its application error code, or the QUIC transport error code, CRYPTO_ERROR plus the alert for an alert --; and `reason_phrase` is its reason when that is text -- UTF-8 with no control character, at most the 1024 bytes ngtcp2 keeps, a character that bound cuts left out -- else "QUIC connection close received". A reason that is not text is not told. Until 3.4 every received close was told code 0 and that constant, and a transport close `application_close`. `code_space` (3.4) says what `error_code` is a code of -- read it before the number: `peer_transport` (a QUIC transport error code) and `peer_application` (the peer application's code), the two spaces of RFC 9000 section 19.19; `local_transport` and `local_application`, the same two of a close this side made -- the code it gave, told when its CONNECTION_CLOSE was written: inside the handshake an application close goes as the transport's APPLICATION_ERROR (0x0c, RFC 9000 section 10.2.3), which the peer reads in its transport space, while this side keeps telling the application's code; `system`, this side's socket failed (errno, Winsock's on Windows: a failed read or write, the loop's kill); `none`, no space told (a code 0 -- none exchanged --, or a number only a backend that tells no space can read). `transport_error` is told for a peer's transport close, for this side's own and for its failed socket alike: the space tells them apart. A transport close this side writes for a failure ngtcp2 reported carries CRYPTO_ERROR plus the alert when its TLS stack raised one, INTERNAL_ERROR (`0x1`) for a failure of the TLS stack or of qb's own with no alert, and otherwise the code ngtcp2 infers from its error; ngtcp2's own error is said in `reason_phrase`, after the reason, never in `error_code`.
-<!-- src: qb/src/qb/io/quic.cpp:521-523 (a read in DRAINING tells the received close), :3820-3826 (received_close_reason), :3837 (text_length), :3867-3871 (received_close_phrase); a close of this side: :2059-2070 (the phrase and the code), :2662-2670 (local_failure_error) -->
+<!-- src: qb/src/qb/io/quic.cpp:523-525 (a read in DRAINING tells the received close), :3895-3901 (received_close_reason), :3912 (text_length), :3942-3946 (received_close_phrase); a close of this side: :2061-2072 (the phrase and the code), :2664-2672 (local_failure_error) -->
 
 When ngtcp2 finally closes a stream, the close is `finished` only if no application error code was ever set on it: a stream reset or stopped by either side closes as `reset`, carrying that code, and `0` is a valid reset code like any other. Only a `finished` close whose read half never received a FIN delivers a synthesised one, as a last empty `stream_data` with `fin` set.
-<!-- src: qb/src/qb/io/quic.cpp:2469 (the error-code flag), :2474-2484 (the FIN only a clean close synthesises), :2491-2493 (reset or finished) -->
+<!-- src: qb/src/qb/io/quic.cpp:2471 (the error-code flag), :2476-2486 (the FIN only a clean close synthesises), :2493-2495 (reset or finished) -->
 
 Stopping only the read side leaves the bidirectional stream's write side active. The native backend retains unacknowledged output for retransmission until ACK or full stream close, even when the peer resets its own write side. Use `reset_stream(...)` when both halves must stop and pending output may be discarded.
 
@@ -567,7 +575,7 @@ Server-side and client-side close semantics differ. A `connection_closed` carryi
 <!-- src: qb/src/qb/io/async/quic/endpoint.h:1698-1733 -->
 
 The event loop's kill of the endpoint's watcher -- a socket its backend cannot watch (epoll's watch limit or ENOMEM, kqueue's registration error, select or poll out of memory) or finds closed: `fd_kill()` stops the watcher, then feeds it EV_ERROR, EV_READ and EV_WRITE -- fails the transport (3.4, Huly QB-1284; 3.3.0 read it as readiness, its watcher never started again, and the endpoint went deaf until each connection's idle timeout, nobody told). The close carries `transport_error`, the error asking the socket answers -- ENOMEM for one still valid, EBADF for one gone (WSAENOBUFS, WSAENOTSOCK) -- and the phrase "the QUIC endpoint's UDP socket was refused by its event loop". A client is told its connection's close, once. A server tells each connected peer's close first, in ascending connection ID order, each once -- a facade clears that peer's sessions before telling it, as for any connection's end --, then its own (connection `0`), once, which finds no session left. A handler that closes the endpoint under those closes is told the rest; one that listens again supersedes the listener's close, as any start after a close does: it hears the remaining peers' closes, not connection `0`'s. What was queued to write is dropped. The backend keeps its connections until the next `listen()` or `connect()` -- which replaces a native backend the endpoint made itself, freeing them -- or the endpoint's destruction.
-<!-- src: qb/src/qb/io/async/quic/endpoint.h:2557-2559 (the kill read first), :3070-3111 (fail_on_the_loops_kill, each peer's close queued); qb/src/qb/io/async/listener.h:2631-2635 (killed_by_its_loop) -->
+<!-- src: qb/src/qb/io/async/quic/endpoint.h:2557-2559 (the kill read first), :3081-3122 (fail_on_the_loops_kill, each peer's close queued); qb/src/qb/io/async/listener.h:2631-2635 (killed_by_its_loop) -->
 
 The kill is one of the ways a server's generation of connections ends; `event::connection_closed`'s doc lists them (3.4, Huly QB-1284). A transport that fails -- the loop's kill, a class's own `fail_transport()` -- tells each peer it told `connected` and has not told closed its close, in the order of their ids, then connection `0`'s. `close()` on a backend a start returned on tells connection `0`'s first, then each peer's. A restart -- `listen()` or `connect()` after a close -- tells each peer still listed its close before the next generation's first `connected`. Two ends are not told: a backend replaced on a live endpoint (`set_backend()`), and `close()` on a backend handed over started, which is the caller's to close; `backend_replaced` at the next start is their end, where a facade clears what it keeps per connection id. Every close is told under a drain, its hooks after it, and nothing of a connection is told after its close.
 <!-- src: qb/src/qb/io/async/quic/events.h:35-53 (the ends of a server's generation) -->
@@ -581,7 +589,7 @@ The kill is one of the ways a server's generation of connections ends; `event::c
 The QUIC layer separates UDP packet RX/TX budgets, per-stream read and write limits, stream credit updates, connection flow control, congestion and loss handled by the backend, and application pending output in `qb` pipes. Credit is extended for the bytes actually consumed, and for the bytes no one will read — and if you build on `server` or `connector`, **that happens for you**: the facade extends credit by exactly the bytes the protocol took out of `in()`, and gives back what a session that ended left in its input, what an admission refused, and what still comes for a stream whose session ended. You call `extend_stream_credit` by hand only on the raw `endpoint` path.
 
 The stream-count quotas are separate from byte credit. `max_streams_bidi` and `max_streams_uni` cap peer-initiated streams open at once. For a peer stream delivered through `stream_open_cb`, the native backend marks it and grants one more stream of the same direction on close. Ngtcp2 already renews the quota for implicitly opened streams, so the backend leaves those to it; locally initiated closes do not grant the peer a slot. A server configured with one remote unidirectional slot accepts four such streams in sequence on the same connection once each prior stream has closed.
-<!-- src: qb/src/qb/io/quic.cpp:1709-1710,2440-2468; qb/tests/io/system/quic/quic-endpoint-loop.cpp:396-437 -->
+<!-- src: qb/src/qb/io/quic.cpp:1711-1712,2442-2470; qb/tests/io/system/quic/quic-endpoint-loop.cpp:396-437 -->
 
 Inbound credit must be flushed so the generated `MAX_STREAM_DATA` / `MAX_DATA` frames reach the peer.
 `extend_stream_credit(...)` updates the backend immediately. Outside event dispatch, the endpoint
@@ -608,14 +616,14 @@ controlled — and control frames still go out. Data the transport refused (cred
 pacing) never makes the backend report `wants_write()`: the next attempt is due after a read, a credit
 grant or the timer, so an endpoint whose only queued data is refused keeps no `EV_WRITE` armed and
 makes no writer attempt on an idle pass.
-<!-- src: qb/src/qb/io/quic.cpp:1905-1917 (the order: stream chunk, DATAGRAM, control), :1965-1978 (spent connection credit), :1980-1985 (a stream refused for its own credit), :2433-2438 (extend_max_stream_data_cb), :603-611 (wants_write); qb/tests/io/system/quic/quic-endpoint-loop.cpp:450-488 (no writer attempt on idle passes) -->
+<!-- src: qb/src/qb/io/quic.cpp:1907-1919 (the order: stream chunk, DATAGRAM, control), :1967-1980 (spent connection credit), :1982-1987 (a stream refused for its own credit), :2435-2440 (extend_max_stream_data_cb), :605-613 (wants_write); qb/tests/io/system/quic/quic-endpoint-loop.cpp:450-488 (no writer attempt on idle passes) -->
 
 QUIC DATAGRAMs are off by default: `settings.enable_datagrams` is `false` and `max_datagram_frame_size` is `0`. Calling `send_datagram(...)` while datagrams are disabled does not silently no-op — the native backend queues a `connection_closed` event with `disconnect_reason::protocol_error` and the reason phrase `QUIC DATAGRAM is not enabled`. Enable datagrams (`settings.enable_datagrams = true` plus a non-zero `max_datagram_frame_size`) before sending. A payload that exceeds `max_datagram_frame_size`, or that overflows the `max_pending_datagram_bytes` / `max_pending_datagram_frames` queue, resolves as `disconnect_reason::buffer_overflow` instead. An empty payload, or a send issued while the connection is closing, is dropped without error. What fails once the backend took a DATAGRAM -- its drain, an allocation -- is logged by the native backend and held by the endpoint: it goes on from the outermost call, the send's own at the top level; a layer that must tell it from a refusal opens a `call_scope` around the send.
 
-Two precisions on that paragraph, both worth knowing before you debug a datagram problem. **The per-payload size check is itself gated on `max_datagram_frame_size > 0`**, so `enable_datagrams = true` with the size left at its `0` default gives you no ceiling at this layer at all. And **every datagram-path refusal closes the connection on the wire**, as the stream path's queue limits do (`quic.cpp:823-830`): `close_on_local_failure()` writes a transport INTERNAL_ERROR, so your endpoint sees `connection_closed` and the peer is told (`quic.cpp:2215-2217`). Until 3.4 the datagram path queued the close alone, nothing went on the wire, and the peer learnt of the end by its idle timeout (Huly QB-1283).
+Two precisions on that paragraph, both worth knowing before you debug a datagram problem. **The per-payload size check is itself gated on `max_datagram_frame_size > 0`**, so `enable_datagrams = true` with the size left at its `0` default gives you no ceiling at this layer at all. And **every datagram-path refusal closes the connection on the wire**, as the stream path's queue limits do (`quic.cpp:825-832`): `close_on_local_failure()` writes a transport INTERNAL_ERROR, so your endpoint sees `connection_closed` and the peer is told (`quic.cpp:2217-2219`). Until 3.4 the datagram path queued the close alone, nothing went on the wire, and the peer learnt of the end by its idle timeout (Huly QB-1283).
 
 <!-- src: qb/src/qb/io/quic/types.h:73 (max_datagram_frame_size), :82 (enable_datagrams) -->
-<!-- src: qb/src/qb/io/quic.cpp:968-1003 (the datagram send path), :984 (the size check is gated on max_datagram_frame_size > 0), :985 (the payload's refusal, closed on the wire), :823-830 (the stream path's), :2215-2217 (close_on_local_failure) -->
+<!-- src: qb/src/qb/io/quic.cpp:970-1005 (the datagram send path), :986 (the size check is gated on max_datagram_frame_size > 0), :987 (the payload's refusal, closed on the wire), :825-832 (the stream path's), :2217-2219 (close_on_local_failure) -->
 
 A stream-session read-buffer overflow is fatal to the stream. Appending past `max_read_buffer_size` ends the session (`buffer_overflow`): it is disposed of -- told `on(event::disconnected)` -- and the `server` / `connector` facade resets its stream with error code `1`, giving back what the session's input held and what the data carried. Publishing past `max_write_buffer_size` returns `nullptr` and ends the session with the same reason; it is not on the read path, and its stream is reset at the session's next hand-over -- the dispatch it published in, a flush, a finish. Both limits are per session and settable with `set_max_read_buffer_size` / `set_max_write_buffer_size`.
 
@@ -627,10 +635,10 @@ A stream-session read-buffer overflow is fatal to the stream. Appending past `ma
 - **The endpoint cannot be moved.** All copy and move operations are deleted. Construct it in place and hold it by pointer or reference; never store it in a container that relocates its elements.
   <!-- src: qb/src/qb/io/async/quic/endpoint.h:1774-1777 -->
 - **The endpoint is destroyed from outside its own frames** (3.4, Huly QB-1284). The code of the program the endpoint runs -- a handler, a hook, a stream session's callback or destructor -- runs under a frame of the endpoint that ends where that code returns. Destroyed under one, the endpoint is not read again: the frame stops the process when control returns to it, with one line on stderr and then `std::terminate()`, in every build; in 3.3.0 that frame read the freed endpoint. A frame that never returns stops nothing: `std::exit()` from a handler exits as it was asked to. A handler that ends its endpoint's life hands it over instead: `qb::io::async::defer([doomed = std::shared_ptr<Endpoint>(std::move(owned))] {})` destroys it at the end of the loop's turn, or the program holds it by a `std::shared_ptr` that one holder keeps across the dispatch. A class derived from the endpoint that runs the program's code and then reads its own state takes an `endpoint::handler_frame` around that call, or documents that its instances are never destroyed from that code. A `handler_frame` spans no suspension: end it before a `co_await`, or keep the endpoint alive until the coroutine has resumed past it.
-  <!-- src: qb/src/qb/io/async/quic/endpoint.h:1778-1788 (the destructor marks its frames), :2703-2748 (the rule, handler_frame); qb/src/qb/io/async/listener.cpp:235-265 (the line, then std::terminate); qb/tests/io/system/quic/quic-endpoint-static-exit.cpp:411 (an exit from a handler) -->
+  <!-- src: qb/src/qb/io/async/quic/endpoint.h:1778-1788 (the destructor marks its frames), :2714-2759 (the rule, handler_frame); qb/src/qb/io/async/listener.cpp:235-265 (the line, then std::terminate); qb/tests/io/system/quic/quic-endpoint-static-exit.cpp:411 (an exit from a handler) -->
 - **Native QUIC requires a backend.** `ensure_backend()` throws `std::runtime_error` when no backend is installed and native QUIC is unavailable; an injected backend is accepted. It is called by `listen` and the `connect` overloads. Before a start of the endpoint returned -- no backend, or one no such start returned on -- `send_stream_data`, `send_datagram`, `extend_stream_credit`, `reset_stream`, `stop_stream` and `close_connection` return without work and make no backend, and `open_bidirectional_stream` / `open_unidirectional_stream` throw `std::runtime_error`. `close()` is different: it still stops its watchers, closes an open socket and marks the endpoint closed; only backend shutdown is conditional. Guard native use with `available()` or `QB_HAS_QUIC` rather than relying on a throw.
   <!-- src: qb/src/qb/io/async/quic/endpoint.h:524-533 (ensure_backend), :2052-2054 (extend_stream_credit no-op), :2151-2157 (close_connection no-op), :2197-2268,2450-2460 (close cleanup) -->
-  <!-- src: qb/src/qb/io/quic.cpp:3612-3621 -->
+  <!-- src: qb/src/qb/io/quic.cpp:3687-3696 -->
 - **Borrowed event payloads do not outlive the dispatch.** Copy `event::stream_data.payload` / `event::datagram.payload` before returning from the handler.
 - **Do not open a stream before `event::connected`.** `connect()` returns while the handshake is still in flight, and opening then throws `std::runtime_error` from the backend.
 - **A mutator called from inside a handler does not deliver its events before that handler returns.** The event drain refuses to re-enter and re-runs afterwards. Sends and other mutators drain packets synchronously; credit-only calls share the final drain after the current batch of handlers unwinds.

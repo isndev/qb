@@ -12759,6 +12759,33 @@ TEST(QuicAdapterKill, EvUndefAndAnOrdinaryReadinessAreNoKill) {
 }
 
 /**
+ * @test The peer's address is the backend's for the connection the id names, while the transport is up
+ * @brief Huly QB-1379: no value before a start, once the transport failed -- the backend not asked --, and from a backend that
+ *        keeps the base's default.
+ */
+TEST(QuicAdapterEndpoint, ThePeersAddressIsTheBackendsOnlyWhileTheTransportIsUp) {
+    namespace t          = quic_adapter_limit_test;
+    FakeQuicBackend *raw = nullptr;
+    t::LimitEndpoint endpoint{make_fake(raw)};
+    raw->peer_answer = qb::io::endpoint{"192.0.2.7", 4242};
+    EXPECT_FALSE(endpoint.peer_endpoint().has_value()) << "an address before a start returned";
+    EXPECT_EQ(raw->peer_calls, 0);
+    ASSERT_TRUE(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    ASSERT_TRUE(endpoint.peer_endpoint(9).has_value());
+    EXPECT_EQ(endpoint.peer_endpoint(9)->to_string(), "192.0.2.7:4242");
+    EXPECT_EQ(raw->peer_connection, 9u);
+    ASSERT_TRUE(endpoint.peer_endpoint().has_value());
+    EXPECT_EQ(raw->peer_connection, 0u);
+    raw->peer_answer.reset();
+    EXPECT_FALSE(endpoint.peer_endpoint(9).has_value()) << "a backend that keeps the default read as telling";
+    raw->peer_answer = qb::io::endpoint{"192.0.2.7", 4242};
+    const int asked  = raw->peer_calls;
+    endpoint.fail_transport_now();
+    EXPECT_FALSE(endpoint.peer_endpoint(9).has_value()) << "an address once the transport failed";
+    EXPECT_EQ(raw->peer_calls, asked) << "the backend asked once the transport failed";
+}
+
+/**
  * @test A backend that keeps the base's default tells no credit: the endpoint answers no value, not 0
  * @brief Huly QB-1284: 0 was one answer for two facts -- "none left" and "this backend does not tell" --, and a caller
  *        that waits for a raise at 0 (qbm-http's HTTP/3 client stops its pass there) waited for ever over a backend that
