@@ -1027,6 +1027,13 @@ policy.
   covered: a server on two registries whose session classes share one `tcp::client<>` base. An `extractSession()` whose
   `on(event::extracted&&)` throws leaves a lingering session its bound: it still ends.
 
+- **`registerSession()` ends the session whose own `start()` throws (Huly QB-1361).** A session class may declare a
+  `start()` of its own, which a server calls as it registers the session. When it threw before the one it inherits had
+  run, the exception reached the caller and the session stayed registered with nothing to end it: its connection
+  open, and counted by `set_max_sessions()`. It is contained now as an exception of the server's `on(Session&)` is:
+  logged, the session ended with `disconnect_reason::handler_error`, and `registerSession()` returns `nullptr`. A
+  `start()` that ends the server is safe too: nothing of the server is read after it.
+
 - **A STARTTLS negotiator that throws fails its connect (3.4, Huly QB-1353).** An exception from the `advance()` of
   the negotiator given to `starttls_connect()` was logged, and `advance()` was called again at every pass of the loop:
   without a deadline the connect was never answered. The first exception now ends the connect as `fail` does. It is

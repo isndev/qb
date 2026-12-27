@@ -962,7 +962,8 @@ public:
      *       peer lookup and TLS handle access all silently address fd `-1` there — they
      *       fail, and nothing reports it. Do that work in the server's `on(_Session&)` hook
      *       (step 4), which exists for exactly this and runs with the socket installed.
-     * @note **A hook that throws** (Huly QB-1283) is contained here: logged, its session ended --
+     * @note **A hook that throws** (Huly QB-1283), or a `start()` of the session's class's own that does (Huly
+     *       QB-1361), is contained here: logged, its session ended --
      *       `disconnect_reason::handler_error`, disposed of at its next dispatch -- and registration returns `nullptr`,
      *       as when the cap refuses. The caller goes on: an acceptor listening, an actor that hands sockets over
      *       serving the next -- a rethrow reached that actor's handler, and qb-core's fail-stop stopped its whole core.
@@ -1004,30 +1005,42 @@ public:
         if constexpr (detail::session_registry<_Session>::listing_)
             detail::registry_link_access::link(client, __registry__._registered);
         client.transport() = std::move(new_io);
-        // The class's own start(), as in 3.3.0, where it has one.
-        if constexpr (requires { registered.start(); })
-            registered.start();
-        else
-            client.start();
-        if constexpr (qb::has_on<_Derived, _Session &>) {
-            // A hook that throws leaves a session registered, started and half-configured: it is ended
-            // (`handler_error`, its next dispatch disposes of it) and registration reports no session (Huly QB-1283).
-            try {
+        // The class's own start(), as in 3.3.0, where it has one, then the server's hook. One that throws leaves a session
+        // registered and half-configured, which the loop may not watch yet: it is ended (`handler_error`, its next
+        // dispatch disposes of it) and registration reports no session (Huly QB-1283, QB-1361).
+        [[maybe_unused]] const char *running = "a session's start()";
+        try {
+            if constexpr (requires { registered.start(); })
+                registered.start();
+            else
+                client.start();
+            if (registry_frame.destroyed())
+                return nullptr;
+            if constexpr (qb::has_on<_Derived, _Session &>) {
+                running = "a server's on(Session&)";
                 static_cast<_Derived &>(*this).on(registered);
-            } catch (...) {
-                if (registry_frame.destroyed())
-                    return nullptr;
-                qb::io::async::detail::log_handler_exception("a server's on(Session&)",
-                                                             "the session ends (handler_error), registration returns nullptr");
-                // The base's own disconnect(int), through the base, as take_transport_() calls its stop(): a session may
-                // declare a `disconnect()` of its own that means something else, or has another signature -- and so
-                // its reason, read on the same base. A hook that ended it before it threw keeps that end
-                // and its reason.
-                auto &session_io = static_cast<detail::session_io_base_t<_Session> &>(registered);
+            }
+        } catch (...) {
+            if (registry_frame.destroyed())
+                return nullptr;
+            // The base's own disconnect(int), through the base, as take_transport_() calls its stop(): a session may
+            // declare a `disconnect()` of its own that means something else, or has another signature -- and so
+            // its reason, read on the same base. What ended it before it threw keeps that end and its reason. A class
+            // built on none of qb's io bases has no end qb can ask for: the exception is its program's, as in 3.3.0.
+            using session_io_t = detail::session_io_base_t<_Session>;
+            if constexpr (requires(session_io_t &io) {
+                              io.disconnection_reason();
+                              io.disconnect(0);
+                          }) {
+                qb::io::async::detail::log_handler_exception(running, "the session ends (handler_error), registration returns nullptr");
+                auto &session_io = static_cast<session_io_t &>(registered);
                 if (session_io.disconnection_reason() == 0)
                     session_io.disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::handler_error));
                 return nullptr;
-            }
+            } else
+                throw;
+        }
+        if constexpr (qb::has_on<_Derived, _Session &>) {
             if (registry_frame.destroyed())
                 return nullptr;
             // The hook may have extracted or replaced the session: `session` alone keeps it alive
