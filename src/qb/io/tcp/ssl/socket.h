@@ -958,6 +958,16 @@ public:
     int disconnect() noexcept;
 
     /**
+     * @brief `tcp::socket::close()`, the `SSL` object taken off the descriptor first (since 3.4, Huly QB-1424).
+     * @param shut_how What the `shutdown()` made before the close ends, `QB_SD_NONE` for none.
+     * @details The number of a closed descriptor may be another connection's at once: a `read()` or a `write()` made after
+     *          this one reaches no descriptor and fails (`EBADF`, `WSAENOTSOCK`), whatever the system did with the number.
+     *          What the session knows is still answered, and a BIO of the program's own that does not speak through this
+     *          descriptor -- a pair in memory -- is left as it is. Sends no `close_notify`: `disconnect()` does.
+     */
+    void close(int shut_how = QB_SD_BOTH) noexcept;
+
+    /**
      * @brief Tell the peer this side sends nothing more: one TLS `close_notify` alert, never awaited.
      * @return true when the alert was handed to the socket by this call: the peer will read a clean end of stream.
      * @details The fast shutdown OpenSSL documents (`SSL_shutdown()` called once): this side's alert is written and

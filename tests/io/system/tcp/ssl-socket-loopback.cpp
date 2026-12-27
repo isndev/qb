@@ -2341,6 +2341,90 @@ TEST(SSLSocketLoopback, SelfMoveAssignmentIsANoOp) {
     EXPECT_TRUE(sock.verify_peer());
 }
 
+/**
+ * @test The BIOs a program gives a session are its own: the socket speaks through them whether it holds a descriptor, never held
+ *       one or has closed the one it held.
+ */
+TEST(SSLSocketLoopback, ASocketSpeaksThroughTheProgramsOwnBiosWhateverItsDescriptor) {
+    ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
+    const std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> context{make_server_context(), &SSL_CTX_free};
+    ASSERT_NE(context, nullptr);
+    for (const bool opened : {false, true}) {
+        SCOPED_TRACE(opened ? "opened, then closed" : "never opened");
+        qb::io::tcp::ssl::socket client;
+        client.set_insecure();
+        ASSERT_EQ(client.init_client("localhost"), 0);
+        const std::unique_ptr<SSL, decltype(&SSL_free)> server{SSL_new(context.get()), &SSL_free};
+        BIO                                            *near_end = nullptr, *far_end = nullptr;
+        ASSERT_EQ(BIO_new_bio_pair(&near_end, 0, &far_end, 0), 1);
+        SSL_set_bio(client.ssl_handle(), near_end, near_end);
+        SSL_set_bio(server.get(), far_end, far_end);
+        SSL_set_accept_state(server.get());
+        if (opened) {
+            ASSERT_EQ(client.bind(qb::io::endpoint("127.0.0.1", 0)), 0);
+        }
+        ASSERT_EQ(client.is_open(), opened);
+
+        char octets[16] = {};
+        for (int i = 0; i < 16 && !(SSL_is_init_finished(client.ssl_handle()) && SSL_is_init_finished(server.get())); ++i) {
+            ASSERT_EQ(client.read(octets, sizeof octets), 0);
+            static_cast<void>(SSL_do_handshake(server.get()));
+        }
+        ERR_clear_error();
+        ASSERT_TRUE(SSL_is_init_finished(client.ssl_handle()) && SSL_is_init_finished(server.get()));
+
+        for (int i = 0; i < 2; ++i) {
+            ASSERT_EQ(client.write("ping", 4), 4);
+            ASSERT_EQ(SSL_read(server.get(), octets, sizeof octets), 4);
+            EXPECT_EQ(std::string_view(octets, 4), "ping");
+            ASSERT_EQ(SSL_write(server.get(), "answer", 6), 6);
+            ASSERT_EQ(client.read(octets, sizeof octets), 6);
+            EXPECT_EQ(std::string_view(octets, 6), "answer");
+            client.close(); // then once more
+            EXPECT_FALSE(client.is_open());
+        }
+    }
+}
+
+/**
+ * @test A session that speaks through its socket's descriptor speaks through none once the socket is closed: the number is the
+ *       system's to give again. So with a BIO of the program's on that descriptor, which does not close it a second time.
+ */
+TEST(SSLSocketLoopback, AClosedSocketLeavesItsSessionNoDescriptor) {
+    qb::io::tcp::listener listener;
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+    static int closes; // whether the BIO would close the descriptor it is taken off
+    for (const bool programs : {false, true}) {
+        SCOPED_TRACE(programs ? "a BIO of the program's" : "the socket's own");
+        qb::io::tcp::ssl::socket client;
+        client.set_insecure();
+        const int began = client.n_connect_v4("127.0.0.1", listener.local_endpoint().port());
+        ASSERT_TRUE(began == 0 || qb::io::socket::connect_in_progress(qb::io::socket::get_last_errno()));
+        if (programs) {
+            BIO *const own = BIO_new_socket(static_cast<int>(client.native_handle()), BIO_CLOSE);
+            SSL_set_bio(client.ssl_handle(), own, own);
+        }
+        char octet = 0;
+        ASSERT_EQ(client.read(&octet, 1), 0) << "the first step of the handshake was refused";
+        ASSERT_EQ(SSL_get_fd(client.ssl_handle()), static_cast<int>(client.native_handle()));
+        closes = -1;
+        BIO_set_callback_ex(SSL_get_rbio(client.ssl_handle()),
+                            [](BIO *bio, int oper, const char *, std::size_t, int asked, long, int ret, std::size_t *) -> long {
+                                if (oper == BIO_CB_CTRL && asked == BIO_C_SET_FD)
+                                    closes = static_cast<int>(BIO_get_close(bio));
+                                return ret;
+                            });
+        client.close();
+        EXPECT_FALSE(client.is_open());
+        ASSERT_NE(SSL_get_rbio(client.ssl_handle()), nullptr);
+        EXPECT_EQ(BIO_get_fd(SSL_get_rbio(client.ssl_handle()), nullptr), -1);
+        EXPECT_EQ(closes, BIO_NOCLOSE) << "the BIO closed the descriptor before its socket did";
+        EXPECT_EQ(client.read(&octet, 1), -1);
+        EXPECT_EQ(qb::io::socket::get_last_errno(), qb::io::socket_error_not_a_socket);
+        EXPECT_EQ(client.write("x", 1), -1);
+    }
+}
+
 // Raw qb::io::ssl::* free-function branches not covered by the null-guard sweep in
 // unit/ssl/ssl-context-config.cpp: bogus min/max protocol versions, a VALID CApath
 // directory, and a valid-cert / non-matching-key pair.

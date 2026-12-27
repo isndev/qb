@@ -1211,18 +1211,26 @@ policy.
 
 - **A handler that closes its object's transport ends the object (Huly QB-1424).** `close()` or `transport().close()`,
   called in a handler of a message, of the connection's other events or of its `with_timeout` timer, ends the object
-  when that handler returns: `on(disconnected)` once, with `user_initiated` unless a `disconnect()` gave another
-  reason, and a session goes back to its server. Nothing more is read or written: the descriptor's number may be
-  another object's by then. On Windows too, that object is served. A closed TLS socket refuses to read and write. An
-  object the handler stopped is told nothing, and one it connected and started again goes on. A transport closed from
-  elsewhere tells its object nothing: call `disconnect()`. `not_ok()` and `clear_protocols()` called outside a handler
-  tell `protocol_error` on `io<>` as on `input<>`, and `close_after_deliver()` with nothing queued tells 0.
+  when that handler returns: `on(disconnected)` once, with `user_initiated` unless a `disconnect()` gave another reason,
+  and a session goes back to its server. Nothing more is read or written: the descriptor's number may be another
+  object's by then. On Windows too, that object is served. An object the handler stopped is told nothing, and one it
+  connected and started again goes on. A transport closed from elsewhere tells its object nothing: call `disconnect()`.
+  `not_ok()` and `clear_protocols()` called outside a handler tell `protocol_error` on `io<>` as on `input<>`, and
+  `close_after_deliver()` with nothing queued tells 0.
 
 - **A connect that fails closes the descriptor it opened (Huly QB-1424).** `connect(endpoint)`, its timed form and
   `n_connect(endpoint)`, of `tcp::socket` and of `tcp::ssl::socket`, open a descriptor when the socket has none. One
   that is refused, or runs out of time, closes it, as `connect()` over a list does between two addresses: `is_open()` is
   false and the last error is the connect's. A descriptor that was open before the call is kept, and so is that of a
   connect under way.
+
+- **`tcp::ssl::socket::close()` takes the session off the descriptor (Huly QB-1424).** The `SSL` object kept the number
+  of the closed descriptor. `close()`, now a member of the TLS socket, takes it off before the descriptor goes: a
+  `read()` or a `write()` made afterwards, or after a next connect that is refused, reaches no descriptor and fails with
+  `EBADF` (`WSAENOTSOCK` on Windows), whoever has the number by then. What the session knows, its peer's certificate or
+  its cipher, is still answered. The BIOs a program gave the `SSL` object are left as they are, unless they speak
+  through that descriptor: a pair in memory serves a socket that never had a descriptor, or has closed it. A class
+  derived from the TLS socket that closes with `tcp::socket::close()` calls `tcp::ssl::socket::close()` instead.
 
 - **A JSON datagram that cannot be decoded is dropped, and the UDP object goes on (Huly QB-1423).**
   `qb::protocol::json` and `json_packed` refuse a message that is framed and does not decode. On a datagram transport

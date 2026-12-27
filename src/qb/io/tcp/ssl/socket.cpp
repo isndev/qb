@@ -1452,8 +1452,6 @@ int
 socket::read(void *data, std::size_t size) noexcept {
     if (!_ssl_handle)
         return fail_with_(ENOTCONN);
-    if (!is_open()) [[unlikely]]
-        return fail_with_(qb::io::socket_error_not_a_socket); // closed: the number OpenSSL kept may be another socket's (QB-1424)
     if (size > static_cast<std::size_t>(std::numeric_limits<int>::max()))
         size = static_cast<std::size_t>(std::numeric_limits<int>::max());
     auto ret = handCheck();
@@ -1552,8 +1550,6 @@ int
 socket::write(const void *data, std::size_t size) noexcept {
     if (!_ssl_handle)
         return fail_with_(ENOTCONN);
-    if (!is_open()) [[unlikely]]
-        return fail_with_(qb::io::socket_error_not_a_socket); // as read()'s: the number may be another socket's (QB-1424)
     if (size > static_cast<std::size_t>(std::numeric_limits<int>::max()))
         size = static_cast<std::size_t>(std::numeric_limits<int>::max());
     auto ret = handCheck();
@@ -2104,6 +2100,34 @@ socket::begin_connect_() noexcept {
     _failure_kind   = failure_none;
     _failure_value  = 0;
     _failure_detail = 0;
+}
+
+namespace {
+/// A BIO that speaks through the descriptor `closing` speaks through none from here. One of the program's that does -- made
+/// with BIO_CLOSE -- does not close it: this socket does, once.
+void
+let_go_of(BIO *const way, ::socket_type const closing) noexcept {
+    BIO *const through = way ? BIO_find_type(way, BIO_TYPE_DESCRIPTOR) : nullptr;
+    int        number  = -1;
+    if (!through || BIO_get_fd(through, &number) < 0 || static_cast<::socket_type>(number) != closing)
+        return;
+    static_cast<void>(BIO_set_close(through, BIO_NOCLOSE));
+    BIO_set_fd(through, -1, BIO_NOCLOSE);
+}
+} // namespace
+
+// The number of a closed descriptor is the system's, which may give it to another connection at once. OpenSSL kept it: a
+// read() or a write() made after the close, or after a connect that was refused, went to that connection. Taken off here,
+// once, no call of the session has to ask: what is made after the close meets no descriptor, and is told so (EBADF,
+// WSAENOTSOCK), as on a plain socket. What the session knows -- its peer, its cipher, the session to resume, octets it had
+// decrypted -- stays, and so does a BIO that speaks through anything else, a pair in memory of the program's (Huly QB-1424).
+void
+socket::close(int const shut_how) noexcept {
+    if (SSL *const ssl = _ssl_handle.get(); ssl && is_open()) {
+        let_go_of(SSL_get_rbio(ssl), native_handle());
+        let_go_of(SSL_get_wbio(ssl), native_handle());
+    }
+    tcp::socket::close(shut_how);
 }
 
 int
