@@ -782,8 +782,8 @@ public:
 
 inline void
 deliver_quic_packets(qb::io::quic::backend &from, qb::io::quic::backend &to) {
-    for (auto &packet : from.drain_packets()) {
-        qb::io::quic::packet_view view{packet.remote, packet.local, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}};
+    for (auto &packet : from.drain_packets()) { // the receiver's remote address is the sender's own
+        qb::io::quic::packet_view view{packet.local, packet.remote, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}};
         to.on_udp_datagram(view);
     }
 }

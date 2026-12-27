@@ -638,15 +638,14 @@ namespace quic_handshake_unknown_connection_test {
 
 using qb::io::quic::backend;
 
-/// Hands the server's packets to the client each is for, by the client's port. Hand-delivered, a packet keeps the two
-/// addresses as its sender wrote them (`deliver_quic_packets()`): the server's replies carry the client's port as `local`.
+/// Hands the server's packets to the client each is for, by the client's port.
 void
 deliver_to_clients(backend &server, std::vector<std::pair<std::uint16_t, backend *>> const &clients) {
     for (auto &packet : server.drain_packets())
         for (auto const &[port, client] : clients)
-            if (packet.local.port() == port || packet.remote.port() == port) {
+            if (packet.remote.port() == port) {
                 qb::io::quic::packet_view view{
-                    packet.remote, packet.local, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}
+                    packet.local, packet.remote, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}
                 };
                 client->on_udp_datagram(view);
             }
@@ -812,7 +811,7 @@ TEST(QuicHandshakeNativeBackend, APeerThatClosesInItsHandshakesBatchTakesAnOpenI
             << "a send through an open on a connection listed closed was queued";
         std::size_t written = 0;
         for (auto const &packet : server->drain_packets())
-            written += packet.local.port() == 54321 || packet.remote.port() == 54321 ? 1 : 0;
+            written += packet.remote.port() == 54321 ? 1 : 0;
         EXPECT_EQ(written, 0u) << "an open on a connection listed closed wrote to it";
         if (beside) {
             EXPECT_EQ(server->local_streams_left(id_b, bidi), b_credit) << "an open for A spent B's credit";
@@ -865,7 +864,7 @@ TEST(QuicHandshakeNativeBackend, StreamDataForADrainingConnectionIsQueuedUpToIts
     EXPECT_GT(queued->first, 0u) << "the case proves nothing: nothing was queued";
     std::size_t to_the_peer = 0;
     for (auto const &packet : server->drain_packets())
-        to_the_peer += packet.local.port() == 54321 || packet.remote.port() == 54321 ? 1 : 0;
+        to_the_peer += packet.remote.port() == 54321 ? 1 : 0;
     EXPECT_EQ(to_the_peer, 0u) << "a draining connection wrote";
     int closes = 0;
     for (auto const &event : server->drain_events())
@@ -1215,7 +1214,7 @@ TEST(QuicHandshakeNativeBackend, APeersStopSendingIsToldAtItsReceiptOnceAndTheSt
                 << "a send on one stopped stream ended the connection";
             for (auto &packet : written) {
                 qb::io::quic::packet_view view{
-                    packet.remote, packet.local, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}
+                    packet.local, packet.remote, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}
                 };
                 stopper.on_udp_datagram(view);
             }
@@ -1522,14 +1521,14 @@ TEST_P(Refusal, InitialIsClosedWithoutAConnectionAndAdmissionCanResume) {
     ASSERT_TRUE(server->set_accepting_connections(false));
     ASSERT_TRUE(server->set_accepting_connections(false));
     for (auto const &initial : initials) {
-        server->on_udp_datagram({initial.remote, initial.local, initial.payload});
+        server->on_udp_datagram({initial.local, initial.remote, initial.payload});
         ASSERT_TRUE(server->wants_write());
         auto refusal = server->drain_packets();
         ASSERT_EQ(refusal.size(), 1u);
         EXPECT_LE(refusal.front().payload.size(), initial.payload.size());
         EXPECT_FALSE(server->wants_write());
         EXPECT_EQ(server->next_timeout(), std::chrono::steady_clock::time_point::max());
-        client->on_udp_datagram({refusal.front().remote, refusal.front().local, refusal.front().payload});
+        client->on_udp_datagram({refusal.front().local, refusal.front().remote, refusal.front().payload});
     }
     EXPECT_EQ(server->current_stats().active_connections, 0u);
     EXPECT_TRUE(server->drain_events().empty()) << "refusal must not close the listener or publish a child";
@@ -1618,7 +1617,7 @@ TEST(QuicHandshakeNativeBackend, RefusalDropsMalformedInputAndBoundsCoalescedOut
     malformed.emplace_back(1200, std::byte{0});                                             // unknown short-header packet
     for (std::size_t i = 0; i < malformed.size(); ++i) {
         SCOPED_TRACE(i);
-        server->on_udp_datagram({packet.remote, packet.local, malformed[i]});
+        server->on_udp_datagram({packet.local, packet.remote, malformed[i]});
         EXPECT_FALSE(server->wants_write());
         EXPECT_TRUE(server->drain_packets().empty());
         EXPECT_TRUE(server->drain_events().empty());
@@ -1626,7 +1625,7 @@ TEST(QuicHandshakeNativeBackend, RefusalDropsMalformedInputAndBoundsCoalescedOut
     }
     auto coalesced = packet.payload;
     coalesced.insert(coalesced.end(), packet.payload.begin(), packet.payload.end());
-    server->on_udp_datagram({packet.remote, packet.local, coalesced});
+    server->on_udp_datagram({packet.local, packet.remote, coalesced});
     const auto response = server->drain_packets();
     ASSERT_EQ(response.size(), 1u) << "one received datagram funds at most one stateless refusal";
     EXPECT_LE(response.front().payload.size(), coalesced.size());
@@ -1708,7 +1707,7 @@ TEST(QuicHandshakeNativeBackend, StatelessRetrySecretFailureFailsClosedThenRecov
     ASSERT_FALSE(initial.empty());
     const auto deliver = [&](qb::io::quic::packet const &datagram) {
         server->on_udp_datagram(
-            {datagram.remote, datagram.local, std::span<const std::byte>{datagram.payload.data(), datagram.payload.size()}});
+            {datagram.local, datagram.remote, std::span<const std::byte>{datagram.payload.data(), datagram.payload.size()}});
     };
     EXPECT_FALSE(qb::io::quic::test::retry_secret_ready(*server));
 
@@ -3827,7 +3826,7 @@ TEST_P(QuicReadHalfRetransmissionTest, UnackedBidiWriteSurvivesPacketLoss) {
     while (!server_saw_opener && std::chrono::steady_clock::now() < opener_deadline) {
         for (auto const &packet : client->drain_packets()) {
             ++client_datagrams;
-            server->on_udp_datagram({packet.remote, packet.local, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}});
+            server->on_udp_datagram({packet.local, packet.remote, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}});
         }
         deliver_quic_packets(*server, *client);
         for (auto const &event : server->drain_events()) {
@@ -4717,7 +4716,7 @@ TEST(QuicHandshakeNativeBackend, AHandshakeThatTimesOutIsToldTheInternalErrorIts
         const auto give = [&](std::vector<qb::io::quic::packet> const &packets) {
             if (peer_reads)
                 for (auto const &p : packets)
-                    server->on_udp_datagram({p.remote, p.local, std::span<const std::byte>{p.payload.data(), p.payload.size()}});
+                    server->on_udp_datagram({p.local, p.remote, std::span<const std::byte>{p.payload.data(), p.payload.size()}});
             static_cast<void>(server->drain_packets()); // what the peer writes back never reaches the client
         };
         give(client->drain_packets());
@@ -5653,7 +5652,7 @@ protected:
         for (;;) {
             for (auto const &packet : client().drain_packets()) {
                 before_datagram();
-                p.server->on_udp_datagram({packet.remote, packet.local, packet.payload});
+                p.server->on_udp_datagram({packet.local, packet.remote, packet.payload});
             }
             before_events();
             for (auto const &event : p.server->drain_events())
@@ -6404,14 +6403,10 @@ struct peers {
     route_server() {
         std::size_t routed = 0;
         for (auto &packet : server->drain_packets()) {
-            // deliver_quic_packets() hands the server a peer's packet with its two addresses as the peer wrote them: the
-            // server's answers carry the peer's address as their `local`.
-            std::size_t i = static_cast<std::size_t>(packet.remote.port()) - 54321;
-            if (i >= clients.size())
-                i = static_cast<std::size_t>(packet.local.port()) - 54321;
+            const std::size_t i = static_cast<std::size_t>(packet.remote.port()) - 54321;
             if (i < clients.size()) {
                 clients[i]->on_udp_datagram(
-                    {packet.remote, packet.local, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}});
+                    {packet.local, packet.remote, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}});
                 ++routed;
             }
         }
@@ -6705,7 +6700,7 @@ TEST(QuicNativeServerTurn, AWriteTheLibraryHoldsForItsPacingLeavesAtTheTimerPass
             const auto acknowledgement = client.drain_packets();
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             for (auto const &packet : acknowledgement)
-                p.server->on_udp_datagram({packet.remote, packet.local, packet.payload});
+                p.server->on_udp_datagram({packet.local, packet.remote, packet.payload});
             ASSERT_TRUE(p.quiet()) << "a burst was never acknowledged";
         }
     }

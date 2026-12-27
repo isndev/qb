@@ -387,7 +387,7 @@ TEST(QuicNativeAllocFailure, AnAcceptThatAnAllocationRefusedLeavesTheClientsNext
             const auto hand_over = [&] {
                 for (auto const &packet : flight)
                     pair.server->on_udp_datagram(
-                        {packet.remote, packet.local, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}});
+                        {packet.local, packet.remote, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}});
             };
             if (from_a_retry) { // the last datagram first: a Retry, though Retry is off; then the others make a connection the token's lets go
                 ASSERT_GE(flight.size(), 2u) << "the first flight is one datagram: no Retry";
@@ -396,7 +396,7 @@ TEST(QuicNativeAllocFailure, AnAcceptThatAnAllocationRefusedLeavesTheClientsNext
                 ASSERT_EQ(pair.server->current_stats().active_connections, 1u);
                 for (auto const &packet : pair.server->drain_packets())
                     pair.client->on_udp_datagram(
-                        {packet.remote, packet.local, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}});
+                        {packet.local, packet.remote, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}});
                 flight = pair.client->drain_packets();
             }
             arm(n);
@@ -1108,16 +1108,15 @@ struct Trio {
 
     qb::io::test::stop_witness stops; ///< of this thread, from the making of the pair
 
-    /// What the server wrote, given to the client it was written to: its path's local address is the client's, the
-    /// in-memory delivery handing each side the addresses its peer wrote.
+    /// What the server wrote, given to the client it was written to.
     void
     from_server() {
         for (auto &packet : server->drain_packets()) {
             for (std::size_t i = 0; i < clients.size(); ++i) {
-                if (packet.local.port() != at[i].port())
+                if (packet.remote.port() != at[i].port())
                     continue;
                 qb::io::quic::packet_view view{
-                    packet.remote, packet.local, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}
+                    packet.local, packet.remote, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}
                 };
                 clients[i]->on_udp_datagram(view);
             }
@@ -1466,7 +1465,7 @@ TEST(QuicNativeAllocFailure, EveryConnectionIdAServerGaveRoutesWhicheverAllocati
                         std::vector<std::byte> datagram(1 + id.size() + 40, std::byte{0x5a});
                         std::transform(id.begin(), id.end(), datagram.begin() + 1, [](char const c) { return static_cast<std::byte>(c); });
                         const auto read = pair.server->current_stats().packets_received;
-                        pair.server->on_udp_datagram({pair.server_at, pair.client_at, std::span<const std::byte>{datagram}});
+                        pair.server->on_udp_datagram({pair.client_at, pair.server_at, std::span<const std::byte>{datagram}});
                         EXPECT_EQ(pair.server->current_stats().packets_received, read + 1)
                             << "the drain made again gave " << flight.size() << " packets, and a " << (known.contains(id) ? "known" : "new")
                             << " id of the connection routes to nothing";
@@ -1475,7 +1474,7 @@ TEST(QuicNativeAllocFailure, EveryConnectionIdAServerGaveRoutesWhicheverAllocati
                 for (auto const &id : qb::io::quic::test::connection_ids(*pair.server, connection))
                     known.insert(id);
                 for (auto const &packet : flight)
-                    pair.client->on_udp_datagram({packet.remote, packet.local, std::span<const std::byte>{packet.payload}});
+                    pair.client->on_udp_datagram({packet.local, packet.remote, std::span<const std::byte>{packet.payload}});
                 for (auto const &event : pair.client->drain_events())
                     client_connected |= event.type == qb::io::quic::backend_event::kind::connected;
             }
@@ -1548,7 +1547,7 @@ TEST(QuicNativeAllocFailure, AStreamParkedForCreditThatAnAllocationRefusedKeepsI
             pair.client->send_stream_data(0, stream, bytes_of(chunk), false);
         for (auto &packet : held) { // given now: the server acknowledges them in the phase below
             qb::io::quic::packet_view view{
-                packet.remote, packet.local, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}
+                packet.local, packet.remote, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}
             };
             pair.server->on_udp_datagram(view);
         }
@@ -1576,7 +1575,7 @@ TEST(QuicNativeAllocFailure, AStreamParkedForCreditThatAnAllocationRefusedKeepsI
             left = pause();
             for (auto &packet : out) {
                 qb::io::quic::packet_view view{
-                    packet.remote, packet.local, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}
+                    packet.local, packet.remote, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}
                 };
                 pair.server->on_udp_datagram(view);
             }
@@ -1723,7 +1722,7 @@ TEST(QuicNativeAllocFailure, AReadsFatalErrorClosesTheConnectionWhateverItsClose
                 server->on_timeout(now);
             for (auto &packet : server->drain_packets()) {
                 qb::io::quic::packet_view view{
-                    packet.remote, packet.local, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}
+                    packet.local, packet.remote, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}
                 };
                 quic_native_alloc_failure_test::resume(left);
                 try {
@@ -1819,7 +1818,7 @@ limit_close_kept(Pair &pair, std::uint64_t stream) {
 inline void
 give(std::vector<qb::io::quic::packet> &packets, qb::io::quic::backend &to) {
     for (auto &packet : packets) {
-        qb::io::quic::packet_view view{packet.remote, packet.local, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}};
+        qb::io::quic::packet_view view{packet.local, packet.remote, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}};
         to.on_udp_datagram(view);
     }
 }
@@ -3353,7 +3352,7 @@ ranks_of(call c) {
     const auto flight = client->drain_packets();
     refuse(0);
     for (auto const &packet : flight)
-        server->on_udp_datagram({packet.remote, packet.local, packet.payload});
+        server->on_udp_datagram({packet.local, packet.remote, packet.payload});
     const auto end = watched.sizes.size() + 1;
     if (end <= connection + role
         || !std::equal(sizes.begin() + static_cast<std::ptrdiff_t>(negotiated), sizes.end(),
@@ -3478,7 +3477,7 @@ TEST_P(QuicSessionSetUp, ACallOpensslRefusesRefusesTheStartAndLeavesNothing) {
             const auto flight    = client->drain_packets();
             const auto hand_over = [&] {
                 for (auto const &packet : flight)
-                    server->on_udp_datagram({packet.remote, packet.local, packet.payload});
+                    server->on_udp_datagram({packet.local, packet.remote, packet.payload});
             };
             const auto before = server->current_stats();
             t::leave_two_entries();
@@ -3735,7 +3734,7 @@ TEST(QuicNativeAllocFailure, EntriesTheProgramLeftInTheQueueRefuseNoStartAndEndN
     ASSERT_FALSE(flight.empty());
     for (auto const &packet : flight) {
         t::leave_two_entries();
-        server->on_udp_datagram({packet.remote, packet.local, packet.payload});
+        server->on_udp_datagram({packet.local, packet.remote, packet.payload});
         nothing_added("the accept");
     }
     EXPECT_EQ(server->current_stats().active_connections, 1u) << "the client's Initial made no connection";
