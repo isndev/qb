@@ -140,7 +140,7 @@ What each call does:
 
 After `join()` (or after `start(false)` in a single-core engine), check `engine.hasError()` to detect a core that terminated on an error.
 
-<!-- src: qb/src/qb/core/Main.h:1017-1034,1036-1042,1053-1059 -->
+<!-- src: qb/src/qb/core/Main.h:1016-1033,1035-1041,1052-1058 -->
 
 ## 4. A two-actor program: ping/pong
 
@@ -242,7 +242,7 @@ Notes on the new pieces:
 
 Both actors run on core 0 here. To distribute them across cores, pass a different `CoreId` to `addActor`; messages cross cores over lock-free queues with no code change. See [the threading model](../2_core_concepts/threading_model.md).
 
-<!-- src: examples/01-actors/02-messaging.cpp (the shipped request/response program this section mirrors), qb/src/qb/core/Actor.cpp:668-675,714-717, qb/src/qb/core/ActorId.h:435-441,536-538, qb/src/qb/core/Main.h:1080 -->
+<!-- src: examples/01-actors/02-messaging.cpp (the shipped request/response program this section mirrors), qb/src/qb/core/Actor.cpp:668-675,714-717, qb/src/qb/core/ActorId.h:435-441,536-538, qb/src/qb/core/Main.h:1079 -->
 
 ## 5. Add a non-blocking timer
 

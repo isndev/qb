@@ -86,7 +86,7 @@ Two practical rules follow. First, sending an event never throws, so you cannot 
 
 ### Dead letters: what reached no actor
 
-An event that reaches no actor is a **dead letter**, and since 3.3 every one of them is accounted for by the core that gave up on it (Huly QB-163). Until then the engine logged one shape — a unicast whose type no actor of the core had registered — and dropped the others in silence, among them the commonest: a unicast to a dead or unknown id whose type *some* actor of the core handles, which is exactly what a stale `ActorId` looks like. The reason travels with the letter, as a `qb::DeadLetterReason` (`src/qb/core/DeadLetter.h:42-61`):
+An event that reaches no actor is a **dead letter**, and since 3.3 every one of them is accounted for by the core that gave up on it (Huly QB-163). Until then the engine logged one shape — a unicast whose type no actor of the core had registered — and dropped the others in silence, among them the commonest: a unicast to a dead or unknown id whose type *some* actor of the core handles, which is exactly what a stale `ActorId` looks like. The reason travels with the letter, as a `qb::DeadLetterReason` (`src/qb/core/DeadLetter.h:42-63`):
 
 | Reason | What happened |
 |---|---|

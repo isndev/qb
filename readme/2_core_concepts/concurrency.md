@@ -33,7 +33,7 @@ Three structural invariants make this hold:
 
 2. **A core owns its actors exclusively.** A `VirtualCore` owns its set of actors in a single thread; its internal actor maps and id pool perform no synchronization, because no other thread reaches them. Actors communicate only via events and pipes, never by touching another core's actor state. (`src/qb/core/VirtualCore.h:407-411`, the `_ids`, `_actors` and `_service_actors` fields). Incarnation storage belongs to `detail::ActorIdPool` (`src/qb/core/detail/actor_id_pool.h:41-90`)
 
-3. **Construction is core-thread-only.** Before startup, [`Main::core(idx).addActor<T>(...)`](../4_qb_core/engine.md) configures a factory and reserves its instance ID on the caller thread (`src/qb/core/Main.h:1198-1247`); it does not construct the actor there. Startup runs that factory on the owning worker. Runtime `addRefActor<T>()` constructs on the current worker. Direct actor construction on the main thread or an arbitrary user thread is a programming error (`src/qb/core/Actor.cpp:669-672`).
+3. **Construction is core-thread-only.** Before startup, [`Main::core(idx).addActor<T>(...)`](../4_qb_core/engine.md) configures a factory and reserves its instance ID on the caller thread (`src/qb/core/Main.h:1197-1246`); it does not construct the actor there. Startup runs that factory on the owning worker. Runtime `addRefActor<T>()` constructs on the current worker. Direct actor construction on the main thread or an arbitrary user thread is a programming error (`src/qb/core/Actor.cpp:669-672`).
 
 The payoff is in the framework's own code: the actor's `_alive` flag needs no atomic, lock, or fence, because it has a single writer and a single reader, both on the same thread. (`src/qb/core/Actor.h:338-345`) Your actor members get the same treatment for free — a plain `int` counter or `std::vector` buffer is race-free without any annotation, as long as it lives inside the actor.
 
@@ -55,7 +55,7 @@ Read-only sharing is fine: immutable data, or a `std::shared_ptr<const T>`, can 
 
 ## Ordered, one-at-a-time delivery
 
-Within a single `VirtualCore`, actors execute their `on(Event&)` handlers and `on(qb::LoopEvent const&)` ticks **one at a time, to completion**. The core finishes processing one event for one actor before it starts the next event for any actor on that core. This is what eliminates data races on an actor's own state — no handler can ever observe a half-updated member, because no two handlers run at the same time on that thread. (`src/qb/core/VirtualCore.cpp:2404,425-434`, ticks at `src/qb/core/VirtualCore.cpp:2410-2429`)
+Within a single `VirtualCore`, actors execute their `on(Event&)` handlers and `on(qb::LoopEvent const&)` ticks **one at a time, to completion**. The core finishes processing one event for one actor before it starts the next event for any actor on that core. This is what eliminates data races on an actor's own state — no handler can ever observe a half-updated member, because no two handlers run at the same time on that thread. (`src/qb/core/VirtualCore.cpp:2509,426-435`, ticks at `src/qb/core/VirtualCore.cpp:2515-2534`)
 
 Delivery ordering between two specific actors depends on which send primitive you use:
 
@@ -136,9 +136,9 @@ int main() {
 }
 ```
 
-`addActor<T>(core, args...)` returns the new actor's `ActorId` (`src/qb/core/Main.h:1080`), which you pass to `push()` to address it from anywhere in the system. The dispatcher's `push<WorkEvent>` calls cross thread boundaries transparently: the framework places each event into the destination core's mailbox, and the destination core delivers it to the right `on()` handler during its own loop. From the handler's point of view there is no difference between a same-core and a cross-core message.
+`addActor<T>(core, args...)` returns the new actor's `ActorId` (`src/qb/core/Main.h:1079`), which you pass to `push()` to address it from anywhere in the system. The dispatcher's `push<WorkEvent>` calls cross thread boundaries transparently: the framework places each event into the destination core's mailbox, and the destination core delivers it to the right `on()` handler during its own loop. From the handler's point of view there is no difference between a same-core and a cross-core message.
 
-By default `start()` is asynchronous: on success it returns after all cores pass the startup barrier, and you call `join()` later to block until shutdown. A pre-loop failure joins those workers before returning. (`src/qb/core/Main.h:1034`, `src/qb/core/Main.cpp:913-917`)
+By default `start()` is asynchronous: on success it returns after all cores pass the startup barrier, and you call `join()` later to block until shutdown. A pre-loop failure joins those workers before returning. (`src/qb/core/Main.h:1033`, `src/qb/core/Main.cpp:913-917`)
 
 > All actors and per-core configuration must be set up **before** `Main::start()`. `Main::core()` throws `std::runtime_error` once the engine is running. (`src/qb/core/Main.cpp:967-969`)
 
@@ -173,7 +173,7 @@ The practical rule: trust the model. Write your handlers as if single-threaded �
 A `VirtualCore`'s idle behavior is configurable per core, before the engine starts, through its [`CoreInitializer`](../4_qb_core/engine.md) (obtained from `Main::core(id)`):
 
 - **Idle latency** — `engine.core(id).setLatency(qb::duration)`. The default, `qb::duration::zero()`, is low-latency busy-spin: the core spins at 100% CPU on its assigned core to process events with minimal delay. A value greater than zero lets the core sleep for up to that duration when idle, lowering CPU usage at the cost of a potential worst-case latency before a new event is picked up. (`src/qb/core/Main.h:318`)
-- **CPU affinity** — `engine.core(id).setAffinity(qb::CoreIdSet{…})`. Pins the `VirtualCore` thread to a set of physical CPUs, which can help cache locality and reduce thread migration. By default a core is pinned to the CPU at its position in the mask its thread inherits (a `taskset`, a container's cpuset, a Windows process mask), and an explicit CPU outside that mask is left out (Huly QB-1081). Affinity is best-effort: a refused pin warns and never fails startup — `VirtualCore::__init__` (`src/qb/core/VirtualCore.cpp:697-703`).
+- **CPU affinity** — `engine.core(id).setAffinity(qb::CoreIdSet{…})`. Pins the `VirtualCore` thread to a set of physical CPUs, which can help cache locality and reduce thread migration. By default a core is pinned to the CPU at its position in the mask its thread inherits (a `taskset`, a container's cpuset, a Windows process mask), and an explicit CPU outside that mask is left out (Huly QB-1081). Affinity is best-effort: a refused pin warns and never fails startup — `VirtualCore::__init__` (`src/qb/core/VirtualCore.cpp:718-724`).
 
 Both calls return the `CoreInitializer` for chaining and must run before `start()`. See [Performance tuning](../6_guides/performance_tuning.md) for guidance on choosing values.
 
@@ -183,7 +183,7 @@ Both calls return the `CoreInitializer` for chaining and must run before `start(
 - **Assuming a global event order.** `push()` orders one source→destination pair, not the whole system. Do not rely on messages from different senders, or to different recipients, arriving in any particular interleaving.
 - **Letting an event constructor throw or allocate heavily.** `push()`/`send()` are `noexcept`; a throw across that boundary calls `std::terminate()`. Keep events small and allocation-light. (`src/qb/core/Pipe.h:148-160`)
 - **Blocking inside a handler or `on(qb::LoopEvent const&)`.** Both run on the `VirtualCore` event-loop thread. A blocking call (a synchronous syscall, a sleep, a long computation) stalls that core and every actor on it. Use [`qb-io`](./async_io.md)'s non-blocking operations instead. (`src/qb/core/ICallback.h:16`)
-- **Using `send()` where order matters.** `send()` gives no ordering guarantee even same-core, same-destination, and requires trivially-destructible events. Default to `push()`. The requirement is compiler-enforced only for events deriving from `qb::EventQOS0`, because those are the only ones the flush may drop undisposed; the `static_assert` sits in `qb::detail::routing_safe_type_id`, which every enqueue sink calls. A plain `qb::Event` subclass holding a `std::string` compiles, is never dropped, and is disposed exactly once. (`src/qb/core/Actor.h:1163`, `src/qb/core/Event.h`, `src/qb/core/VirtualCore.h:1327-1329`)
+- **Using `send()` where order matters.** `send()` gives no ordering guarantee even same-core, same-destination, and requires trivially-destructible events. Default to `push()`. The requirement is compiler-enforced only for events deriving from `qb::EventQOS0`, because those are the only ones the flush may drop undisposed; the `static_assert` sits in `qb::detail::routing_safe_type_id`, which every enqueue sink calls. A plain `qb::Event` subclass holding a `std::string` compiles, is never dropped, and is disposed exactly once. (`src/qb/core/Actor.h:1163`, `src/qb/core/Event.h`, `src/qb/core/VirtualCore.h:1335-1337`)
 - **Touching another core's actor state directly.** Holding a raw pointer to an actor on another core and calling its methods bypasses the model and races. Address it by `ActorId` and `push()`. (`src/qb/core/Actor.h:338-345`, `src/qb/core/VirtualCore.h:408`)
 - **Configuring cores after `start()`.** Affinity, latency, and actor placement must be set before the engine runs; `Main::core()` throws once started. (`src/qb/core/Main.cpp:967-969`)
 
