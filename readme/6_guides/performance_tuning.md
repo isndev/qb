@@ -91,7 +91,7 @@ The sharpest over-subscription is of spinning cores. A core at the default `late
 
 ### Event-loop idle latency
 
-When a `VirtualCore` finds no events to process, it can either keep checking (busy-spin) or park on a condition variable for a bounded time. This is governed by `setLatency`, a `qb::duration` (an alias for `std::chrono::nanoseconds`):
+When a `VirtualCore` finds no events to process, it can either keep polling or park in the I/O loop or on a condition variable. This is governed by `setLatency`, a `qb::duration` (an alias for `std::chrono::nanoseconds`):
 
 ```cpp
 CoreInitializer &setLatency(qb::duration latency = qb::duration::zero()) noexcept;  // per-core, Main.h
@@ -103,7 +103,9 @@ The per-core form (`engine.core(n).setLatency(…)`) configures one `VirtualCore
 Verified behavior, from the mailbox `wait()` implementation (`Main.h`):
 
 - **`qb::duration::zero()` (default)** — low-latency mode. The idle core does not park; it stays on the lock-free fast path, polling for events. Lowest event-pickup latency, highest CPU use (a core can sit near 100% on its CPU when idle). Suited to a dedicated hot loop — for example, an accept core.
-- **`latency > 0`** — when idle, the core keeps polling for `setIdleSpin` (default 50 µs, `CoreInitializer::kDefaultIdleSpin`) measured from its first idle pass, and only then parks on a `std::condition_variable` (the mailbox `wait()`) for up to `latency`, a second at most per park since 3.4 (Huly QB-1227: `Main::stop()` wakes no parked core), or until a producer enqueues an event and calls `notify()`. The floor is time, not an event count, so a reply that lands microseconds after a request is picked up on the polling path rather than after an OS park and wake; `setIdleSpin(qb::duration::zero())` parks on the first idle pass. Where it parks depends on what it owns: a core with live io watchers (a listening socket, a `qb::io::async::callback`, a coroutine timer) parks inside its own ev loop — `ev_run(EVRUN_ONCE)` capped at `latency`, a second at most — so a readable socket or a due timer ends the park on its own clock and an event from another core ends it through `ev_async_send`; a pure-actor core parks on the condition variable. Either way `latency` is the ceiling on how long an idle core sleeps, never the resolution of its timers — though the park's wait is only as fine as the loop's backend: nanoseconds under kqueue and, on Linux 5.11 or newer, under epoll (`epoll_pwait2`, honoured to the thread's timer slack of 50 µs; an older kernel keeps the millisecond `epoll_wait`), whole milliseconds under io_uring and under Windows' wepoll, where the kernel's timer coalescing adds up to ~1.5 ms on top (measured: a 100 µs timer on a parked core fires ~1.0–1.5 ms late at p50, 2.4 ms at p99). There a `latency` or a timer under a millisecond is met at the millisecond, and only `latency == 0` goes below it.
+- **`latency > 0`** — The first idle pass starts the spin timer. The core keeps polling for `setIdleSpin` (default 50 µs). With `setIdleSpin(qb::duration::zero())` it can park on the second consecutive idle pass. The requested wait is at most `latency` or one second, whichever is shorter. A pending request deadline can shorten it further. A producer can wake the core. `Main::stop()` alone does not wake it.
+
+Where it parks depends on what it owns: a core with live io watchers (a listening socket, a `qb::io::async::callback`, a coroutine timer) parks inside its own ev loop — `ev_run(EVRUN_ONCE)` capped at `latency`, a second at most — so a readable socket or a due timer ends the park on its own clock and an event from another core ends it through `ev_async_send`; a pure-actor core parks on the condition variable. Actual wake time depends on the operating system and timer resolution. The I/O backend sets the resolution: nanoseconds under kqueue and, on Linux 5.11 or newer, under epoll (`epoll_pwait2`, honoured to the thread's timer slack of 50 µs; an older kernel keeps the millisecond `epoll_wait`), whole milliseconds under io_uring and under Windows' wepoll, where the kernel's timer coalescing adds up to ~1.5 ms on top (measured: a 100 µs timer on a parked core fires ~1.0–1.5 ms late at p50, 2.4 ms at p99). There a `latency` or a timer under a millisecond is met at the millisecond, and only `latency == 0` goes below it.
 
 What an idle core's `latency` really buys, measured on 2026-09-09 with qb-vs-others' `parked-cadence` probe (one core, `setIdleSpin(0)` so every wake is one pass, wakes counted over 2 s, three runs each, the mean sleep between two looks at the mailbox):
 
@@ -113,7 +115,11 @@ What an idle core's `latency` really buys, measured on 2026-09-09 with qb-vs-oth
 | 1 ms | 1.79–1.83 ms | 1.41–1.44 ms | 1.07 ms | 1.07 ms |
 | 10 ms | 10.5–10.6 ms | 10.3–10.4 ms | 10.05 ms | 10.05 ms |
 
-Read it as the platform's contract: on Windows `setLatency(1us)` and `setLatency(1ms)` sleep the same ~1.4–1.8 ms and the tick the folklore names (15.6 ms) is nowhere in it — the kernel's waits are tickless, its coalescing is the +0.3–0.8 ms; on Linux the value is honoured to the timer slack on both parks (the loop park since qb 3.2's `epoll_pwait2` wait; before it, and on a kernel older than 5.11, that park reads ~1 ms at 100 µs like Windows). Pick `latency` from the tail-latency budget, not from a number below what the platform can deliver. This drops idle CPU sharply, at the cost of a worst-case event-pickup delay bounded by `latency`. A producer that exhausts its send-retry budget wakes the destination's mailbox (`VirtualCore.cpp`), so a parked consumer is not left waiting the full interval under back-pressure.
+Read it as the platform's contract: on Windows `setLatency(1us)` and `setLatency(1ms)` sleep the same ~1.4–1.8 ms and the tick the folklore names (15.6 ms) is nowhere in it — the kernel's waits are tickless, its coalescing is the +0.3–0.8 ms; on Linux the value is honoured to the timer slack on both parks (the loop park since qb 3.2's `epoll_pwait2` wait; before it, and on a kernel older than 5.11, that park reads ~1 ms at 100 µs like Windows).
+
+**macOS process policy matters.** A core without I/O work waits on the mailbox condition variable. In a loaded-machine measurement under `taskpolicy -b`, requested waits of 1, 10 and 100 ms took roughly 55, 200 and 300 ms. Utility policy also lengthened waits. Loop ticks and `ask` timeouts can run late even though an incoming event wakes the core promptly. Use the default process policy for timing-sensitive work. With a live I/O timer the same core waits in the event loop, which stayed much closer to the requested delays in this measurement.
+
+Choose `latency` from your tail-latency budget and measure it under the intended policy. A producer that exhausts its send-retry budget wakes the destination's mailbox (`VirtualCore.cpp`), so a parked consumer is not left waiting the full interval under back-pressure.
 
 The mixed topology — a zero-latency hot loop plus parked workers — is the common production shape:
 
@@ -190,7 +196,7 @@ The mechanics and the ordering contract are owned by [Event messaging](./../4_qb
 
 - **`push<Event>(dest, …)`** is the default. It is ordered per source/destination pair and correctly handles non-trivially-destructible payloads. Prefer it.
 - **`send<Event>(dest, …)`** drops the ordering guarantee. Reserve it for the narrow case where order genuinely does not matter and the event is trivially destructible. The `qb::trivial_event` concept (`Actor.h`) is exactly `event_type<T> && std::is_trivially_destructible_v<T>`. The potential gain is marginal and the failure mode (silent reordering) is hard to debug — do not reach for it speculatively.
-- **`reply(Event&)`** and **`forward(ActorId, Event&)`** reuse the event object already in hand. For request/response and delegation, they avoid a fresh allocation, construction, and copy. Prefer them over constructing a new event.
+- **`reply(Event&)`** and **`forward(ActorId, Event&)`** reuse the event object already in hand. For request/response and delegation, they avoid constructing a new event: its bytes are copied to the destination. Prefer them over constructing a new event.
 - **`EventBuilder`** (`actor.to(dest).push<…>(…).push<…>(…)`) chains several sends to the same destination, resolving the destination pipe once.
 
 ### Allocation behavior
@@ -215,18 +221,18 @@ Each source-to-destination channel is a `qb::VirtualPipe` (an alias of `qb::allo
    auto &ev = pipe.allocated_push<LargeDataEvent>(trailing_bytes, payload);
    ```
 
-   Pass only the bytes you intend to write *past* the event object. Writing `sizeof(LargeDataEvent) + n` double-counts the event, wasting one event's worth of pipe space per message and halving the usable cross-core size ceiling (see below). When the payload lives behind a smart pointer, the in-pipe size is just the event — pass `0`. The `size` argument is a reservation, not a hard cap.
+   Pass only the bytes you write after the event. Adding `sizeof(LargeDataEvent)` counts the event twice. Pass zero when a smart pointer owns the entire payload.
 
 3. **The actor object is arena-allocated; keep it under 1 KiB and 16-byte aligned to stay on that path.** `qb::Actor`'s `operator new` / `operator delete` draw from the core thread's `qb::allocator::thread_arena` (`qb/src/qb/core/Actor.h:569-590`, `qb/src/qb/system/allocator/thread_arena.h:94-104`): 16-byte size classes up to 1 KiB with LIFO reuse, chunks from `slab_cache`, no lock and no thread-local guard on the path — measured on the actor lifetime of qb-vs-others' `fib` at 185.3 -> 127.2 ns (-31 %) on Windows/MSVC and 129.2 -> 99.1 ns (-23 %) on WSL2 g++-14 (1c-spin). A type above 1 KiB or with `alignas` above 16 goes to the global allocator, so keep large state behind a pointer member. A derived class that declares its own `operator new` / `operator delete` replaces the arena for that type (a custom pool); `qb::allocate_actor<T>` remains the construction hook.
 
 ### Lock-free transport
 
-The cross-core path is built from lock-free primitives, not mutexes:
+The ring operations are lock-free. A producer takes the mailbox mutex if the consumer has announced a park.
 
 - Each core's inbound **mailbox is a multi-producer / single-consumer (MPSC) lock-free ring buffer** (`qb::lockfree::mpsc::block_ringbuffer`). Every other core is a producer; the owning core is the sole consumer. The optional `std::condition_variable` is used only when `latency > 0` — for parking, not for mutual exclusion.
 - Concurrently written fields are padded to a cache line (`QB_LOCKFREE_CACHELINE_BYTES`) to avoid false sharing.
 
-You generally do not touch these types directly — the engine routes events through them — but two facts inform tuning. First, cross-core delivery is genuinely lock-free on the fast path, which is why a zero-latency core can poll without contending. Second, the standalone lock-free building blocks (`qb::lockfree::spsc::ringbuffer`, `qb::lockfree::mpsc_unbounded_queue`, `qb::lockfree::SpinLock`) are available if you need a wait-free hand-off *inside* a single actor's owned state. Note that `SpinLock` is a busy-wait TTAS lock for very short critical sections, not a general-purpose mutex.
+You generally do not touch these types directly — the engine routes events through them — but two facts inform tuning. First, cross-core delivery is genuinely lock-free on the fast path, which is why a zero-latency core can poll without contending. Second, the standalone lock-free building blocks (`qb::lockfree::spsc::ringbuffer`, `qb::lockfree::mpsc_unbounded_queue`, `qb::lockfree::SpinLock`) are available for separate synchronization needs. Note that `SpinLock` is a busy-wait TTAS lock for very short critical sections, not a general-purpose mutex.
 
 ### Build flags
 
@@ -260,7 +266,7 @@ Both flags apply to the Release configuration. A Debug build is not a meaningful
 - **Reaching for `send` before `push`.** The ordering guarantee `push` gives is cheap; the bugs `send` introduces are not. Use `send` only when order is provably irrelevant, and prefer a `qb::trivial_event` payload — the compiler requires one only when the event derives from `qb::EventQOS0`.
 - **Sizing `allocated_push` to the payload, not the in-pipe footprint.** When the payload is behind a smart pointer, the pipe holds only the pointer — a large hint wastes the reservation it was meant to save.
 - **Shipping a `QB_ENABLE_NATIVE_ARCH=ON` binary to other machines.** A host-tuned build can fault with an illegal instruction on an older CPU. The default is off, so this only bites when you (or a `release-native` / `benchmarks` preset) turned it on and then shipped the result.
-- **Quoting numbers you did not measure.** qb publishes no throughput or latency figures. Every tuning decision here is directional; the magnitude is yours to benchmark, in Release, on your target hardware, under realistic load. Use a system profiler (`perf`, Instruments, VTune) to find the hot core or actor, and `qb::ScopedTimer` / `qb::LogTimer` (`qb/system/time.h`) to time critical sections.
+- **Quoting numbers you did not measure.** The figures here are those of the machines named beside them. Every tuning decision here is directional; the magnitude is yours to benchmark, in Release, on your target hardware, under realistic load. Use a system profiler (`perf`, Instruments, VTune) to find the hot core or actor, and `qb::ScopedTimer` / `qb::LogTimer` (`qb/system/time.h`) to time critical sections.
 
 ## See also
 

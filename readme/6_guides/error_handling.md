@@ -34,7 +34,7 @@ try {
     entered_workflow = true;
     core.__workflow__();                       // runs until all actors die
 } catch (const std::exception &e) {
-    LOG_CRIT("Exception thrown on " << core << " what:" << e.what());
+    QB_LOG_CRIT("Exception thrown on " << core << " what:" << e.what());
     params.sync_start.store(entered_workflow ? kRuntimeExceptionThrown : VirtualCore::Error::ExceptionThrown,
                             std::memory_order_release);
 }
@@ -182,7 +182,7 @@ struct ValidationResult : qb::Event {
 
 ### Self-termination with `kill()`
 
-If an actor reaches a state from which it cannot safely continue, it calls `this->kill()`. `kill()` is `noexcept` and schedules the actor for removal at the end of the current loop iteration (the actor finishes the current handler first, and may still process events already in its queue — `kill()` stops *new* events reaching it, not the ones already queued; `src/qb/core/Actor.h:505-516`). This is the right last step in a `catch` block for an unrecoverable, *local* fault — it removes one actor without taking down the core.
+After an unrecoverable local error, an actor can call `this->kill()` without taking down the core. `kill()` is `noexcept`. The current handler finishes. The core disposes of queued events without calling another handler on that actor and destroys the actor later (`src/qb/core/Actor.h:505-516`). If work must finish, drain it and wait for acknowledgements before calling `kill()`.
 
 `kill()` notifies the actor's watchers — each gets one `qb::DownEvent{…, killed}`, after the destructor ran — and nobody else. To tell a supervisor *why*, `push` it a notification *before* calling `kill()` (see [Supervision](#supervision)).
 

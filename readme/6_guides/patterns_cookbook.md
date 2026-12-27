@@ -378,11 +378,13 @@ public:
 **Pitfalls.**
 
 - `spawn_detached` (the low-level form) is **not** cancelled on kill — its coroutine stays detached and
-  runs to completion. Use it only for fire-and-forget work that must outlive the actor.
+  runs on after the actor's death as long as another actor keeps this core running. Use it only for fire-and-forget work that must outlive the actor.
 - Cancellation is cooperative: a bare `qb::io::async::sleep` or raw socket await inside a scoped
   coroutine is *not* interrupted. Await the `ctx.*` helpers (or wrap with `ctx.cancellable(task)`).
 - Use `ctx.until_cancelled()` for a coroutine that only waits to be told to stop (no timer allocated),
-  and `co_await ctx.cancellation_point()` between iterations of a compute loop.
+  and `co_await ctx.sleep(1us)` between compute steps. A positive delay lets the core serve
+  other actors and sockets. `co_await ctx.cancellation_point()` yields to other ready coroutines
+  and checks cancellation on resume. Up to 65 536 resumes can run before the core checks its mailbox.
 
 ## Recipe: coroutine ask (linear request/response)
 
@@ -439,7 +441,7 @@ public:
 
 - The asker **must** call `resolve_ask(e)` in its `on(E&)` handler; otherwise replies are never
   delivered and every `ask` times out.
-- `ask` must be awaited from a `spawn` coroutine (it uses the actor's cancellation scope).
+- `ask` must be awaited from a `spawn` coroutine, or from `onInit()` through `context()` (it uses the actor's cancellation scope).
 - Pass a positive `timeout`; on expiry `ask` throws `qb::io::async::timeout_error`. A `<= 0` timeout
   waits indefinitely (until reply or kill).
 
@@ -459,8 +461,8 @@ slot, so the request and its response travel in **one** event type. The responde
 ```cpp
 struct Quote : qb::Request<double> { qb::string<16> symbol; };       // request: symbol — response: double
 // Two things above are load-bearing:
-//   * `qb::string<N>`, NOT `std::string` — an event is memcpy-relocated on every path (pipe
-//     growth or compaction, reply/forward, and the cross-core hop), and a short std::string
+//   * `qb::string<N>`, NOT `std::string` — an event is memcpy-relocated (by reply/forward
+//     on any core, and by the cross-core hop), and a short std::string
 //     points into its own storage on libstdc++ (see the pitfall at the end).
 //   * the DESIGNATED form below (`{.symbol = ...}`). `Request<>` is an aggregate with a base, so
 //     a positional `Quote{"BTC"}` initialises the `Event` BASE and does not compile.
@@ -871,7 +873,7 @@ public:
     }
     void on(const DoneItem &e) {
         qb::io::cout() << "result: " << e.value << '\n';
-        kill();
+        qb::Main::stop();  // The final result ends all three stages.
     }
 };
 
@@ -928,13 +930,12 @@ int main() {
 **Task.** Stop the system cleanly — let actors release resources before the engine joins.
 
 `kill()` does not destroy an actor immediately; it sets `_alive = false`, and the `VirtualCore`
-destroys the actor later. A `qb::KillEvent` handler is the actor's chance to flush buffers, close
-files, or notify peers before it goes. For a system-wide stop, `broadcast<qb::KillEvent>()` flags
-every actor; `engine.join()` returns once they have all terminated.
+destroys the actor later. A peer sends a `qb::KillEvent`. A stop, SIGINT or SIGTERM arrives as a
+`qb::SignalEvent`. Run the same cleanup in both cases. If a peer must acknowledge work, wait
+for its reply before requesting a stop. A peer that has already stopped receives nothing.
 
 ```cpp
-// src: derived from examples/01-actors/06-doing-things-later.cpp (broadcast<KillEvent>) and
-//      qb/src/qb/core/Main.h (registerSignal)
+// src: qb/src/qb/core/Actor.cpp:720 (SignalEvent), qb/src/qb/core/Main.cpp:1035 (terminal signals)
 #include <qb/actor.h>
 #include <qb/main.h>
 #include <qb/io.h>
@@ -943,40 +944,32 @@ every actor; `engine.join()` returns once they have all terminated.
 class Worker : public qb::Actor {
 public:
     qb::io::async::task<bool> onInit() override {
-        registerEvent<qb::KillEvent>(*this);   // route KillEvent to the custom handler below
+        registerEvent<qb::KillEvent>(*this);   // a peer asks this actor to go
+        registerEvent<qb::SignalEvent>(*this); // Main::stop(), SIGINT, SIGTERM
         co_return true;
     }
 
-    void on(const qb::KillEvent &) {           // overrides the default kill()-only handler
+    void on(const qb::KillEvent &) { finish(); }
+    void on(const qb::SignalEvent &event) {
+        if (event.signum == SIGINT || event.signum == SIGTERM)
+            finish();
+    }
+
+private:
+    void finish() {
         qb::io::cout() << "worker " << id() << ": releasing resources\n";
         // ... close files, flush state ...
         kill();                                // confirm termination
     }
 };
 
-class Supervisor : public qb::Actor {
-public:
-    qb::io::async::task<bool> onInit() override {
-        registerEvent<qb::KillEvent>(*this);
-        co_return true;
-    }
-
-    void on(const qb::KillEvent &) {
-        broadcast<qb::KillEvent>();            // fan shutdown out to every actor
-        kill();
-    }
-};
-
 int main() {
     qb::Main engine;
-    // start() installs a SIGINT handler. Registering SIGTERM makes it broadcast a
-    // qb::SignalEvent too; an actor must handle on(qb::SignalEvent&) to act on it
-    // (see the pitfalls below).
-    qb::Main::registerSignal(SIGTERM);
+    // start() installs SIGINT and SIGTERM: either one reaches every actor as a
+    // qb::SignalEvent.
 
     engine.addActor<Worker>(0);
     engine.addActor<Worker>(0);
-    engine.addActor<Supervisor>(0);
     engine.start();
     engine.join();                             // returns once all actors have stopped
     return 0;

@@ -48,7 +48,7 @@ For an actor, RAII works because the runtime gives you a precise destruction con
 
 - **Construction is thread-affine.** An actor is constructed on the `VirtualCore` worker thread that will host it, never on the main thread. Use `Main::core(idx).addActor<T>(...)` or `addRefActor<T>(...)`; constructing an actor from an arbitrary thread asserts (the constructor checks `VirtualCore::_handler != nullptr`). (`src/qb/core/Actor.cpp:669`)
 - **`onInit()` runs once, before any business event.** It runs after construction and ID assignment and is an async coroutine (`qb::io::async::task<bool>`) that may `co_await`; while suspended the actor is *Activating* (inbound unicast stashed + replayed FIFO once active, bounded by the activation deadline). A synchronous `co_return false` (or an uncaught exception) aborts admission, cancels the actor scope before the temporary actor is destroyed, then releases constructor-owned resources. A suspended init that later fails is removed after its frame unwinds. (`src/qb/core/VirtualCore.cpp:1316-1338`, `:915-954`.) What you observe depends on the creation path and timing: a runtime `addRefActor<T>()`/`addRefHandle<T>()` whose init fails synchronously returns an **empty handle** (`!valid()`); a suspended init yields a valid handle first, then `ready_async()` reports failure and `get()` becomes null. A pre-start `addActor<T>()` whose `onInit()` fails at startup flags the core `BadActorInit` and the core fails to start (`Main::hasError()` is true). See [Error handling](./error_handling.md) for the full failure table. (`src/qb/core/Actor.h:496-499`, `src/qb/core/VirtualCore.cpp:752-754`, `src/qb/core/Main.cpp:737-740`, `src/qb/core/Main.cpp:933`)
-- **`kill()` flags, it does not destroy.** `kill()` sets `_alive = false` and asks the `VirtualCore` to retire the actor. The actor stops receiving *new* events but may still drain events already queued; **`~Actor()` runs later, under `VirtualCore` control**, on the same worker thread. (`src/qb/core/Actor.cpp:821-843`)
+- **Destruction follows later.** `kill()` clears `_alive` immediately. The current handler finishes. The core discards queued events for this actor without calling its handlers. It runs `~Actor()` later on the same thread. (`src/qb/core/Actor.cpp:822-843`)
 
 Because destruction is single-threaded and deterministic, member subobjects are destroyed in reverse declaration order after your `~MyActor()` body returns. Declare your RAII members and let the compiler-generated cleanup do the rest.
 
@@ -88,16 +88,17 @@ Write an explicit `~MyActor()` only when you need an *action* (flush a buffer, e
 
 ### Cleanup ordering: when work must happen before the destructor
 
-RAII releases resources, but it cannot perform side effects that must reach *other* actors or external systems while they are still operational. Sending an event, unregistering from a manager, or notifying a peer must happen during the shutdown sequence — before `~Actor()`. The hook for that is `on(const qb::KillEvent&)`.
+Release owned resources with RAII. For actions that need a live actor, register both shutdown handlers. A peer can send a `KillEvent`. A stop, SIGINT or SIGTERM reaches the actor as a `SignalEvent`. Both handlers call the same cleanup member. A peer that has stopped receives nothing. If delivery matters, wait for an acknowledgement before requesting a system-wide stop.
 
 Every actor is, by default, subscribed to `KillEvent` (along with `SignalEvent`, `UnregisterCallbackEvent`, `PingEvent`, and `RequireEvent`) at construction. (`src/qb/core/Actor.cpp:674`) Constructing with `qb::no_default_events` skips all five, in which case the derived class must register at least `SignalEvent` in `onInit()` to shut down gracefully — `Main::stop()` and the terminal signals reach an actor only as one, and the engine never sends a `KillEvent`. (`src/qb/core/Actor.h:79`)
 
-Override `on(const qb::KillEvent&)`, perform the side effects, then **call `kill()`** to let the runtime proceed to destruction:
+Register both handlers in `onInit()` and call `kill()` after cleanup.
 
 ```cpp
 // src: derived from examples/07-applications/02-auction-house patterns
 #include <qb/actor.h>
 #include <qb/io.h>
+#include <csignal>
 
 struct UnsubscribeEvent : qb::Event { qb::ActorId who; };
 
@@ -106,10 +107,21 @@ class Subscriber : public qb::Actor {
 public:
     explicit Subscriber(qb::ActorId manager) : _manager(manager) {}
 
-    qb::io::async::task<bool> onInit() override { co_return true; }
+    qb::io::async::task<bool> onInit() override {
+        registerEvent<qb::KillEvent>(*this);
+        registerEvent<qb::SignalEvent>(*this);
+        co_return true;
+    }
 
-    void on(const qb::KillEvent &) {
-        // Side effect that must reach the manager while it is still alive:
+    void on(const qb::KillEvent &) { finish(); }
+    void on(const qb::SignalEvent &e) {
+        if (e.signum == SIGINT || e.signum == SIGTERM)
+            finish();
+    }
+
+private:
+    void finish() {
+        // Best effort. The manager may already have stopped.
         if (_manager.is_valid())
             push<UnsubscribeEvent>(_manager).who = id();
 
@@ -120,8 +132,8 @@ public:
 
 Two rules follow from the lifecycle:
 
-- **Always end the handler with `kill()`.** If you override `on(KillEvent&)` and forget it, the actor never terminates.
-- **Do not send events from `~Actor()`.** A destructor that pushes events relies on the destination actor still being operational, which is not guaranteed during teardown. Put inter-actor side effects in the `KillEvent` handler, not the destructor.
+- **End shutdown cleanup with `kill()`.** If you replace the default handlers, handle both `KillEvent` and the stop signals. Other signals can leave the actor running.
+- **Do not send events from `~Actor()`.** A destructor that pushes events relies on the destination actor still being operational, which is not guaranteed during teardown. Send from the shared cleanup member while the peer is still running.
 
 ### Referenced actors are not owned
 
@@ -237,7 +249,7 @@ void with_external_handle() {
 - **Sending events from a destructor.** Teardown order does not guarantee the destination is still operational. Move inter-actor side effects into the `KillEvent` handler.
 - **Calling `handle->method()` on a child that may not be active.** `addRefActor<T>()` returns a `qb::ActorHandle<T>` whose `get()` is `nullptr` while the child is Activating, after a failed init, or once it died. Gate direct calls on `handle.ready()` (check `get()` for `nullptr`), or interact via `push<Event>(handle.id())`.
 - **Calling `SSL_CTX_free()` on a context you already passed to `ssl::listener::init()`.** The listener owns it now; this is a double-free. Free only contexts you never handed off.
-- **Forgetting `set_insecure()` is a downgrade, not a tweak.** It disables peer verification and MITM protection. It exists for test and trusted-network scenarios; do not reach for it to silence a certificate error in production.
+- **Calling `set_insecure()` disables server verification.** Keep verification enabled in production. Fix the trust or hostname error instead of bypassing it.
 - **Copying a move-only qb resource.** Sockets and `sys::file` delete copy precisely so a stray copy cannot cause a double-close. Use `std::move`, or `std::shared_ptr<file>` when shared ownership is genuinely required.
 - **Letting a referenced buffer die before an async operation completes.** Keep the owner alive (a member, a `shared_ptr`, or a moved-in payload) for the full duration of the operation, including zero-copy `string_view` broadcasts and in-flight coroutine awaiters.
 

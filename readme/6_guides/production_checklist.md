@@ -138,11 +138,11 @@ qb caps inbound work per connection to resist oversized-message denial of servic
 
 ### Per-message size limit
 
-Every protocol-driven I/O component carries a `_max_message_size`, initialized to `QB_MAX_MESSAGE_SIZE` (**100 MB** by default — note that a stale doc comment on `max_message_size()` in `qb/io/async/io.h` says 10 MB; the macro definition in `config.h` is the source of truth). A frame larger than the limit marks the protocol invalid and disconnects with reason `-2` ("message too large").
+Each protocol-driven I/O component starts with `_max_message_size` set to `QB_MAX_MESSAGE_SIZE` (**100 MiB** by default). A larger frame marks the protocol invalid and disconnects with reason `-2` ("message too large").
 
-<!-- src: qb/src/qb/io/config.h:174-176 (QB_MAX_MESSAGE_SIZE = 100MB), qb/src/qb/io/async/io.h:1998,2378,4580 (_max_message_size members), :3026-3029,:6112-6115 (reason -2, message too large) -->
+<!-- src: qb/src/qb/io/config.h:174-176 (QB_MAX_MESSAGE_SIZE = 100 MiB), qb/src/qb/io/async/io.h:1998,2378,4580 (_max_message_size members), :3026-3029,:6112-6115 (reason -2, message too large) -->
 
-100 MB is generous for most services. Lower it per component to match the largest legitimate message you accept:
+100 MiB is generous for most services. Lower it per component to match the largest legitimate message you accept:
 
 ```cpp
 // Inside your session/protocol setup. 1 MB cap for a small-frame protocol.
@@ -151,11 +151,11 @@ this->set_max_message_size(1 * 1024 * 1024);
 
 You can read the active limit back with `max_message_size()`. Setting it too low rejects legitimate traffic; too high re-opens the DoS surface — size it to the workload.
 
-<!-- src: qb/src/qb/io/async/io.h:2746-2749 (max_message_size), :2773-2774 (set_max_message_size); the second copy lives on the bidirectional base, :5584-5586, :5615-5616 -->
+<!-- src: qb/src/qb/io/async/io.h:2746-2749 (max_message_size), :2773-2774 (set_max_message_size); the second copy lives on the bidirectional base, :5584-5586, :5610-5611 -->
 
 The framework also defines input/output buffer ceilings in the same header for the same reason; see [config.h](../../src/qb/io/config.h) for `QB_MAX_MESSAGE_SIZE` and the buffer-limit macros, all overridable at compile time with `-D`.
 
-<!-- src: qb/src/qb/io/config.h:164-258 -->
+<!-- src: qb/src/qb/io/config.h:164-265 -->
 
 ### Connection and event-loop ceilings
 
@@ -283,7 +283,7 @@ The three signal entry points are static and `noexcept`: `registerSignal(signum)
 
 > **Both** `SIGINT` and `SIGTERM` are registered automatically by `start()`, so the signal most container runtimes and service managers send on shutdown already gets the graceful drain — you do not need to register it. `registerSignal()` is for the non-terminal signals (`SIGHUP`, `SIGUSR1`, …), which are delivered as a `qb::SignalEvent` but do **not** kill anything unless you override `on(qb::SignalEvent &)`.
 
-`qb::Main::stop()` is itself async-signal-safe and may be called from a signal handler; it raises SIGINT's generation the same way and leaves the heavier `std::stop_source` broadcast to `~Main()` / `join()` where normal thread synchronization is safe.
+`qb::Main::stop()` is async-signal-safe. It raises the SIGINT generation. The destructor requests a stop through `std::stop_source`. `join()` waits for workers and disposes of residual mailbox events. It does not request a stop.
 
 <!-- src: qb/src/qb/core/Main.cpp:937-946 (stop) -->
 
@@ -345,23 +345,23 @@ qb does not bundle a metrics exporter; instrument these signals from your applic
 | TLS handshake outcomes | `get_negotiated_tls_version()` / `get_negotiated_cipher_suite()` at handshake completion; OpenSSL error strings via `get_last_ssl_error_string()` | Failed handshakes and weak negotiated parameters surface cert/config drift early. |
 | Connection count | Your accept path against `set_max_sessions()` (per handler; `QB_DEFAULT_MAX_SESSIONS` is `0`/unlimited) and OS fd limits | Approaching either limit means you are about to refuse connections. |
 | Shutdown latency | Time from signal to `join()` return | A drain that exceeds the orchestrator grace period gets SIGKILLed; tune `setLatency`. |
-| Log volume / level | The log file and roll behavior | `DEBUG`/`VERBOSE` left on in production inflates I/O and obscures real `WARN`/`ERROR` events. |
+| Log volume / level | The log file and roll behavior | `DEBUG`/`VERBOSE` left on in production inflates I/O and obscures real `WARN`/`CRIT` events. |
 
-<!-- src: qb/src/qb/core/Main.cpp:924-928 (LOG_CRIT/stderr on init failure), :932-935 (hasError), qb/src/qb/io/async/io.h:3026-3029,6112-6115 (disconnect reason -2), qb/src/qb/io/tcp/ssl/socket.h:1048,1093,1068 (introspection + get_last_ssl_error_string), qb/src/qb/io/async/io_handler.h:907 (set_max_sessions), qb/src/qb/io/system/ev_config.h:82 (MAX_CONNECTIONS hint) -->
+<!-- src: qb/src/qb/core/Main.cpp:926-928 (QB_LOG_CRIT/stderr on init failure), :932-935 (hasError), qb/src/qb/io/async/io.h:3026-3029,6112-6115 (disconnect reason -2), qb/src/qb/io/tcp/ssl/socket.h:1048,1093,1068 (introspection + get_last_ssl_error_string), qb/src/qb/io/async/io_handler.h:907 (set_max_sessions), qb/src/qb/io/system/ev_config.h:82 (MAX_CONNECTIONS hint) -->
 
 **Checklist**
 
 - [ ] Startup health gate: fail deploy if `hasError()` is true after `start()`.
 - [ ] Per-core CPU and per-thread scheduling visible in your dashboards.
 - [ ] Disconnect-reason and TLS-handshake metrics exported from application code.
-- [ ] Alert on log `ERROR`/`CRIT` rate.
+- [ ] Alert on log `WARN`/`CRIT` rate.
 
 ## Pitfalls
 
 - **Shipping a native binary.** A binary built with `QB_ENABLE_NATIVE_ARCH=ON` on a newer CPU can crash with an illegal instruction elsewhere. The option is `OFF` by default and every preset but `release-native` / `benchmarks` keeps it off, so this bites only when it was turned on deliberately — verify before you distribute. (§1)
 - **`set_insecure()` reaching production.** It disables TLS peer verification and removes MITM protection. Grep for it before release. (§3)
 - **Assuming `QB_WITH_SSL` is on.** If OpenSSL is absent at configure time, SSL is silently forced off and the transports compile out. Confirm `QB_WITH_SSL=1` in the actual build. (§3)
-- **Relying on the 10 MB message limit.** The real default is 100 MB (`QB_MAX_MESSAGE_SIZE` in `config.h`); a doc comment in `qb/io/async/io.h` is stale. Set the limit explicitly per protocol. (§4)
+- **Relying on the default message limit.** Set an explicit limit per protocol. (§4)
 - **Assuming a non-terminal signal shuts the engine down.** `start()` already registers `SIGINT` *and* `SIGTERM`, and only those two kill actors. Routing `SIGHUP`/`SIGUSR1` through `registerSignal()` delivers a `qb::SignalEvent` but stops nothing until you override `on(qb::SignalEvent &)`. (§6)
 - **Testing only the default build.** A portable, LTO, or sanitizer build can expose latent bugs the default build hides. Run the suite against the configuration you ship. (§7)
 
