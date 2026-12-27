@@ -36,7 +36,10 @@ endfunction()
 
 # Use a separate process even for configuration. A failed generation must not stop the caller. In particular,
 # try_compile at the project's floor stores its answer in the caller's cache.
+# Each of the two steps takes under a second on a quiet machine, and has gone past thirty on one whose every core is busy:
+# the bound stands far above, for what hangs and not for what is slow (Huly QB-1366).
 function(_qb_compile_unit config options)
+    set(_seconds 180)
     while(TRUE)
         string(RANDOM LENGTH 16 _id)
         set(_scratch "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/qb-sanitizers-${_id}")
@@ -62,10 +65,10 @@ function(_qb_compile_unit config options)
     execute_process(COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/sanitizer" -B "${_scratch}"
                             -G "${CMAKE_GENERATOR}" ${_platform} "-DCMAKE_BUILD_TYPE=${config}" "-DCONFIG=${config}"
                             "-DFLAGS=${CMAKE_CXX_FLAGS}" "-DCONFIG_FLAGS=${CMAKE_CXX_FLAGS_${_upper}}" "-DOPTIONS=${options}"
-                    RESULT_VARIABLE _rc OUTPUT_VARIABLE _printed ERROR_VARIABLE _printed TIMEOUT 30)
+                    RESULT_VARIABLE _rc OUTPUT_VARIABLE _printed ERROR_VARIABLE _printed TIMEOUT ${_seconds})
     if(_rc STREQUAL "0")
         execute_process(COMMAND "${CMAKE_COMMAND}" --build "${_scratch}" --config "${config}" --target unit
-                        RESULT_VARIABLE _rc OUTPUT_VARIABLE _printed ERROR_VARIABLE _printed TIMEOUT 30)
+                        RESULT_VARIABLE _rc OUTPUT_VARIABLE _printed ERROR_VARIABLE _printed TIMEOUT ${_seconds})
     endif()
     set(_answer UNAVAILABLE)
     set(_why "")
@@ -89,7 +92,11 @@ function(_qb_compile_unit config options)
     if(_answer STREQUAL "UNAVAILABLE" AND _why STREQUAL "")
         # Keep the actual failure, even when there was no compiler diagnostic.
         string(STRIP "${_printed}" _why)
-        set(_why "probe exited with ${_rc}: ${_why}")
+        if(_rc MATCHES "timeout")
+            set(_why "the probe did not end in ${_seconds} s: ${_why}")
+        else()
+            set(_why "probe exited with ${_rc}: ${_why}")
+        endif()
     endif()
     file(REMOVE_RECURSE "${_scratch}")
     set(_answer "${_answer}" PARENT_SCOPE)
