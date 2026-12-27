@@ -49,7 +49,6 @@
 #include <initializer_list>
 #include <iostream>
 #include <iterator>
-#include <limits>
 #include <map>
 #include <memory>
 #include <new>
@@ -107,11 +106,6 @@ using namespace qb::io::test::close_after_peer;
 /// How long a wait for what a peer's act ends lasts at most: half the 20 s a linger is given here, so that what ends at that
 /// bound alone, deaf to its peer, does not pass for it; no wait that is met comes near it.
 constexpr std::chrono::milliseconds kWithinTheLinger{10000};
-
-/// What a close that waits for nothing takes at most, in milliseconds. This bound is what its cases measure: they do not
-/// widen it for a host that stops their thread, they time a close again, up to three in all -- a stop falls in one of
-/// them, a wait in each.
-constexpr double kAtOnceMs = 1000.0;
 
 /// How a TLS stream ended for the raw OpenSSL peer that read it.
 struct TlsEnd {
@@ -901,8 +895,32 @@ bool fail_write_with_sys0 = false; ///< The next write fails, once, a system err
 int  fail_write_queuing   = 0;     ///< The next write fails, once, this system error on OpenSSL's queue and none set.
 int  leave_after_read     = 0;     ///< Every read that brought octets leaves this system error, as an earlier call would.
 
+/// What a session asked of the socket under it.
+struct attempts {
+    std::size_t writes     = 0;
+    std::size_t reads      = 0;
+    std::size_t could_wait = 0; ///< How many of them on a socket in blocking mode.
+
+    bool operator==(attempts const &) const = default;
+};
+void
+PrintTo(attempts const &what, std::ostream *out) {
+    *out << what.writes << " write(s), " << what.reads << " read(s), " << what.could_wait << " on a blocking socket";
+}
+attempts                        seen;              ///< Counted from `watch()` on.
+qb::io::tcp::ssl::socket const *watched = nullptr; ///< The socket under the session: Winsock tells the mode of none.
+
+void
+count(std::size_t attempts::*call) {
+    if (!watched)
+        return;
+    ++(seen.*call);
+    seen.could_wait += watched->test_nonblocking() != 1;
+}
+
 int
 write(BIO *self, BIO *inner, const char *in, int size) {
+    count(&attempts::writes);
     if (refuse_writes) {
         BIO_set_retry_write(self);
         return -1;
@@ -937,6 +955,7 @@ write(BIO *self, BIO *inner, const char *in, int size) {
 }
 int
 read(BIO *self, BIO *inner, char *out, int size) {
+    count(&attempts::reads);
     if (const int error = std::exchange(fail_read, 0)) {
         qb::io::socket::set_last_errno(error);
         return -1;
@@ -956,6 +975,15 @@ read(BIO *self, BIO *inner, char *out, int size) {
 void
 install(SSL *ssl, bool writes) {
     qb::io::test::tls_wrapping_bio::wrapper<&inject_once::write, &inject_once::read>::install(ssl, writes);
+}
+
+/// Counts in `seen`, from here on, what the session of `socket` asks of it, both ways, to the end of the case.
+void
+watch(qb::io::tcp::ssl::socket const &socket) {
+    ASSERT_NO_FATAL_FAILURE(install(socket.ssl_handle(), true));
+    ASSERT_NO_FATAL_FAILURE(install(socket.ssl_handle(), false));
+    seen    = {};
+    watched = &socket;
 }
 } // namespace inject_once
 
@@ -1078,6 +1106,7 @@ protected:
 
     void
     TearDown() override {
+        inject_once::watched = nullptr; // the case's socket is gone
         server.reset();
         tls_listener.close();
         listener.close();
@@ -3195,60 +3224,57 @@ TEST_F(TlsCloseNotify, CloseNotifyLeavesABlockingSocketBlocking) {
 // A socket filled to the octet: the close goes on at once, with the alert only if the socket took it, and leaves no
 // error behind. Where a filled socket stays full (kAFilledSocketStaysFull: Linux, Windows) it takes nothing and the
 // close goes on without the alert; on macOS the kernel may have made room by then, and the answer must say which it was.
+// "At once" is what the socket is asked: one write that cannot wait, no second one, and no read of the peer's answer.
 TEST_F(TlsCloseNotify, AFilledSocketIsClosedAtOnceWithTheAlertOnlyIfItTookIt) {
-    double quickest = std::numeric_limits<double>::infinity();
-    for (int close = 0; close < 3 && quickest >= kAtOnceMs; ++close) {
-        RawContext               context{RawContext::role::server};
-        RawPeer                  peer{context, RawContext::role::server};
-        qb::io::tcp::ssl::socket client;
-        ASSERT_NO_FATAL_FAILURE(connect_to(peer, client));
-        ASSERT_GT(fill(client.native_handle()), 0u);
-        const auto written = BIO_number_written(SSL_get_wbio(client.ssl_handle()));
-        ERR_clear_error();
-        const bool sent = send_close_notify(client);
-        const auto took = BIO_number_written(SSL_get_wbio(client.ssl_handle())) - written;
-        EXPECT_EQ(sent, took != 0) << "close_notify() answered " << sent << " where the socket took " << took << " octets";
-        if (kAFilledSocketStaysFull) {
-            EXPECT_FALSE(sent) << "an alert was written into a socket that takes nothing";
-        }
-        EXPECT_EQ(ERR_peek_error(), 0u) << "the alert left an entry in the thread's OpenSSL error queue";
-        const auto before = steady::now();
-        EXPECT_EQ(client.disconnect(), 0);
-        quickest = std::min(quickest, ms_since(before));
-        client.close();
+    RawContext               context{RawContext::role::server};
+    RawPeer                  peer{context, RawContext::role::server};
+    qb::io::tcp::ssl::socket client;
+    ASSERT_NO_FATAL_FAILURE(connect_to(peer, client));
+    ASSERT_GT(fill(client.native_handle()), 0u);
+    ASSERT_NO_FATAL_FAILURE(inject_once::watch(client));
+    const auto written = BIO_number_written(SSL_get_wbio(client.ssl_handle()));
+    ERR_clear_error();
+    const bool sent = send_close_notify(client);
+    const auto took = BIO_number_written(SSL_get_wbio(client.ssl_handle())) - written;
+    EXPECT_EQ(sent, took != 0) << "close_notify() answered " << sent << " where the socket took " << took << " octets";
+    if (kAFilledSocketStaysFull) {
+        EXPECT_FALSE(sent) << "an alert was written into a socket that takes nothing";
     }
-    EXPECT_LT(quickest, kAtOnceMs) << "the close waited for a socket that takes nothing";
+    EXPECT_EQ(ERR_peek_error(), 0u) << "the alert left an entry in the thread's OpenSSL error queue";
+    EXPECT_EQ(client.disconnect(), 0);
+    EXPECT_EQ(inject_once::seen, (inject_once::attempts{.writes = 1})) << "the close waited for a socket that takes nothing";
+    client.close();
 }
 
 // ...and, on every system, a socket that takes nothing at the moment of the alert: what a socket BIO answers for a full
 // send buffer -- "try again later" -- answered to every write. The close goes on without the alert, at once, with no
-// error left behind, and the peer reads the end of the connection with no close_notify.
+// error left behind, and the peer reads the end of the connection with no close_notify. So does the close of a socket still
+// in blocking mode, whose alert is attempted on a socket that no longer is.
 TEST_F(TlsCloseNotify, ASocketThatCannotTakeTheAlertIsClosedWithoutIt) {
-    double quickest = std::numeric_limits<double>::infinity();
-    for (int close = 0; close < 3 && quickest >= kAtOnceMs; ++close) {
+    for (const bool blocking : {false, true}) {
+        SCOPED_TRACE(blocking ? "disconnect() alone, a blocking socket" : "close_notify(), then disconnect()");
         inject_once::refuse_writes = false; // the handshake writes
         RawContext               context{RawContext::role::server};
         RawPeer                  peer{context, RawContext::role::server};
         qb::io::tcp::ssl::socket client;
         ASSERT_NO_FATAL_FAILURE(connect_to(peer, client));
         ASSERT_NO_FATAL_FAILURE(settle(peer, client));
-        ASSERT_NO_FATAL_FAILURE(inject_once::install(client.ssl_handle(), true));
-        ASSERT_NO_FATAL_FAILURE(count_write_attempts(client.ssl_handle()));
+        ASSERT_NO_FATAL_FAILURE(inject_once::watch(client));
+        ASSERT_EQ(client.set_nonblocking(!blocking), 0);
         inject_once::refuse_writes = true;
         ERR_clear_error();
-        EXPECT_FALSE(send_close_notify(client)) << "an alert was reported written into a socket that takes nothing";
-        EXPECT_EQ(g_write_attempts, 1u) << "the alert was not attempted once: " << g_write_attempts;
-        EXPECT_EQ(ERR_peek_error(), 0u) << "the alert that was not written left an entry in the thread's OpenSSL error queue";
-        const auto before = steady::now();
+        if (!blocking) {
+            EXPECT_FALSE(send_close_notify(client)) << "an alert was reported written into a socket that takes nothing";
+            EXPECT_EQ(inject_once::seen, (inject_once::attempts{.writes = 1}));
+        }
         EXPECT_EQ(client.disconnect(), 0);
-        quickest = std::min(quickest, ms_since(before));
-        EXPECT_EQ(g_write_attempts, 1u) << "the close attempted the alert again";
+        EXPECT_EQ(inject_once::seen, (inject_once::attempts{.writes = 1})) << "the close waited for a socket that takes nothing";
+        EXPECT_EQ(ERR_peek_error(), 0u) << "the alert that was not written left an entry in the thread's OpenSSL error queue";
         const TlsEnd end = peer.read_to_end();
-        note("a socket that takes nothing, close_notify(), disconnect()", end);
+        note("a socket that takes nothing, closed", end);
         EXPECT_TRUE(end.unexpected_eof()) << "the peer read an alert the socket never took: " << end.text();
         client.close();
     }
-    EXPECT_LT(quickest, kAtOnceMs) << "the close waited for a socket that takes nothing";
 }
 
 // A record OpenSSL could not write whole is still its to finish: the alert may not overtake it, and since nothing
