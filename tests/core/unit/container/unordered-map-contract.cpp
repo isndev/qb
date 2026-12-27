@@ -2898,7 +2898,7 @@ hash_throws_while_the_table_moves(move_by how, int entries, bool lasts) {
                     EXPECT_EQ(table.bucket_count(), slots) << "the call " << at << ": the table is not on the array it had";
                 }
                 EXPECT_EQ(blocks, held - static_cast<long>(before.size() - table.size())) << "a block more than the table's own";
-                if (std::is_same_v<Policy, ska::prime_number_hash_policy> && lasts) {
+                if (lasts && std::is_same_v<Policy, ska::prime_number_hash_policy>) {
                     EXPECT_LE(table.size(), before.size());
                 } else {
                     EXPECT_EQ(sorted(walk(table)), sorted(before)) << "the call " << at << ": the table does not hold what it held";
@@ -3205,7 +3205,7 @@ TYPED_TEST(TableFaults, ACountOfSlotsOutOfReachLeavesATableThatHoldsItsEntries) 
             fill(table, entries);
             const auto keys  = sorted(walk(table));
             const auto slots = table.bucket_count();
-            if (two_slots && count > top) {
+            if (count > top && two_slots) {
                 EXPECT_NO_THROW(table.rehash(count)) << count << " slots";
                 EXPECT_EQ(table.bucket_count(), 2u) << count << " slots";
                 EXPECT_NO_THROW(EXPECT_EQ(table_t{count}.bucket_count(), 2u)) << "a table of " << count << " slots";
@@ -3220,7 +3220,7 @@ TYPED_TEST(TableFaults, ACountOfSlotsOutOfReachLeavesATableThatHoldsItsEntries) 
             if (static_cast<double>(count) >= 2.0 * static_cast<double>(top)) { // the count itself reads 2^64
                 EXPECT_NO_THROW(table.reserve(count)) << "room for " << count;
                 EXPECT_EQ(table.bucket_count(), had) << "room for " << count;
-            } else if (two_slots && static_cast<double>(count) > static_cast<double>(top)) {
+            } else if (static_cast<double>(count) > static_cast<double>(top) && two_slots) {
                 EXPECT_NO_THROW(table.reserve(count)) << "room for " << count;
                 EXPECT_EQ(table.bucket_count(), 2u) << "room for " << count;
             } else {
@@ -3251,7 +3251,7 @@ TYPED_TEST(TableFaults, ACountOfSlotsOutOfReachLeavesAFlatTableThatHoldsItsEntri
             fill(table, entries);
             const auto keys  = sorted(walk(table));
             const auto slots = table.bucket_count();
-            if (two_slots && count > top) {
+            if (count > top && two_slots) {
                 EXPECT_NO_THROW(table.rehash(count)) << count << " slots";
                 if (entries)
                     EXPECT_GE(table.bucket_count(), table.size()) << count << " slots";
@@ -5296,7 +5296,7 @@ TYPED_TEST(TableGrowing, AValueThatIsNotMadeLeavesTheTableAsItWas) {
             table.emplace(text(k), k);
         const auto slots = table.bucket_count();
         EXPECT_THROW(table.emplace(text(entries), -1), std::invalid_argument);
-        if (TypeParam::slots && entries) {
+        if (entries && TypeParam::slots) {
             EXPECT_EQ(table.bucket_count(), slots) << entries;
         }
         EXPECT_EQ(table.size(), static_cast<std::size_t>(entries));
@@ -5931,7 +5931,7 @@ TYPED_TEST(TableHands, ATableMayChangeHandsWhileItsValuesDie) {
         for (const int at : {1, 6, 11, 12})
             for (const int holds : {0, 4})
                 for (const bool one_arena : {true, false}) {
-                    if (!TypeParam::goes && !one_arena && (way == hand::trade || way == hand::traded))
+                    if (!one_arena && (way == hand::trade || way == hand::traded) && !TypeParam::goes)
                         continue; // two allocators that stay and differ do not swap
                     for (const leave how : {leave::by_clear, leave::by_range, leave::by_its_end}) {
                         SCOPED_TRACE(::testing::Message()

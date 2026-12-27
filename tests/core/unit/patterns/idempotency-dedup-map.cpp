@@ -719,7 +719,7 @@ every_put_that_throws() {
                       row.held, row.key, [](int const n) { g_until = n; }, [] { return std::exchange(g_until, 0) == 0; }),
                   2)
             << "the program's code was not called";
-        if (qb::test::global_allocation::replaced && !dedup_map_alloc::standard_library_allocates_in_noexcept)
+        if constexpr (qb::test::global_allocation::replaced && !dedup_map_alloc::standard_library_allocates_in_noexcept)
             put_that_throws<Resp>(
                 row.held, row.key, [](int const n) { dedup_map_alloc::refuse.store(static_cast<std::size_t>(n)); },
                 [] { return dedup_map_alloc::refuse.exchange(0) == 0; });
