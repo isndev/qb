@@ -10,14 +10,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  scheduler-lifecycle:
-    name: windows-msvc-2026 scheduler-lifecycle ${{ matrix.type }}
+  feature-gates:
+    name: windows-msvc-2026 no SSL, compression nor QUIC ${{ matrix.type }}
     runs-on: windows-2025-vs2026
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        type: [ Release, RelWithDebInfo ]
+        type: [ Debug, Release ]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -33,21 +33,13 @@ jobs:
           cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
             if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($matches[1])" -Value $matches[2] }
           }
-          $t = 'qb-io-test-unit-scheduler-lifecycle'
-          $red = 0
-          foreach ($rev in '${{ github.sha }}') {
-            git checkout --quiet --force $rev; git submodule update --quiet --init --recursive
-            "== qb $(git rev-parse --short HEAD)"
-            cmake -S . -B build/t -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type }} -DCMAKE_CXX_STANDARD=20 -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DQB_WITH_SSL=OFF -DQB_WITH_QUIC=OFF -DQB_WITH_COMPRESSION=OFF -DQB_INSTALL=OFF -DQB_BUILD_TESTS=ON -DQB_BUILD_BENCHMARKS=OFF -DQB_BUILD_EXAMPLES=OFF *> cfg.log
-            if ($LASTEXITCODE) { Get-Content cfg.log -Tail 60; throw 'configure' }
-            (Select-String -Path "build/t/CMakeFiles/*/CMakeCXXCompiler.cmake" -Pattern 'CMAKE_CXX_COMPILER_VERSION "([0-9.]+)"').Matches[0].Value
-            cmake --build build/t --target $t *> bld.log
-            if ($LASTEXITCODE) { Get-Content bld.log -Tail 60; throw 'build' }
-            $exe = (Get-ChildItem build/t -Recurse -Filter "$t.exe" | Select-Object -First 1).FullName
-            foreach ($i in 1..5) {
-              & $exe *> run.log; $rc = $LASTEXITCODE
-              "run $i rc=$rc $((Select-String -Path run.log -Pattern 'PASSED  \]' | Select-Object -First 1).Line)"
-              if ($rc) { $red = 1; if ($i -eq 1) { Get-Content run.log | Select-String -Pattern '\[       OK|^\[-|^\[=|^$' -NotMatch | Select-Object -Last 90 | ForEach-Object { $_.Line } } }
-            }
-          }
-          if ($red) { throw 'red: see above' }
+          cmake -S . -B build/t -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type }} -DCMAKE_CXX_STANDARD=20 -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DQB_WITH_SSL=OFF -DQB_WITH_QUIC=OFF -DQB_WITH_COMPRESSION=OFF -DQB_WITH_ZSTD=OFF -DQB_WITH_BROTLI=OFF -DQB_INSTALL=OFF -DQB_BUILD_TESTS=ON -DQB_BUILD_BENCHMARKS=OFF -DQB_BUILD_EXAMPLES=OFF -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DQB_TESTS_WERROR=ON *> cfg.log
+          if ($LASTEXITCODE) { Get-Content cfg.log -Tail 60; throw 'configure' }
+          (Select-String -Path "build/t/CMakeFiles/*/CMakeCXXCompiler.cmake" -Pattern 'CMAKE_CXX_COMPILER_VERSION "([0-9.]+)"').Matches[0].Value
+          cmake --build build/t -- -k 0 *> bld.log; $rc = $LASTEXITCODE
+          "build rc=$rc"
+          Get-Content bld.log | Select-String -Pattern 'error|^FAILED|warning C' | Select-Object -First 80 | ForEach-Object { $_.Line }
+          ctest --test-dir build/t -j 3 --timeout 180 --output-on-failure *> tst.log; $tc = $LASTEXITCODE
+          "ctest rc=$tc"
+          Get-Content tst.log | Select-String -Pattern 'tests passed|\*\*\*|error:|Not Run' | Select-Object -First 80 | ForEach-Object { $_.Line }
+          if ($rc -or $tc) { throw 'red: see above' }
