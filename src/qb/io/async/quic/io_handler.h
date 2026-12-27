@@ -474,10 +474,10 @@ protected:
      * @details A session that has ended -- a `disconnect()`, a size guard, a handler that threw (`handler_error`, Huly
      *          QB-1283), its `on(event::eos)` here included -- is disposed of (`on(event::disconnected)` reads the
      *          reason) and its stream is to be reset: what it still had queued is dropped, as an abort drops it -- a
-     *          reset discards it anyway -- and it is not told `on(event::eos)`, which `io<>` never tells an abort
-     *          either. A session its own protocol ended is delivered: its output handed over, told `on(event::eos)`,
-     *          disposed of, its stream to be finished; an `on(event::eos)` that throws there ends it with
-     *          `handler_error` and its stream is reset -- the protocol_error qb-io set is not the handler's own reason.
+     *          reset discards it anyway -- and it is not told `on(event::eos)` -- `io<>` never tells an abort
+     *          either --, ended so under a `send` too. A session its own protocol ended is delivered: its output handed
+     *          over, told `on(event::eos)`, disposed of, its stream to be finished; an `on(event::eos)` that throws there
+     *          ends it with `handler_error`, its stream reset -- the protocol_error qb-io set is not the handler's reason.
      *          A session already in its `on(event::eos)` -- a finish of itself from there -- is not
      *          told again (it recursed). A session disposed of is left alone: nothing leaves, nothing is told
      *          twice. A session of a type of one's own, on no io base of qb's, has no end the registry knows of:
@@ -507,6 +507,7 @@ protected:
                 // Its protocol ended it: what it published is delivered below, then its stream finished.
             }
         }
+        [[maybe_unused]] bool aborted = false; // ended under a send, not by its protocol: as if it had before (Huly QB-1419)
         if constexpr (qb_registry_::gives_a_pipe()) {
             while (detail::session_part(session).pendingWrite() > 0) {
                 // The chunk leaves the output before its send: a hand-over of this session that a
@@ -540,18 +541,25 @@ protected:
                     }
                     if constexpr (requires(StreamSession &s) { detail::session_part(s).account_written(size); })
                         detail::session_part(session).account_written(size);
+                    if (qb_registry_::ended_under_its_send(session)) [[unlikely]] {
+                        aborted = true;
+                        break;
+                    }
                 }
                 if (out.empty()) [[likely]] {
                     chunk.reset();
                     out = std::move(chunk);
-                }
+                } else if (qb_registry_::disposed(session)) [[unlikely]]
+                    break; // disposed of under its send: nothing more of it leaves
             }
-        } else if constexpr (qb_registry_::gives_output())
+        } else if constexpr (qb_registry_::gives_output()) {
             qb_registry_::hand_over_in_place(*this, session, send);
+            aborted = qb_registry_::ended_under_its_send(session);
+        }
         if constexpr (qb_registry_::gives_output() && qb::has_on<StreamSession, qb::io::async::event::eos>) {
             // Not to a session a hand-over under one of its sends disposed of: on(eos) after on(disconnected).
             // Not again to one in its on(eos) (it recursed).
-            if (!qb_registry_::in_its_eos(*this, session) && !qb_registry_::disposed(session)) [[likely]]
+            if (!aborted && !qb_registry_::in_its_eos(*this, session) && !qb_registry_::disposed(session)) [[likely]]
                 qb_registry_::tell_eos(*this, session);
         }
         if constexpr (ends) {
@@ -568,7 +576,7 @@ protected:
                 qb_registry_::end_session(*this, session, detail::ended_stream::finished, credit);
                 return detail::stream_end::delivered;
             }
-            if (!detail::state_of(session).is_connected()) [[unlikely]] { // ended by its on(event::eos): an abort, reset
+            if (!detail::state_of(session).is_connected()) [[unlikely]] { // ended by its on(event::eos), or under a send: an abort, reset
                 qb_registry_::end_session(*this, session, detail::ended_stream::reset, credit);
                 return detail::stream_end::ended;
             }
@@ -2017,6 +2025,8 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     hand_over_in_place(io_handler &self, StreamSession &session, Send &send) {
         send_frame *const under = sent_from(self, session);
         while (detail::session_part(session).pendingWrite() > 0) {
+            if (ended_under_its_send(session) || disposed(session)) // under the send before this one: nothing more leaves
+                return;
             auto             &out  = detail::session_part(session).out();
             const std::size_t from = under ? under->given : 0;
             const std::size_t held = out.size();
@@ -3205,6 +3215,15 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
                     credit(connection_id, stream_id, unread);
             });
         return finished ? detail::stream_end::gone : detail::stream_end::ended;
+    }
+
+    /// Whether the session ended under the send of its hand-over that just returned -- a handler that send's drain ran made its
+    /// `disconnect()`, or threw --, its own protocol aside: one that ended so is delivered. It ends then as when it had ended
+    /// before the hand-over: what is left of its output is dropped, no on(event::eos) is told, its stream is to be reset
+    /// (Huly QB-1419). Asked after each send: one read of the session.
+    QB_GNU_ALWAYS_INLINE static bool
+    ended_under_its_send(StreamSession &session) noexcept {
+        return reason_of(session) != 0 && !ended_by_its_protocol(session);
     }
 
     // A session held across its hand-over, and the class that ends the registry before its endpoint (Huly QB-1284). At

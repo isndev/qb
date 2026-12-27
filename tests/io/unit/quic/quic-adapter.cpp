@@ -4087,6 +4087,66 @@ TEST(QuicAdapterServer, ASessionEndedUnderItsOwnSendIsNotToldEosAfterItsEnd) {
 }
 
 /**
+ * @test A session that ends under a send of its own hand-over ends there, as one that ended before it
+ * @brief Huly QB-1419: a handler that the send's drain runs publishes, then ends the session. By a `disconnect()` or a
+ *        `dispose()`, whatever its protocol did before, it is an abort: what was published there is dropped, no
+ *        on(event::eos) is told, its stream is reset. By `close_after_deliver()` it is delivered: what was published
+ *        leaves, on(event::eos) is told, its stream is finished.
+ */
+TEST(QuicAdapterServer, ASessionThatEndsUnderItsOwnSendEndsThereAsOneThatEndedBeforeIt) {
+    using session_t = quic_adapter_test::ThrowingQuicStreamSession;
+    struct act {
+        char const *said;
+        void (*run)(session_t &);
+        bool delivered;
+        int  reason;
+    };
+    const act acts[] = {
+        {"disconnect()", [](session_t &s) { s.disconnect(); }, false, 1},
+        {"close_after_deliver(), then disconnect()",
+         [](session_t &s) {
+             s.close_after_deliver();
+             s.disconnect();
+         },
+         false, 1},
+        {"dispose()", [](session_t &s) { s.dispose(); }, false, 0},
+        {"close_after_deliver()", [](session_t &s) { s.close_after_deliver(); }, true, -1},
+    };
+    for (auto const &how : acts) {
+        for (const bool finishes : {false, true}) {
+            for (const bool publishes : {false, true}) {
+                SCOPED_TRACE(std::string{how.said} + (publishes ? " after a publish()" : "") + " under the send of "
+                             + (finishes ? "a finish" : "a flush"));
+                quic_adapter_test::reset_quic_witnesses();
+                FakeQuicBackend                      *raw = nullptr;
+                quic_adapter_test::ThrowingQuicServer server{make_fake(raw)};
+                ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+                ASSERT_NE(server.register_stream_session(5, 0), nullptr);
+                const auto session           = server.session_handle(5, 0); // held: its end disposes of it
+                raw->ack_on_send_stream_data = true;                        // the send's drain delivers its ack...
+                server.ack_step              = [&, armed = true](qb::io::async::quic::event::stream_data_acked const &) mutable {
+                    if (!std::exchange(armed, false))
+                        return;
+                    if (publishes)
+                        session->publish("more", std::size_t{4}); // ...whose handler publishes, then ends the session
+                    how.run(*session);
+                };
+
+                ASSERT_NE(session->publish("tail", std::size_t{4}), nullptr);
+                const bool said = finishes ? server.finish_stream_session(*session) : server.flush_stream_session(*session);
+                ASSERT_GT(server.acks, 0) << "nothing ran under the send: the case proves nothing";
+                EXPECT_EQ(said, finishes && how.delivered) << "what the call said of a session that ended under it";
+                EXPECT_EQ(raw->sent_stream_bytes, how.delivered && publishes ? 8u : 4u) << "what it published before its end";
+                EXPECT_EQ(quic_adapter_test::quic_eos, how.delivered ? 1 : 0) << "on(eos)";
+                EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{how.reason})) << "on(disconnected)";
+                EXPECT_EQ(raw->reset_stream_calls, how.delivered ? 0 : 1) << "its stream's reset";
+                EXPECT_EQ(raw->fin_calls, how.delivered ? 1 : 0) << "its stream's FIN";
+            }
+        }
+    }
+}
+
+/**
  * @test A FIN whose send throws ends the session, and its half is reset: never finished twice, never left open
  * @brief Huly QB-1283: whether the backend took a FIN whose send threw is not known. Counted back,
  *        a later finish sent a second FIN when it had; left counted alone, the session refused its
@@ -5563,6 +5623,64 @@ public:
     }
 };
 
+/// A stream session written on qb's buffered io base alone, whose output is an `OwnQuicOutput`: that base says when it
+/// ended, and its output is read in place.
+class OwnOutputOnQbsBaseSession : public qb::io::async::buffered_io<OwnOutputOnQbsBaseSession> {
+public:
+    explicit OwnOutputOnQbsBaseSession(std::uint64_t stream_id) noexcept
+        : _stream_id(stream_id) {}
+
+    [[nodiscard]] std::uint64_t
+    id() const noexcept {
+        return _stream_id;
+    }
+    [[nodiscard]] std::uint64_t
+    connection_id() const noexcept {
+        return _connection_id;
+    }
+    void
+    assign_quic_ids(std::uint64_t connection_id, std::uint64_t stream_id) noexcept {
+        _connection_id = connection_id;
+        _stream_id     = stream_id;
+    }
+    [[nodiscard]] std::size_t
+    pendingWrite() const noexcept {
+        return _out.size();
+    }
+    [[nodiscard]] OwnQuicOutput &
+    out() noexcept {
+        return _out;
+    }
+
+    int              eos = 0;
+    std::vector<int> ended; ///< the reasons its on(event::disconnected) was told
+    void
+    on(qb::io::async::event::eos &&) {
+        ++eos;
+    }
+    void
+    on(qb::io::async::event::disconnected &&event) {
+        ended.push_back(event.reason);
+    }
+
+private:
+    std::uint64_t _connection_id = 0;
+    std::uint64_t _stream_id     = 0;
+    OwnQuicOutput _out;
+};
+
+class OwnOutputOnQbsBaseServer : public qb::io::async::quic::server<OwnOutputOnQbsBaseServer, OwnOutputOnQbsBaseSession> {
+public:
+    using server::server;
+
+    std::function<void()> at_ack; ///< run once, by the ack of a send
+    void
+    on(qb::io::async::quic::event::stream_data_acked const &) {
+        if (at_ack)
+            std::exchange(at_ack, nullptr)();
+    }
+};
+
 } // namespace quic_adapter_test
 
 /**
@@ -5653,6 +5771,44 @@ TEST(QuicAdapterServer, AHandOverUnderTheSendOfAnOutputReadInPlaceGivesWhatFollo
     EXPECT_EQ(raw->sent_stream_bytes, 10u) << "a byte was sent twice, or not at all";
     EXPECT_EQ(raw->fin_calls, 1);
     EXPECT_FALSE(server.at_ack) << "a hand-over was not made: the case proves nothing";
+}
+
+/**
+ * @test A session whose output is read in place ends under its own send as any other
+ * @brief Huly QB-1419: built on qb's buffered io base, it says it ended. A handler under its send that writes, then ends it
+ *        by a `disconnect()` or a `dispose()`, has what it wrote dropped and no on(event::eos) told -- also when it hands the
+ *        session over again there --, and its stream is reset once.
+ */
+TEST(QuicAdapterServer, ASessionWhoseOutputIsReadInPlaceEndsUnderItsOwnSendAsAnyOther) {
+    for (const bool disposes : {false, true}) {
+        for (const bool hands_over_again : {false, true}) {
+            SCOPED_TRACE(std::string{disposes ? "dispose()" : "disconnect()"} + (hands_over_again ? ", then a flush" : ""));
+            FakeQuicBackend                            *raw = nullptr;
+            quic_adapter_test::OwnOutputOnQbsBaseServer server{make_fake(raw)};
+            ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+            ASSERT_NE(server.register_stream_session(5, 0), nullptr);
+            const auto session           = server.session_handle(5, 0);
+            raw->ack_on_send_stream_data = true; // the send's drain delivers its ack, whose handler ends the session
+            server.at_ack                = [&] {
+                session->out().append("more");
+                if (disposes)
+                    session->dispose();
+                else
+                    session->disconnect();
+                if (hands_over_again) {
+                    EXPECT_FALSE(server.flush_stream_session(*session));
+                }
+            };
+            session->out().append("tail");
+            EXPECT_FALSE(server.flush_stream_session(*session));
+            EXPECT_FALSE(server.at_ack) << "nothing ran under the send: the case proves nothing";
+            EXPECT_EQ(raw->sent_stream_bytes, 4u) << "what it wrote before its end left";
+            EXPECT_EQ(session->eos, 0) << "an abort was told on(eos)";
+            EXPECT_EQ(session->ended, (std::vector<int>{disposes ? 0 : 1}));
+            EXPECT_EQ(raw->reset_stream_calls, 1);
+            EXPECT_EQ(raw->fin_calls, 0);
+        }
+    }
 }
 
 /**

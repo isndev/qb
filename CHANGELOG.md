@@ -2921,6 +2921,12 @@ policy.
   `ENOMEM` (`WSAENOBUFS` on Windows) in `error_code`, its stream reset with code 1. The data and what its input held go
   back to the peer's credit; the connection and its other streams go on.
 
+- **A QUIC stream session that disconnects under a send of its own flush or finish ends there (Huly QB-1419).** Made
+  outside a handler, either drains the endpoint's events as it sends, and a handler told there may publish on the
+  session, then call its `disconnect()`. In 3.3.0 what it published still left and `on(event::eos)` was told. It is now
+  an abort, as one made before: the rest is dropped, `on(event::eos)` is not told, `on(event::disconnected)` is, and
+  the stream is reset with code 1. One that calls `close_after_deliver()` is delivered.
+
 - **A one-shot of `compression.h` over a `pipe<char>` may be given octets of that pipe (Huly QB-1284).** `compress()`
   and `uncompress()`, `deflate` or `gzip`, and `pipe << to_compress` / `to_uncompress`: each window of the output may
   move the pipe, and zlib read its input where it used to be, in 3.3.0 too. The input that lies in the pipe is copied
