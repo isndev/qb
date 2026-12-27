@@ -11,6 +11,7 @@
  *
  * A topology or a limit read from a prefix of its file would be a wrong answer: the caller has `std::bad_alloc`, and the
  * same call answers right once memory is back. A line that could not be copied whole leaves `[cut]`, and the next one is whole.
+ * A `qb::format_message()` is whole or throws (Huly QB-1415).
  */
 
 #include <chrono>
@@ -25,6 +26,7 @@
 #include <gtest/gtest.h>
 #include <qb/io.h>
 #include <qb/system/cpu.h>
+#include <qb/utility/compat.h>
 #include "qb_test_global_allocation.h"
 
 namespace host_refusal_test {
@@ -114,6 +116,25 @@ check_line() {
 TEST_F(HostRefusal, FinalLineCopyLeavesAMarkerOnRefusal) {
     check_line<qb::io::cout>();
     check_line<qb::io::cerr>();
+}
+
+TEST_F(HostRefusal, AFormattedMessageIsWholeOrThrows) {
+    const std::string prefix(600, 'p'), value(4096, 'v'), whole = prefix + value; // each grows the text
+    sweep([&](int nth) {
+        std::string text;
+        bool        threw = false, hit = false;
+        {
+            const arm armed(nth);
+            try {
+                text = qb::format_message(prefix, value);
+            } catch (std::bad_alloc const &) {
+                threw = true;
+            }
+            hit = denied != 0;
+        }
+        EXPECT_TRUE(threw || text == whole) << "a text of " << text.size() << " octets for " << whole.size() << ", and nothing said";
+        return hit;
+    });
 }
 
 namespace fs = std::filesystem;

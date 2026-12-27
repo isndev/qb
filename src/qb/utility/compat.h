@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <memory>
+#include <new>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -18,8 +19,7 @@
 #include <utility>
 #include <variant>
 
-// <version> first: it is the standard, near-free way to populate the LIBRARY feature-test macros
-// the conditional includes below key off.
+// <version> first: the near-free way to populate the LIBRARY feature-test macros the includes below key off.
 //
 // Pulling in <expected> on the strength of __has_include alone is wrong on MSVC: its <expected>
 // EXISTS in C++20 mode but is inert, and it emits `warning STL4038: The contents of <expected> are
@@ -387,14 +387,15 @@ private:
 
 #endif
 
-/// `prefix`, then `value` as `<<` writes it: the text of a message, an error's most often. It ends early where the system
-/// refuses the memory it grows into: the stream it is written to keeps that failure and throws nothing, and the text comes
-/// back cut, with no other sign. The string returned is a copy of it, and throws `std::bad_alloc` as any (Huly QB-1400).
+/// `prefix`, then `value` as `<<` writes it. Whole, or `std::bad_alloc`: a stream refused the memory it grows into keeps
+/// that to itself, throws nothing, and its text comes back cut (Huly QB-1415).
 template <typename T>
 [[nodiscard]] inline std::string
 format_message(std::string_view prefix, T const &value) {
     std::ostringstream out;
     out << prefix << value;
+    if (out.bad()) [[unlikely]]
+        throw std::bad_alloc();
     return out.str();
 }
 

@@ -2061,6 +2061,9 @@ policy.
   on in the current one and retries 64 KiB further: 3.3.0 lost every later line. A line whose fields cannot throw is
   safe in a `noexcept` frame.
 
+- **`qb::format_message()` returns the whole text or throws `std::bad_alloc` (Huly QB-1415).** In 3.3.0, refused the
+  memory its text grows into, it returned the text cut there, with no other sign.
+
 - **A full disk no longer makes a log file for each line (Huly QB-1284).** In 3.3.0 a write the log file refused (disk
   or quota full, the process's file size limit) opened a next file, empty, for each later line, or, where that one
   could not be opened, ended the log. On a full disk or quota, the line is now dropped and counted, each later one

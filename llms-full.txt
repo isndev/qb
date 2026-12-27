@@ -1880,7 +1880,7 @@ Coroutine replacement for the legacy `Actor::require<...>()` + `is<T>()` dance (
 
 Use `qb::date` for a calendar day. Construct a `qb::time_of_day` with `from_hms(h, m, s, us)` or `from_micros(us)`. Read the components with `hms()` or the microseconds with `since_midnight()`. `time_of_day_tz` pairs that time with a UTC offset in seconds east. `calendar_interval` keeps months, days and microseconds separate. The conversion pairs are `format_date` / `parse_date`, `format_time_of_day` / `parse_time_of_day` and `format_utc_offset` / `parse_utc_offset`.
 
-`<qb/utility/compat.h>` supplies `qb::expected<T, E>`, `qb::to_underlying(value)` for enums and `qb::format_message(prefix, value)`.
+`<qb/utility/compat.h>` supplies `qb::expected<T, E>`, `qb::to_underlying(value)` for enums and `qb::format_message(prefix, value)`, the whole text or `std::bad_alloc`.
 
 *   `using duration = std::chrono::nanoseconds;` — THE canonical span type.
 *   `using mono_time = std::chrono::steady_clock::time_point;`
