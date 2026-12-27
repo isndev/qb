@@ -676,6 +676,12 @@ policy.
   registration allocates its place. A registry copied carries its sessions and its cap, not the index. `io_handler` is
   64 bytes larger (136 bytes against 72, Linux x86-64).
 
+- **The end of a `tcp::server` with at most one session costs more than in 3.3.0 (Huly QB-1396).** 382 instructions
+  against 375 with no session, 1 549 against 1 546 with one, fewer from two on (g++ 14, x86-64; clang 19 below at every
+  size): the end looks for the sessions it registered, the broadcasts' index, the acceptor's rest and a handler ending
+  the server. A broadcast to one session costs 107 to 113 by the slot of its id, as in 3.3.0, and an empty
+  `async::run(EVRUN_NOWAIT)` 55 against 58.
+
 - **A uuid's hash reads its 16 bytes (Huly QB-1284).** `std::hash<qb::uuid>` builds no text and allocates nothing, and
   is `noexcept`: each half of the id goes through MurmurHash3's 64-bit finalizer, the high one before it meets the low
   one, so that ids which differ in one byte, in one half, in both alike, or which count upwards spread over the slots of
@@ -1806,7 +1812,8 @@ policy.
   runs may end it: a handler, a hook, a session's constructor or destructor. When a constructor does,
   `registerSession()` returns `nullptr` and leaves the socket you gave it open: close it. A session's destructor that
   runs at its server's end, or in `clear_sessions()`, does not find the sessions that go with it. On Linux x86-64 a
-  session on `tcp::client<Server>` is 40 bytes larger, a `tcp::server` 80.
+  session on `tcp::client<Server>` is 40 bytes larger (296 against 256) and a `tcp::server` 96 (280 against 184); with
+  MSVC they are 40 (304 against 264) and 104 (312 against 208).
 
 - **A connect that has ended leaves no timer on the loop (Huly QB-1284).** In 3.3.0 `async::tcp::connect()` with a
   timeout armed its deadline, and over several addresses an attempt's share of it, on timers nothing stopped: a connect
@@ -2069,7 +2076,9 @@ policy.
   (new, 65527) or the room under `max_read_buffer_size()`, and the report of an earlier send. `write()` drops a datagram
   refused for its size, destination or network. Both answer `qb::io::ErrDatagramDropped` (new, -3): the socket goes on.
   `ErrBufferLimitExceeded` is left to a buffer past its cap. On macOS the limit is the send buffer, 9216 over IP:
-  `udp::socket::set_buffer_size(n)` raises it. `dropped_reads()` and `dropped_writes()` (new) count them.
+  `udp::socket::set_buffer_size(n)` raises it. `dropped_reads()` and `dropped_writes()` (new) count them. A UDP object
+  is 280 bytes larger than in 3.3.0 on Linux x86-64 (760 against 480) and 144 with MSVC (632 against 488), once per
+  socket: mostly two addresses, the source a read names and, on POSIX, the peer of a connected AF_UNIX socket.
 
   A failure of the socket still ends the object. An error the loop reports for a watcher it stopped now ends any async
   io object. In a class built on `transport::udp` or `udp::socket`, write `::name` for a function a new member hides.
