@@ -23,7 +23,7 @@ Owned by [Mastering `qb::Actor`](./actor.md).
 | Capability | API | One-line summary |
 |---|---|---|
 | Actor base class | `qb::Actor` | Base class for every user actor; encapsulates state behind sequential, single-threaded event handling. |
-| System-unique identity | `qb::ActorId` | Compound `CoreId` + `ServiceId` identifier used to address every event; obtained via `id()`. |
+| System-unique identity | `qb::ActorId` | `id()` identifies one actor incarnation in 64 bits. It packs a 32-bit generation, an 8-bit core and a 24-bit slot. |
 | Initialization checkpoint | `virtual qb::io::async::task<bool> onInit()` | Async init **coroutine** run after construction and ID assignment; register events / acquire resources, and optionally `co_await` (sleep, `qb::ask` a peer, run a pattern). `co_return true` activates; `co_return false` or an uncaught exception aborts and destroys the actor. While suspended the actor is *Activating* (inbound unicast stashed + replayed FIFO once active, bounded by an activation deadline). |
 | Graceful termination | `kill()` | Marks the actor for removal; the owning `VirtualCore` finishes the in-flight handler before destruction. |
 | Liveness query | `is_alive()` / `is_active()` | `is_alive()` is `true` until `kill()` takes effect; `is_active()` also requires a completed `onInit()` (false during the Activating window). |
@@ -66,7 +66,7 @@ Sending methods:
 | Method | Ordering | Constraint | Use case |
 |---|---|---|---|
 | `push<E>(dest, args...)` | Ordered per source/dest pair | None; supports non-trivially-destructible events | Default, recommended. |
-| `send<E>(dest, args...)` | Unordered | Event type **must be trivially destructible** | Low-latency fire-and-forget. |
+| `send<E>(dest, args...)` | Unordered | Event type should be trivially destructible; a `qb::EventQOS0`-derived one **must** be | Low-latency fire-and-forget. |
 | `broadcast<E>(args...)` | N/A | Event **should be trivially destructible** for cross-core delivery (fans out via `send`) | Deliver to every actor on every core. |
 | `push<E>(qb::BroadcastId(core), args...)` | Ordered | None | Deliver to every actor on one core. |
 | `reply(event)` | N/A | Non-const `Event&` | Return a received event to its source by swapping dest/source. |
@@ -78,7 +78,7 @@ Lower-level and batched sending:
 |---|---|
 | `to(dest)` returns `qb::Actor::EventBuilder` | Fluent helper that chains ordered `push<E>()` calls over one destination pipe, avoiding repeated pipe lookups. |
 | `getPipe(dest)` returns `qb::Pipe` | Direct access to the typed channel to a destination for performance-critical paths. |
-| `pipe.allocated_push<E>(size_hint, args...)` | Pre-size the pipe buffer for a large-payload event to avoid internal reallocation. |
+| `pipe.allocated_push<E>(tail_bytes, args...)` | Reserve `tail_bytes` raw bytes right after the event, in the same contiguous range. |
 
 ---
 
@@ -108,7 +108,7 @@ The lifetime story — what a `kill()` does to a coroutine that is already parke
 |---|---|---|
 | Launch a coroutine from a handler (recommended) | `Actor::spawn(func)` | Starts a *scoped* `qb::io::async::task<void>` that runs concurrently with the actor and is cancelled when the actor is killed; the actor keeps handling events while the coroutine is suspended at a `co_await`. |
 | Launch a detached coroutine | `Actor::spawn_detached(func)` | Not cancelled when its actor dies; can finish afterwards only while another actor keeps the same VirtualCore running. |
-| Lifetime-safe context | `qb::CoroContext` / `qb::ScopedCoroContext` | Captures the actor's `ActorId` by value at spawn time; its `push<E>(...)` and `push_to<E>(dest, ...)` remain valid even if the parent actor is destroyed during a `co_await`. The scoped variant adds cancellation-aware ops and `ask()`. |
+| Lifetime-safe context | `qb::CoroContext` / `qb::ScopedCoroContext` | Captures the actor's `ActorId` by value at spawn time; its `push<E>(...)` and `push_to<E>(dest, ...)` remain valid even if the parent actor is destroyed during a `co_await`. The scoped variant adds cancellation-aware ops, and is what the free function `qb::ask(ctx, ...)` takes. |
 | Cancellation-aware context outside `spawn` | `Actor::context()` | Returns the same `ScopedCoroContext` a `spawn()` body receives, available wherever you hold the actor — most notably **inside `onInit()`**, which is what makes a `co_await` during init cancellable when the actor is killed (`src/qb/core/Actor.h:1583`). |
 | Resolve a pending `qb::ask` | `Actor::resolve_ask(e)` | Consumes an own correlated response: delivers if live, discards if obsolete (`src/qb/core/Actor.h:1626`). |
 | Coroutine introspection | `has_active_coroutines()`, `active_coroutine_count()` | Inspect pending asynchronous work before destroying an actor. |
@@ -123,7 +123,7 @@ Owned by [Common actor patterns and utilities](./patterns.md).
 
 | Capability | API | One-line summary |
 |---|---|---|
-| Periodic callbacks | `qb::ICallback` + `registerCallback(*this)` | Mixin granting an `on(qb::LoopEvent const&)` tick once per `VirtualCore` loop iteration, after the core has received and dispatched that iteration's events; the body must be fast and non-blocking. |
+| Periodic callbacks | `qb::ICallback` + `registerCallback(*this)` | The core calls `on(qb::LoopEvent const&)` after dispatch. It skips ticks if any actor awaits removal. Keep the body short and non-blocking. |
 | Service actors | `qb::ServiceActor<Tag>` | One instance per `VirtualCore`, identified by a unique `Tag`; reached on the same core via `getService<MyService>()`. |
 | Dependency discovery | `require<TargetActor>()` | Broadcasts a `PingEvent`; live actors of the target type reply with `qb::RequireEvent`, handled with `is<TargetActor>(event)`. |
 | Safe child references | `qb::ActorHandle<T>` (alias `RefActorHandle<T>`) | The return type of `addRefActor<T>()`. Phase-aware: `get()` resolves the live actor on demand and yields `nullptr` while it is Activating, after a failed init, or once it died. `operator->` requires `ready()` and asserts in debug when unavailable (`Actor.h:2660-2665`). `id()` is usable immediately; `ready()` / `co_await ready_async(ctx)` wait for an async-init child. |
@@ -133,11 +133,11 @@ Owned by [Common actor patterns and utilities](./patterns.md).
 ## Pitfalls
 
 - **`send()` is conventionally reserved for trivially destructible events.** Prefer `push()` for events holding `std::vector`, a smart pointer, or any other type with a non-trivial destructor. The rule is a usage contract on `send()`, not a hard requirement; the compiler enforces it only for `qb::EventQOS0`-derived events, which are the ones the engine may drop on backpressure without disposing them — a delivered event is destroyed exactly once by the receiver whichever primitive queued it. QoS is a binary cross-core backpressure policy (guaranteed vs best-effort), not a priority ordering; events drain in FIFO order regardless of QoS.
-- **A by-value `std::string` is not valid in an event on *any* path.** The runtime memcpy-relocates events — the source pipe moves what it already holds when it grows, `reply`/`forward` byte-recycle the event, and a cross-core hop copies it twice — and a short `std::string` points into its own storage on libstdc++. Same-core `push` is no exception. Use `qb::string<N>` or box it (see [Event messaging](./messaging.md)).
+- **A by-value `std::string` is not valid in an event on *any* path.** The runtime memcpy-relocates events — `reply`/`forward` byte-recycle the event, on the same core too, and a cross-core hop copies it twice — and a short `std::string` points into its own storage on libstdc++. Use `qb::string<N>` or box it (see [Event messaging](./messaging.md)).
 - **`onInit()` is the normal place to call `registerEvent<E>()`, not the only legal one.** The header says "typically called within the actor's `onInit()`"; constructor-body registration also works, because the actor's id is assigned in the initializer list before the body runs, and `registerEvent` may also be called at runtime from any handler. What `onInit()` uniquely gives you is the failure path: returning `false` aborts startup and destroys the actor before it processes any message. (`src/qb/core/Actor.h:1011`)
 - **`no_default_events` actors do not respond to signals** unless they subscribe to `qb::SignalEvent` explicitly in `onInit()` — that is the one `Main::stop()` and SIGINT/SIGTERM travel on. `qb::KillEvent` covers only a peer pushing one at you; it plays no part in engine shutdown.
 - **`reply()` and `forward()` consume the event.** After either call the received event object must not be used again in the handler; both require a non-const `on(E&)` handler.
-- **`on(qb::LoopEvent const&)` and every handler run on the `VirtualCore` thread.** Blocking or long-running work stalls every actor on that core; offload to a coroutine via `spawn()` instead.
+- **`on(qb::LoopEvent const&)` and every handler run on the `VirtualCore` thread.** Blocking or long-running work stalls every actor on that core. A coroutine started with `spawn` runs on that same thread. In the coroutine, use `co_await ctx.offload(fn, copied_values...)` to run blocking work on the pool. You can also give the work to an actor on a dedicated core.
 
 ---
 
