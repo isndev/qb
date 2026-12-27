@@ -426,6 +426,25 @@ TEST_F(ChannelRefusal, ASendToldOfARefusalMayWaitAgain) {
     EXPECT_EQ(ch.waiter_census().senders, 0u);
 }
 
+TEST_F(ChannelRefusal, ASendToldOfARefusalIsThenToldOfTheClose) {
+    channel<Block> ch;
+    auto           sender = ch.send(Block{5});
+    ASSERT_FALSE(sender.await_ready());
+    sender.await_suspend(std::noop_coroutine());
+    channel<Block>::select_entry entry{};
+    channel_select_state         state{};
+    {
+        arm all(-1);
+        ch.register_select_waiter(entry, state, 0);
+    }
+    ch.unregister_select_waiter(entry);
+    EXPECT_THROW(sender.await_resume(), std::bad_alloc);
+    ASSERT_FALSE(sender.await_ready());
+    sender.await_suspend(std::noop_coroutine());
+    ch.close();
+    EXPECT_THROW(sender.await_resume(), qb::io::async::channel_closed); // of this wait: the refusal was told once
+}
+
 task<select_result>
 choose(channel<Block> &ch) {
     co_return co_await select(ch);

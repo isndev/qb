@@ -1160,8 +1160,7 @@ struct Answering : qb::Actor {
     }
     void
     on(Numbers const &e) {
-        qb::yield_answer(*this, e, 7);
-        qb::end_stream(*this, e);
+        qb::yield_answer(*this, e, 7); // no end follows: it would wake the asker in the refusal's place
     }
 };
 
@@ -2261,14 +2260,16 @@ TEST_F(AllocationRefusal, AWithdrawalRefusedAsItsWatcherEndsReachesTheRemoteCore
     EXPECT_EQ(result.arrived, result.filled + 1);
 }
 
-// A watch opened over a withdrawal still owed waits for it: refused with it, it is not open; opened next, it is answered once.
+// A watch opened over a withdrawal still owed waits for it: refused with it, it is not open; opened next, behind the withdrawal,
+// it is answered once.
 struct Reopening
     : qb::Actor
     , qb::ICallback {
     struct Seen {
-        int refused = 0;
-        int threw   = 0;
-        int down    = 0;
+        std::size_t filled  = 0;
+        int         refused = 0;
+        int         threw   = 0;
+        int         down    = 0;
     } & seen;
     qb::ActorId remote;
     Quiet       quiet;
@@ -2286,7 +2287,7 @@ struct Reopening
     on(qb::LoopEvent const &) override {
         if (!std::exchange(opened, true)) {
             watch(remote);
-            (void) fill(*this, remote);
+            seen.filled = fill(*this, remote);
             {
                 arm all(-1);
                 unwatch(remote);
@@ -2298,7 +2299,7 @@ struct Reopening
             }
             seen.refused = denied;
             watch(remote);
-            push<qb::KillEvent>(remote);
+            push<EndFill>(remote);
         } else if (quiet.over())
             kill();
     }
@@ -2312,9 +2313,9 @@ struct Reopening
 };
 TEST_F(AllocationRefusal, AWatchFollowsTheWithdrawalItsCoreOwes) {
     Reopening::Seen seen;
-    Withdrawal      unused;
+    Withdrawal      result;
     qb::Main        main;
-    const auto      target = main.addActor<Remote>(1, &unused);
+    const auto      target = main.addActor<Remote>(1, &result);
     main.addActor<Reopening>(0, &seen, target);
     main.start();
     main.join();
@@ -2322,6 +2323,7 @@ TEST_F(AllocationRefusal, AWatchFollowsTheWithdrawalItsCoreOwes) {
     EXPECT_EQ(seen.refused, 2) << "the withdrawal, then the withdrawal again";
     EXPECT_EQ(seen.threw, 1);
     EXPECT_EQ(seen.down, 1);
+    EXPECT_EQ(result.arrived, seen.filled + 2) << "the withdrawal, then the watch";
 }
 
 // A core stops while the one that watched it has no memory for the news: its watcher is told once there is some.
