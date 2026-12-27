@@ -93,6 +93,9 @@
 #include "../../shared/coroutine_test_support.h"
 #include "../../shared/quic_test_doubles.h"
 #include "../../shared/ssl_fixtures.h"
+#ifdef QB_HAS_QUIC
+#include "../../shared/tls_pump.h"
+#endif
 
 using qb::io::test::CallbackQuicClient;
 using qb::io::test::CallbackQuicServer;
@@ -4893,16 +4896,20 @@ TEST(QuicHandshakeCloseCode, APeersTlsAlertIsToldAHandshakeFailureWithTheAlertsC
 }
 
 /// @test A client that refuses its server's certificate says which alert it closed with, in words, on both ends (Huly
-///       QB-1427): "ERR_CRYPTO" alone was the text of every refusal.
+///       QB-1427): "ERR_CRYPTO" alone was the text of every refusal. The certificate is made here: no host trusts it.
 TEST(QuicHandshakeCloseCode, ACertificateTheClientDoesNotTrustIsNamedOnBothEnds) {
-    namespace t                        = quic_handshake_close_code_test;
-    constexpr std::uint64_t kUnknownCa = 0x130; // RFC 9001 §4.8: CRYPTO_ERROR + unknown_ca (48)
-    ASSERT_TRUE(require_ssl_files());
-    auto server = qb::io::quic::make_native_backend();
-    auto client = qb::io::quic::make_native_backend();
-    server->start_server(qb::io::endpoint{"127.0.0.1", t::kServerPort}, {"h3"}, t::server_tls());
+    namespace t                                       = quic_handshake_close_code_test;
+    constexpr std::uint64_t                kUnknownCa = 0x130; // RFC 9001 §4.8: CRYPTO_ERROR + unknown_ca (48)
+    const qb::io::test::generated_identity self_signed{"localhost"};
+    ASSERT_TRUE(self_signed.ok());
+    qb::io::quic::tls_config its;
+    its.certificate_file = self_signed.cert();
+    its.private_key_file = self_signed.key();
+    auto server          = qb::io::quic::make_native_backend();
+    auto client          = qb::io::quic::make_native_backend();
+    server->start_server(qb::io::endpoint{"127.0.0.1", t::kServerPort}, {"h3"}, its);
     auto tls        = t::client_tls();
-    tls.verify_peer = true; // the certificate is self-signed
+    tls.verify_peer = true;
     client->start_client(qb::io::endpoint{"127.0.0.1", t::kClientPort}, qb::io::endpoint{"127.0.0.1", t::kServerPort}, {"h3"}, tls);
     t::sides seen;
     static_cast<void>(t::pump_until_close_received(*client, *server, *server, seen));
