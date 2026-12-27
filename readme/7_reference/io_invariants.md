@@ -529,7 +529,7 @@ relies on:
   handler suspends is the last of its read pass
   (`src/qb/io/async/io.h:6149-6157`); a dispatch that comes while suspended
   reads nothing for the application and is served, never an error
-  (`src/qb/io/async/io.h:6541-6558`, `:4959-4994`).
+  (`src/qb/io/async/io.h:6541-6558`, `:4967-5002`).
 - **`resume_reading()` never calls a handler.** What the suspension retained --
   octets the protocol has not seen; with none, no dispatch is asked for -- is
   sliced by a dispatch the resume asks of the loop
@@ -539,7 +539,7 @@ relies on:
   good by the next `start()` (`src/qb/io/async/io.h:5278-5283`).
 - **Nothing re-arms readability for the application under a suspension**:
   `ready_to_read()`, a drain of the output, an empty write arm, output left
-  queued, a `start()` (`src/qb/io/async/io.h:5297-5298`, `:4846-4850`).
+  queued, a `start()` (`src/qb/io/async/io.h:5297-5298`, `:4854-4858`).
   Readability is watched under a suspension only for a TLS handshake under
   way, a lingering close reading its peer out and a close under way
   (`src/qb/io/async/io.h:4871-4873`).
@@ -656,7 +656,7 @@ peer's memory footprint (`src/qb/io/config.h:174-175`, `:250-251`, `:264-265`):
 | `QB_MAX_WRITE_BUFFER_SIZE` | 200 MB | output buffer growth; over-limit makes `publish()` return `nullptr` and disconnects with `buffer_overflow` |
 
 Setting a cap to `SIZE_MAX` disables that limit
-(`src/qb/io/stream.h:200-201`, `:597-598`); it is discouraged for any network-facing
+(`src/qb/io/stream.h:200-201`, `:596-597`); it is discouraged for any network-facing
 component.
 
 ---

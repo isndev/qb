@@ -39,7 +39,7 @@ qb adds owners for the resources it introduces. The key invariant for every one 
 
 <!-- src: src/qb/io/system/file.h:78-79 (copy deleted), :85 (move ctor), :91 (move assign), :99 (~file) -->
 <!-- src: src/qb/io/system/sys__socket.h:938,946,960,966 (copy deleted / move kept), :981 (~socket) -->
-<!-- src: src/qb/io/tcp/socket.h:106 (copy deleted), :105 (move ctor), :111 (move assign) -->
+<!-- src: src/qb/io/tcp/socket.h:106 (copy deleted), :111 (move ctor), :117 (move assign) -->
 <!-- src: src/qb/io/tcp/ssl/socket.h:369 (_ssl_handle unique_ptr); src/qb/io/tcp/ssl/listener.h:49 (listener _ctx is a value-semantic qb::io::ssl::Context, NOT a unique_ptr) -->
 
 ### The actor destruction guarantee
