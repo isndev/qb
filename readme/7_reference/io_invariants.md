@@ -629,9 +629,11 @@ with I/O lifetime are:
   in the timed connect/recv/send paths (`src/qb/io/tcp/socket.h:167-170`).
   Timeout semantics are deliberately asymmetric: `ssl` timed connect bounds only
   the TCP phase (the TLS handshake is unbounded), and `udp::socket::read_timeout`
-  returns `-ETIMEDOUT` on expiry, whereas a generic non-blocking "no data" read
-  returns `0` (`src/qb/io/tcp/ssl/socket.h:656-658,682-684`,
-  `src/qb/io/udp/socket.cpp:308`).
+  returns `-ETIMEDOUT` on expiry (`src/qb/io/tcp/ssl/socket.h:656-658,682-684`,
+  `src/qb/io/udp/socket.cpp:308`). A non-blocking TCP or UDP read with no data
+  returns `-1` with a would-block error. A TLS read returns `0` for `WANT_READ`.
+  If it needs to write first, it returns `-1` with `EWOULDBLOCK` and sets
+  `read_wants_write()`. Retry on writability (`src/qb/io/tcp/ssl/socket.cpp:1473-1476,1534-1536`).
 - The `file_watcher<>` / `directory_watcher<>` **own the watched path string for
   the watcher's lifetime**. Their `start()` takes a `std::filesystem::path`, but
   qev's `ev_stat` stores the narrow `const char *` it is given **without

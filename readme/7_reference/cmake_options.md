@@ -54,6 +54,16 @@ where the declaration writes a literal, and spelled out as a rule where it does 
 | `QB_BUILD_SHARED_LIBS` | `${BUILD_SHARED_LIBS}` | Build the qb libraries as shared objects instead of static. Defaults to the standard `BUILD_SHARED_LIBS`, so `-DBUILD_SHARED_LIBS=ON` also switches qb to shared, while still allowing a qb-only override. |
 | `QB_INSTALL` | `ON` standalone / `OFF` embedded | Install the framework: export `qbTargets`/`qbConfig` and headers (see `find_package(qb)` integration). Computed the same way: an embedded qb must not inject its headers and package files into the parent's `cmake --install`, so a superproject that genuinely wants them passes `-DQB_INSTALL=ON`. |
 
+| `QBM_INSTALL` | `${QB_INSTALL}` | The same for the modules registered with `qb_register_module()` (`cmake/qbConfig.cmake:139`). |
+| `QB_REQUIRE_FEATURES` | `OFF` | Fail the configure when a requested optional feature cannot be enabled, instead of building without it: the switch of a package build (`cmake/qbConfig.cmake:572`). |
+| `QB_TESTS_WERROR` | `ON` where the environment sets `CI`, else `OFF` | Warnings are errors in test and benchmark targets (`cmake/qbFunctions.cmake`). |
+| `QB_TESTS_SHUFFLE` | `ON` | Run every GoogleTest binary in a random order (`--gtest_shuffle`). |
+| `QB_TESTS_SHUFFLE_SEED` | `0` | The seed of that order; `0` takes it from the clock, and GoogleTest prints it. |
+| `QB_EV_USE_TIMERFD` | `OFF` | The event loop's timerfd (`src/qb/ev/CMakeLists.txt`). |
+| `QB_EV_USE_LINUXAIO` | `OFF` | Compile the event loop's Linux aio backend in. |
+| `QB_EV_WATCHERS_FULL` | `OFF` embedded, as in qb | Build every libev watcher family. |
+| `QB_EV_LIBEVENT_COMPAT` | `OFF` | Build libev's libevent layer, which exports unprefixed `event_*` symbols. |
+
 Building qb standalone uses the defaults above. Building it as part of the **qb-dev superproject** is
 different, and not uniformly: the repository root FORCE-enables `QB_BUILD_TESTS=ON` and
 `QB_BUILD_EXAMPLES=ON` (`qb-dev/CMakeLists.txt:38,40`), so no preset and no `-D` can turn those two
@@ -166,6 +176,8 @@ not have to pass them by hand. Configure with `cmake --preset <name>`:
 |---|---|
 | `debug` | `CMAKE_BUILD_TYPE=Debug`, tests and examples on. |
 | `release` | `CMAKE_BUILD_TYPE=Release`; inherits `base`, so `QB_BUILD_TESTS=ON`. For a tests-off release, pass `-DQB_BUILD_TESTS=OFF` manually. |
+| `debug-cxx23`, `dev-cxx23` | `debug` and `dev` with `QB_CXX_STANDARD=23`. |
+| `clang-cl` | `release` with clang-cl as both compilers (Windows only). |
 | `relwithdebinfo` | `CMAKE_BUILD_TYPE=RelWithDebInfo`. |
 | `dev` | Debug with `QB_BUILD_TESTS=ON`, `QB_BUILD_BENCHMARKS=ON`, `QB_BUILD_EXAMPLES=ON`. |
 | `sanitize` | Debug with `QB_SANITIZE=address,undefined,vptr`. |

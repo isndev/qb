@@ -63,13 +63,13 @@ scheduling, and lock-free inter-core message passing. See [qb-core](../4_qb_core
 | Constructor | `Main()` | Initializes the engine structure. |
 | `addActor` | `template<class _Actor, class... _Args> ActorId addActor(CoreId index, _Args&&... args)` | Adds an actor to core `index` before start; returns its `ActorId`, or `ActorId::NotFound` on failure. Shorthand for `core(index).addActor<_Actor>(...)`. |
 | `core` | `CoreInitializer& core(CoreId index)` | Pre-start, per-core configuration handle. |
-| `setLatency` | `void setLatency(qb::duration latency = qb::duration::zero())` | Default idle latency for cores without a per-core override. `zero()` means busy-spin. |
+| `setLatency` | `void setLatency(qb::duration latency = qb::duration::zero())` | Overwrites the idle latency of every core registered so far, a per-core value included; a core registered later keeps the default. `zero()` means busy-spin. |
 | `usedCoreSet` | `qb::CoreIdSet usedCoreSet() const` | Cores the engine will use. |
 | `start` | `void start(bool async = true)` | Starts the worker threads; refused memory or a thread, it throws and can be called again. With `async == false`, the calling thread becomes a worker and the call blocks until shutdown. |
 | `join` | `void join()` | Blocks until all workers terminate; pair with `start(true)`. |
 | `stop` | `static void stop() noexcept` | Requests graceful shutdown from any thread, including a signal handler. |
 | `hasError` | `bool hasError() const noexcept` | Whether a core terminated on an unhandled error; check after `join()`. |
-| `registerSignal` | `static void registerSignal(int signum) noexcept` | Routes an OS signal to `stop()`. `SIGINT` and `SIGTERM` are registered by default. |
+| `registerSignal` | `static void registerSignal(int signum) noexcept` | Delivers an OS signal to every actor as a `qb::SignalEvent`. `SIGINT` and `SIGTERM` are registered by default and are the only two the default handler ends the actor on. |
 | `unregisterSignal` | `static void unregisterSignal(int signum) noexcept` | Removes a signal handler. |
 | `ignoreSignal` | `static void ignoreSignal(int signum) noexcept` | Sets a signal to be ignored. |
 
@@ -108,7 +108,7 @@ See [The engine](../4_qb_core/engine.md).
 | `kill` | `void kill() const noexcept` | Marks the actor for termination. |
 | `is_alive` | `bool is_alive() const noexcept` | False once `kill()` has taken effect. |
 | `is_active` | `bool is_active() const noexcept` | `is_alive()` **and** activated — false during the brief *Activating* window of a suspended async `onInit()`. The phase oracle, with exactly two consumers: `VirtualCore::findActor<T>()` (hence every `ActorHandle` accessor) and `VirtualCore::isActorAlive()` (hence `is_actor_alive`). `getService<T>()` is deliberately not one of them. |
-| `is_actor_alive` | `bool is_actor_alive(ActorId id) const noexcept` | Liveness probe for *another* actor: true iff `id` names an actor on **this** `VirtualCore` that is alive **and** active. One hash lookup, no `dynamic_cast` — the type-erased sibling of `ActorHandle<T>::ready()`. **Same-core only** — a `false` for a *remote* id is not evidence the actor is gone; use `co_await qb::ping(...)` for cross-core liveness. |
+| `is_actor_alive` | `bool is_actor_alive(ActorId id) const noexcept` | Liveness probe for *another* actor: true iff `id` names an actor on **this** `VirtualCore` that is alive **and** active. One slot table lookup, no `dynamic_cast` — the type-erased sibling of `ActorHandle<T>::ready()`. **Same-core only** — a `false` for a *remote* id is not evidence the actor is gone; use `co_await qb::ping(...)` for cross-core liveness. |
 | `is_actor_alive_or_activating` | `bool is_actor_alive_or_activating(ActorId id) const noexcept` | Since 3.4. True iff `id` names an actor on **this** `VirtualCore` that hears what is sent to it, now or once its `onInit()` completes: from its constructor to its death, unless its activation has failed. Use it to prune bookkeeping that stores bare `ActorId`s (subscriber lists, routing tables), as `qb::PubSub<Topic>` does: the framework prunes its **own** subscription map when an actor dies, but a user-space mirror has no such hook. **Same-core only**. |
 
 **Identity and context**
@@ -166,7 +166,7 @@ not be touched after either call. See [Messaging](../4_qb_core/messaging.md).
 | `is` | `template<class _Type> bool is(RequireEvent const&) const noexcept` (and a `uint32_t` overload) | Tests whether a `RequireEvent` (or type id) pertains to `_Type`. |
 | `registerCallback` | `template<class _Actor> void registerCallback(_Actor& actor) const` | Enrolls an actor that also inherits `ICallback`. |
 | `unregisterCallback` | `template<class _Actor> void unregisterCallback(_Actor& actor) const noexcept` | |
-| `spawn` | `template<class Func> void spawn(Func&& func) const` | **Recommended.** Launches a *scoped* coroutine cancelled when the actor is killed; communicates back via [`ScopedCoroContext`](#coroutines) (cancellation-aware ops + `ask()`). |
+| `spawn` | `template<class Func> void spawn(Func&& func) const` | **Recommended.** Launches a *scoped* coroutine cancelled when the actor is killed; communicates back via [`ScopedCoroContext`](#coroutines) (cancellation-aware ops; the context `qb::ask(ctx, ...)` takes). |
 | `spawn_detached` | `template<class Func> void spawn_detached(Func&& func) const` | Launches a coroutine uncancelled by its actor's death; completion still needs the same core kept alive. Communicates via [`CoroContext`](#coroutines). |
 | `resolve_ask` | `template<class E> bool resolve_ask(E& e) const noexcept` | Consumes a live or obsolete own response; true does not imply resumption. Call first in the asker's `on(E&)`. |
 | `has_active_coroutines` | `bool has_active_coroutines() const` | |
@@ -418,7 +418,7 @@ surface includes combinators (`when_all`, `when_any`, `race`), channels (`channe
 | Area | Header | Surface |
 |---|---|---|
 | `qb::crypto` | `qb/io/crypto.h` | Hashing (SHA-256/512, …), HMAC, AEAD encryption, key derivation (Argon2, HKDF, PBKDF2), ECIES, envelope encryption, signatures (RSA, EC, Ed25519), random generation, Base64. Requires OpenSSL. |
-| `qb::jwt` | `qb/io/crypto_jwt.h` | RFC 7519 JSON Web Tokens: `create`, `verify`, `decode` for HMAC, RSA, and ECDSA algorithms. |
+| `qb::jwt` | `qb/io/crypto_jwt.h` | RFC 7519 JSON Web Tokens: `create`, `verify`, `decode` for HMAC, RSA, ECDSA and EdDSA algorithms. |
 | `qb::compression` | `qb/io/compression.h` | Gzip and deflate via `compress`/`uncompress`; convenience namespaces `qb::gzip` and `qb::deflate`. Requires zlib. The decompressor enforces a max-output budget against decompression bombs. |
 
 See [Utilities](../3_qb_io/utilities.md).
@@ -486,8 +486,9 @@ Helpers: `qb::mono_now()`, `qb::wall_now()`, `qb::unix_seconds()`/`unix_millis()
 
 - **Header:** `qb/io.h`
 
-`qb::io::cout()` and `qb::io::cerr()` are thread-safe stream objects; `LOG_DEBUG`/`LOG_INFO`/`LOG_WARN`/
-`LOG_CRIT` wrap them. Logging support is gated by `QB_WITH_LOGGING` (on by default).
+`qb::io::cout()` and `qb::io::cerr()` are thread-safe stream objects. `QB_LOG_DEBUG`/`VERB`/`INFO`/`WARN`/`CRIT`
+write to the file `qb::io::log::init` opened (`QB_WITH_LOGGING`, on by default), or to `cout()` in a build with
+`QB_STDOUT_LOGGING` and no `QB_WITH_LOGGING`.
 
 ---
 

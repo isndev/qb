@@ -44,9 +44,9 @@ Two details shape what a benchmark actually exercises:
 
 ### Timing policy
 
-Every core benchmark declares `UseRealTime()`, because the work runs on `VirtualCore` worker threads rather than the benchmark thread, so wall time is the meaningful measure. Almost all of them also wrap actor-graph construction in `PauseTiming()`/`ResumeTiming()` so that only the engine run is timed. Where the benchmarks differ is whether engine startup is inside the timed region:
+Every core benchmark that runs an engine declares `UseRealTime()`, because the work runs on `VirtualCore` worker threads rather than the benchmark thread, so wall time is the meaningful measure. Almost all of them also wrap actor-graph construction in `PauseTiming()`/`ResumeTiming()` so that only the engine run is timed. Where the benchmarks differ is whether engine startup is inside the timed region:
 
-- **Startup is timed.** Most throughput benchmarks resume timing before calling the blocking `main.start(true)`, so both startup and the drain (`join()`) fall inside the measurement. (`qb/tests/core/benchmark/messaging/fan-in-contention.cpp:106-114`.)
+- **Startup is timed.** Most throughput benchmarks resume timing before `main.start(true)`. This starts the engine asynchronously. Timing continues through `main.join()` (`qb/tests/core/benchmark/messaging/fan-in-contention.cpp:106-114`).
 - **Ping-pong times startup and drain.** `messaging/ping-pong-throughput.cpp` excludes actor-graph construction, then resumes timing before `main.start()` and `main.join()`. Earlier results from its drain-only loop are not directly comparable. (`qb/tests/core/benchmark/messaging/ping-pong-throughput.cpp:176-183`.)
 
 Compare results only across benchmarks that time the same region and count completed work. (`qb/tests/core/benchmark/messaging/ping-pong-throughput.cpp:31-34`.)
@@ -65,6 +65,7 @@ The sources live under `qb/tests/core/benchmark/`, grouped into five subgroups (
 | `micro/mpsc-router-dispatch.cpp` | `mpsc-router-dispatch` | MPSC mailbox ingress plus `qb::router::memh` typed dispatch, modeling a single consumer core draining mailboxes. |
 | `micro/spinlock-contention.cpp` | `spinlock-contention` | `qb::lockfree::SpinLock` uncontended acquire/release latency and N-thread contended throughput. |
 | `micro/jsonb-dump.cpp` | `jsonb-dump` | `qb::json` / `qb::jsonb` serialize (`dump()`) and parse throughput on an HTTP-shaped payload. |
+| `micro/hash-table-empty.cpp` | `hash-table-empty` | qb's two hash-table families on a table that once held many entries: `begin() == end()` and `clear()` when it holds none, a range-`for` when it is full (3.4). |
 | `micro/parse-numbers.cpp` | `parse-numbers` | Numeric string-to-value parse throughput: `qb::to_number` versus `std::from_chars` versus libc. |
 
 ### `system/` — engine bring-up, push allocator, scheduler
@@ -186,6 +187,7 @@ Targets that report rates expose Google Benchmark counters. For example, `messag
 | `async/async-hotpaths.cpp` | `async-hotpaths` | The qb-io async event-loop hot paths (callback register/unregister, async-callback fire, scoped-callback construct/cancel, broadcast scratch reuse). |
 | `async/observability-overhead.cpp` | `observability-overhead` | Bare-listener dispatch timing and offload snapshot request contrasts; see [contract](../../tests/io/benchmark/OBSERVABILITY.md). |
 | `async/ev-backends.cpp` | `ev-backends` | Cross-backend libev stress — finds the best event-loop backend on the host. |
+| `async/defer-drain.cpp` | `defer-drain` | What a `defer()`red callback costs to queue and to run: a turn's drain, a turn opened from inside a drain, the in-loop drain of a blocking `run()` (3.4). |
 | `async/timer-dispatch.cpp` | `timer-dispatch` | The async timer / callback dispatch machinery. |
 | `coroutine/coroutine-scheduler-throughput.cpp` | `coroutine-scheduler-throughput` | The coroutine scheduler, frame, `co_await`, and timer workloads. |
 | `coroutine/coroutine-scope.cpp` | `coroutine-scope` | Structured-concurrency fan-out primitives (scopes). |
@@ -220,7 +222,7 @@ Build and run them the same way as the core benchmarks — each is a standard Go
 - **`ctest` will not run these.** The benchmark targets are intentionally excluded from CTest. Launch the executables in `<build>/bin/benchmarks/` directly. (`qb/tests/core/CMakeLists.txt:55-56`.)
 - **The worker-core sweep tops out at eight.** `cappedBenchmarkCores()` clamps the swept core count to `min(effectiveHardwareCores(), kMaxBenchmarkCores)` with `kMaxBenchmarkCores == 8`; a benchmark will not exercise more than eight scheduler cores even on a larger machine. (`qb/tests/core/shared/BenchmarkCores.h:48,64-65`.)
 - **A restricted CPU set shrinks the core grid.** In a container or under `taskset` allowing fewer CPUs than the machine has, the cells wider than the allowed count are not registered and the spreading benchmarks use fewer cores: on a six-CPU slot an `NB_CORE:8` cell is absent from the output, not slow. Compare runs only between hosts that allow the same number of CPUs. (`qb/tests/core/shared/BenchmarkCores.h:54`.)
-- **Do not compare across timing regions.** Benchmarks that time the blocking `start(true)` plus the drain and benchmarks (such as `messaging/ping-pong-throughput.cpp`) that time only the drain (`join()`) measure different regions; their absolute numbers are not interchangeable. (`qb/tests/core/benchmark/messaging/ping-pong-throughput.cpp:176-183`; `qb/tests/core/benchmark/messaging/fan-in-contention.cpp:106-114`.)
+- **Do not compare across timing regions.** Benchmarks that time the engine's start and its drain (most, `messaging/ping-pong-throughput.cpp` included) and a cell that iterates inside a running engine (`BM_ChildTokenChurn` of `system/coroutine-spawn-latency.cpp`) measure different regions; their absolute numbers are not interchangeable. (`qb/tests/core/benchmark/messaging/ping-pong-throughput.cpp:176-183`; `qb/tests/core/benchmark/system/coroutine-spawn-latency.cpp:252-254`.)
 - **Google Benchmark must be resolvable.** When `QB_USE_SYSTEM_BENCHMARK=ON` and no system package exists, configuration fails with a `find_package(benchmark CONFIG REQUIRED)` error; with the default fetch fallback, the first configure needs network access to clone the pinned tag. See [cmake_dependencies.md](./cmake_dependencies.md).
 
 ## See also
