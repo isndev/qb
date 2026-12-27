@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <new>
 #include <set>
 #include <utility>
 #include <vector>
@@ -300,6 +301,63 @@ TEST(SegmentedPipeOversize, DedicatedSegmentIsExactAndFreedOnPop) {
         EXPECT_TRUE(p.empty());
     }
     EXPECT_EQ(pool.outstanding(), 0u);
+}
+
+/**
+ * @test The width of a request wider than a standard segment is read back from its first item alone, wherever its pipe goes
+ *       and whatever is queued after it, and nothing is ever placed behind it.
+ * @brief How the engine knows the width of an event that its header cannot say (Huly QB-1387).
+ */
+TEST(SegmentedPipeOversize, DedicatedWidthIsReadFromTheFirstItem) {
+    pool_t pool;
+    for (std::size_t const n : {kCap + 1, 2 * kCap, 100 * kCap + 7}) {
+        SCOPED_TRACE(n);
+        pipe_t      p(pool), other(pool);
+        Item *const wide  = push_run(p, n, 100);
+        Item *const next  = push_run(p, 1, 1); // behind it: a segment of its own
+        Item *const wide2 = push_run(p, n + 1, 200);
+        EXPECT_EQ(pipe_t::dedicated_width(wide), n);
+        EXPECT_EQ(pipe_t::dedicated_width(wide2), n + 1);
+        EXPECT_EQ(p.front().size(), n) << "nothing shares its segment";
+        EXPECT_EQ(p.segments(), 3u);
+
+        other.swap(p);
+        EXPECT_EQ(pipe_t::dedicated_width(wide), n);
+        pipe_t moved(std::move(other));
+        EXPECT_EQ(pipe_t::dedicated_width(wide), n);
+        Item const &copy = moved.recycle_back(*wide, n);
+        EXPECT_EQ(pipe_t::dedicated_width(&copy), n);
+
+        // Out of any pipe: a copy that takes the items of the segment's header along.
+        std::vector<Item> const kept(wide - pipe_t::header_items, wide + n);
+        EXPECT_EQ(pipe_t::dedicated_width(kept.data() + pipe_t::header_items), n);
+
+        // A segment popped, reset or given back is not used again for less.
+        moved.pop_front();
+        EXPECT_EQ(moved.front().data(), next);
+        moved.reset();
+        Item *const reused = push_run(moved, n, 300);
+        (void) push_run(moved, 2, 1);
+        EXPECT_EQ(pipe_t::dedicated_width(reused), n);
+        EXPECT_EQ(moved.front().size(), n);
+    }
+    EXPECT_EQ(pool.outstanding(), 0u);
+}
+
+/**
+ * @test More than the header can say is refused as memory would be, the pipe left as it was.
+ */
+TEST(SegmentedPipeOversize, MoreThanTheHeaderCanSayIsRefused) {
+    if constexpr (sizeof(std::size_t) > sizeof(std::uint32_t)) {
+        pool_t pool;
+        pipe_t p(pool);
+        (void) push_run(p, 1, 7);
+        EXPECT_THROW((void) p.allocate_back(std::size_t{1} << 32), std::bad_alloc);
+        EXPECT_EQ(p.size(), 1u);
+        EXPECT_EQ(p.front()[0].value, 7u);
+        p.release_all();
+        EXPECT_EQ(pool.outstanding(), 0u);
+    }
 }
 
 /**

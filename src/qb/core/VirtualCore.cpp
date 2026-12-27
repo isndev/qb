@@ -86,6 +86,13 @@ send_at_the_end(SharedCoreCommunication &engine, CoreId const from, CoreId const
     while (!engine.is_core_stopped(to) && !engine.send(from, event))
         std::this_thread::yield();
 }
+
+// The event of a copy that `__stash_event__` made: behind its segment's header when it is wider than its own can say.
+Event &
+stashed_event(std::vector<EventBucket> &buckets) noexcept {
+    const bool wide = buckets.size() > std::numeric_limits<std::uint16_t>::max();
+    return *reinterpret_cast<Event *>(buckets.data() + (wide ? VirtualPipe::header_items : 0));
+}
 } // namespace
 
 VirtualCore::~VirtualCore() noexcept {
@@ -111,7 +118,7 @@ VirtualCore::~VirtualCore() noexcept {
     auto drain_activations = [this] {
         _activating.take_each([this](ActorId, Activation &activation) {
             for (auto &buckets : activation.stash)
-                _router.dispose(*reinterpret_cast<Event *>(buckets.data()));
+                _router.dispose(stashed_event(buckets));
         }); // the activation, its frame with it, dies here, out of the table
     };
     drain_activations();
@@ -147,10 +154,8 @@ VirtualCore::~VirtualCore() noexcept {
             auto       *cur = segment.data();
             auto *const end = cur + segment.size();
             while (cur < end) {
-                auto      &event = *reinterpret_cast<Event *>(cur);
-                const auto width = event.bucket_size;
-                if (unlikely(width == 0))
-                    break; // malformed width: no safe way to find following events
+                auto             &event = *reinterpret_cast<Event *>(cur);
+                const std::size_t width = detail::event_wire::buckets(event);
                 if (unlikely(event.getID() == Event::type_to_id<detail::UnwatchRequest>()))
                     send_at_the_end(_engine, _resolved_index, static_cast<CoreId>(to), event);
                 _router.dispose(event);
@@ -354,23 +359,13 @@ VirtualCore::__rollback_failed_admission__(ActorId const id) noexcept {
 
 void
 VirtualCore::__receive_events__(std::span<EventBucket> events) {
-    const std::size_t nb_events = events.size();
-    std::size_t       i         = 0;
-    while (i < nb_events) {
+    auto       *cur = events.data();
+    auto *const end = cur + events.size();
+    while (cur < end) {
         // Safe reinterpret_cast: `events` is a contiguous view over EventBucket
         // storage, and Event objects are placement-constructed within it.
-        auto event = reinterpret_cast<Event *>(events.data() + i);
+        auto event = reinterpret_cast<Event *>(cur);
 
-        // Defensive: a well-formed event always spans at least one bucket. A
-        // zero bucket_size (only reachable via a malformed / oversized
-        // allocated_push whose uint16 size field wrapped to 0) would make
-        // `i += 0` spin forever, re-routing the same event and hanging the
-        // core. Stop draining this batch instead of looping indefinitely.
-        if (unlikely(event->bucket_size == 0)) {
-            QB_LOG_CRIT(*this << " received event with bucket_size==0 (malformed or "
-                                 "oversized event); aborting batch");
-            break;
-        }
         // Read the width ONCE, before the handler runs. A handler's reply is a byte copy of
         // this very event into the outbound pipe; re-reading `bucket_size` after the call is
         // a load trailing that store by a few instructions, and when the two pipes' segments
@@ -378,7 +373,7 @@ VirtualCore::__receive_events__(std::span<EventBucket> events) {
         // they all did) it lands on the 4 KB offset the reply was just written to and memory
         // disambiguation stalls it behind the store (4K aliasing): 12% of savina/big at one
         // core, measured. `segment_pool` staggers its segments too; this removes the reload.
-        const std::size_t width = event->bucket_size;
+        const std::size_t width = detail::event_wire::buckets(*event);
         // Bind a logical service once. An activation stash retains this captured incarnation.
         if (unlikely(event->dest.is_service_address()))
             event->dest = __resolve_destination__(event->dest);
@@ -419,7 +414,7 @@ VirtualCore::__receive_events__(std::span<EventBucket> events) {
                 }
                 ++_metrics._nb_event_received;
                 _metrics._nb_bucket_received += width;
-                i += width;
+                cur += width;
                 continue;
             }
         }
@@ -435,7 +430,7 @@ VirtualCore::__receive_events__(std::span<EventBucket> events) {
         });
         ++_metrics._nb_event_received;
         _metrics._nb_bucket_received += width;
-        i += width;
+        cur += width;
     }
 }
 
@@ -601,8 +596,8 @@ VirtualCore::__flush_pipes__() noexcept {
             while (cur < end) {
                 // --- Fast path: a run of whole events, one ring write -----------------------
                 // Gather consecutive deliverable events from the head, up to `kFlushRunBuckets`.
-                // The run stops SHORT of a zero-width or oversize event so the slow path below
-                // meets it at the head and disposes it; a head wider than the cap forms a run of
+                // The run stops SHORT of an oversize event (0: wider than the field can say) so the slow
+                // path below meets it at the head and disposes it; a head wider than the cap forms a run of
                 // its own. `send_run` cuts the run to what the ring can take right now, at an event
                 // boundary, so the fast path only yields to the slow one when not even the head
                 // fits — which is the backpressure regime the backoff below exists for.
@@ -641,9 +636,9 @@ VirtualCore::__flush_pipes__() noexcept {
 
                 // --- Permanently unsendable, NOT backpressure -----------------------------
                 // Everything below this point assumes `try_send` failed because the peer's ring
-                // is momentarily full and will drain. Two shapes break that assumption, and for
-                // them the retry never converges: the bounded backoff expires, we partial-bail,
-                // and the next pass re-queues the exact same event. The pipe is FIFO, so the
+                // is momentarily full and will drain. An event wider than the ring breaks that: for
+                // it the retry never converges, the bounded backoff expires, we partial-bail, and
+                // the next pass re-queues the exact same event. The pipe is FIFO, so the
                 // whole outbound stream to that core is held hostage behind it (head-of-line),
                 // including whatever would have killed the destination actor; the sender then
                 // leaves its main loop and spins in the shutdown residual drain forever because
@@ -651,30 +646,11 @@ VirtualCore::__flush_pipes__() noexcept {
                 // and two cores burn 100% CPU with no diagnostic. Pinned by
                 // `OversizeEvent.OversizedEventDoesNotWedgeTheEngine`.
                 //
-                // Both shapes are cold (they cost one compare against a constant on a path that
-                // already failed a send), and dropping is the only terminating action available:
-                // the event is undeliverable by construction, not by timing.
-                if (unlikely(event.bucket_size == 0)) {
-                    // Malformed: a zero-width event leaves `cur` standing still, so the pipe can
-                    // no longer be walked and the remaining events cannot even be identified to
-                    // dispose them. Only reachable by overflowing `bucket_size`'s uint16 via a
-                    // >= 65536-bucket `allocated_push`. Discard what is left of this pipe
-                    // (`__discard_rest__` frees every segment).
-                    QB_LOG_CRIT(*this << " outbound pipe to core(" << pipe_idx << ") holds a zero-width event (bucket_size overflowed); "
-                                      << "discarding the rest of the pipe");
-                    left = Refusal::discard;
-                    break;
-                }
-                if (unlikely(event.bucket_size > kMaxDeliverableBuckets)) {
-                    QB_LOG_CRIT(*this << " dropping event[" << qb::event_type_name(event.getID()) << '#' << event.getID() << "] from "
-                                      << event.getSource() << " to " << event.getDestination() << ": " << event.bucket_size
-                                      << " buckets exceeds the " << kMaxDeliverableBuckets
-                                      << "-bucket mailbox ring, so it can never be delivered cross-core. Keep events small and move bulk "
-                                         "data behind a pointer member (see Pipe::allocated_push).");
-                    const std::size_t width = event.bucket_size; // before the event is destroyed
-                    __dead_letter__(event, DeadLetterReason::oversize);
-                    _router.dispose(event);
-                    cur += width;
+                // The test is cold (it is made on a path that already failed a send), and dropping
+                // is the only terminating action available: the event is undeliverable by
+                // construction, not by timing.
+                if (unlikely(event.bucket_size == 0 || event.bucket_size > kMaxDeliverableBuckets)) { // 0: wider than it can say
+                    cur += __drop_oversize__(event);
                     // One a pass (Huly QB-1375): the letter's handler and the event's destructor are the program's, and what
                     // they queue for this same core, an oversize event again, is behind this one. The next pass goes on.
                     left = Refusal::kept;
@@ -862,9 +838,11 @@ VirtualCore::__stash_event__(ActorId const dest, Event *event) noexcept {
     // (__pump_activations__).
     auto &stash = act->stash;
     if (stash.size() < kActivationStashCap) {
-        auto *buckets = reinterpret_cast<EventBucket *>(event);
+        auto const *const buckets = reinterpret_cast<EventBucket const *>(event);
+        // The segment's header goes along when it is what says the width (Huly QB-1387; `stashed_event`).
+        const std::size_t ahead = event->bucket_size ? 0 : VirtualPipe::header_items;
         try {
-            stash.emplace_back(buckets, buckets + event->bucket_size);
+            stash.emplace_back(buckets - ahead, buckets + detail::event_wire::buckets(*event));
             event->__retire__(); // AFTER the copy (which keeps alive == 0): a teardown walk of the batch skips it
             return true;
         } catch (std::bad_alloc const &) {
@@ -938,9 +916,9 @@ VirtualCore::__pump_activations__() {
             // byte-copied events whose destructors only ever run via route() (success path) or
             // here (drop path) — the raw `vector<EventBucket>` teardown would free bytes only.
             for (auto &buckets : act.stash) {
-                auto *ev = reinterpret_cast<Event *>(buckets.data());
-                __dead_letter__(*ev, DeadLetterReason::init_failed);
-                _router.dispose(*ev);
+                auto &ev = stashed_event(buckets);
+                __dead_letter__(ev, DeadLetterReason::init_failed);
+                _router.dispose(ev);
             }
             if (actor != nullptr) {
                 if (!dying && (!ok || overflowed))
@@ -962,17 +940,15 @@ VirtualCore::__pump_activations__() {
         // Success: replay the stashed inbound unicast FIFO.
         QB_LOG_VERB(*actor << " activated");
         for (std::size_t i = 0; i < act.stash.size(); ++i) {
-            auto &buckets = act.stash[i];
-            auto *ev      = reinterpret_cast<Event *>(buckets.data());
             try {
-                _router.route(*ev, [this](auto &e) {
+                _router.route(stashed_event(act.stash[i]), [this](auto &e) {
                     if (!e.getDestination().is_broadcast())
                         __dead_letter__(e, __undelivered_reason__(e.getDestination()));
                 });
             } catch (...) {
                 // The resolver disposed the faulting event before rethrowing.
                 for (++i; i < act.stash.size(); ++i)
-                    _router.dispose(*reinterpret_cast<Event *>(act.stash[i].data()));
+                    _router.dispose(stashed_event(act.stash[i]));
                 __fire_activation_waiters__(act, true); // it is active: what the core does next is not its init's outcome
                 throw;
             }
@@ -1292,15 +1268,11 @@ VirtualCore::__dispose_residual_to_stopped_cores__() noexcept {
             auto       *cur = seg.data();
             auto *const end = cur + seg.size();
             while (cur < end) {
-                auto      &event = *reinterpret_cast<Event *>(cur);
-                const auto bsz   = event.bucket_size;
-                // Defensive: a zero bucket_size (only reachable via a malformed event) would spin
-                // forever — stop draining this pipe instead (mirrors __receive_events__).
-                if (unlikely(bsz == 0))
-                    break;
+                auto             &event = *reinterpret_cast<Event *>(cur);
+                const std::size_t width = detail::event_wire::buckets(event);
                 __dead_letter__(event, DeadLetterReason::peer_stopped);
                 _router.dispose(event);
-                cur += bsz;
+                cur += width;
             }
             pipe.pop_front();
         }
@@ -1420,9 +1392,9 @@ VirtualCore::__prepare_activating_removal__(ActorId const id) noexcept {
         activation.init       = qb::io::async::task<bool>{}; // free completed frame before user teardown
         __fire_activation_waiters__(activation, false);
         for (auto &buckets : activation.stash) {
-            auto *ev = reinterpret_cast<Event *>(buckets.data());
-            __dead_letter__(*ev, DeadLetterReason::init_failed);
-            _router.dispose(*ev);
+            auto &ev = stashed_event(buckets);
+            __dead_letter__(ev, DeadLetterReason::init_failed);
+            _router.dispose(ev);
         }
     }
     return true;
@@ -1584,7 +1556,7 @@ VirtualCore::send(Event const &event) noexcept {
     // The local destination is already known: reserve directly in its stable pipe,
     // without decoding the destination again to discover the same cursor address.
     if (event.dest.index() == _index) {
-        detail::event_wire::copy(_self_pipe.allocate_back(event.bucket_size), event, event.bucket_size * QB_LOCKFREE_EVENT_BUCKET_BYTES);
+        detail::event_wire::copy_back(_self_pipe, event);
         return;
     }
     if (unlikely(event.state.bits.alive) || !try_send(event)) {
@@ -1601,7 +1573,7 @@ Event &
 VirtualCore::push(Event const &event) noexcept {
     auto &pipe = __getPipe__(event.dest.index());
     // the copy clears `alive` itself, so re-pushing an already replied/forwarded event is fine
-    return detail::event_wire::copy(pipe.allocate_back(event.bucket_size), event, event.bucket_size * QB_LOCKFREE_EVENT_BUCKET_BYTES);
+    return detail::event_wire::copy_back(pipe, event);
 }
 
 void
@@ -1613,14 +1585,44 @@ VirtualCore::reply(Event &event) noexcept {
     reply_remote(event);
 }
 
+namespace {
+// The first bucket of an event, all of most events, to its place in a pipe: the header by words, for `dest` from `source` and
+// not alive, then the rest as it is. A copy of constant size, which the compiler expands inline: one of a size read from the
+// event is a library call for every event on a target without SSE2 (arm64), 40 bytes an event.
+inline void
+copy_first_bucket(EventBucket *const to, Event const &event, ActorId const dest, ActorId const source) noexcept {
+    auto *const       d = reinterpret_cast<unsigned char *>(to);
+    auto const *const s = reinterpret_cast<unsigned char const *>(&event);
+    std::uint64_t     metadata;
+    std::memcpy(&metadata, s, 8);
+    metadata &= ~static_cast<std::uint64_t>(detail::event_wire::alive_bit);
+    std::memcpy(d, &metadata, 8);
+    std::memcpy(d + 8, &dest, 8);
+    std::memcpy(d + 16, &source, 8);
+#if defined(QB_EVENT_WIRE_SSE2)
+    if constexpr (QB_LOCKFREE_EVENT_BUCKET_BYTES >= 64) {
+        _mm_storel_epi64(reinterpret_cast<__m128i *>(d + 24), _mm_loadl_epi64(reinterpret_cast<__m128i const *>(s + 24)));
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(d + 32), _mm_loadu_si128(reinterpret_cast<__m128i const *>(s + 32)));
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(d + 48), _mm_loadu_si128(reinterpret_cast<__m128i const *>(s + 48)));
+        if constexpr (QB_LOCKFREE_EVENT_BUCKET_BYTES > 64)
+            std::memcpy(d + 64, s + 64, QB_LOCKFREE_EVENT_BUCKET_BYTES - 64);
+    } else {
+        std::memcpy(d + 24, s + 24, QB_LOCKFREE_EVENT_BUCKET_BYTES - 24);
+    }
+#else
+    std::memcpy(d + 24, s + 24, QB_LOCKFREE_EVENT_BUCKET_BYTES - 24);
+#endif
+}
+} // namespace
+
 void
 VirtualCore::reply_local(Event &event) noexcept {
-    auto *const       raw   = _self_pipe.allocate_back(event.bucket_size);
-    const std::size_t bytes = event.bucket_size * QB_LOCKFREE_EVENT_BUCKET_BYTES;
-    if (bytes > QB_LOCKFREE_EVENT_BUCKET_BYTES) { // more than one bucket (a literal 64 sent every arm64 event here)
+    if (event.bucket_size != 1) { // more than one bucket
+        const std::size_t width = detail::event_wire::buckets(event);
+        auto *const       raw   = _self_pipe.allocate_back(width);
         // Copy the contiguous range before composing its final reply header.
         // Use memcpy's returned destination; capture the header only after the call.
-        auto *const   d           = static_cast<unsigned char *>(std::memcpy(raw, &event, bytes));
+        auto *const   d           = static_cast<unsigned char *>(std::memcpy(raw, &event, width * QB_LOCKFREE_EVENT_BUCKET_BYTES));
         const ActorId destination = event.source;
         const ActorId previous    = event.dest;
         std::uint64_t metadata;
@@ -1634,38 +1636,12 @@ VirtualCore::reply_local(Event &event) noexcept {
         event.state.bits.alive = 1;
         return;
     }
-    const ActorId     destination = event.source;
-    const ActorId     previous    = event.dest;
-    auto *const       d           = reinterpret_cast<unsigned char *>(raw);
-    auto const *const s           = reinterpret_cast<unsigned char const *>(&event);
-    std::uint64_t     metadata;
-    std::memcpy(&metadata, s, 8);
-    metadata &= ~static_cast<std::uint64_t>(detail::event_wire::alive_bit);
-    std::memcpy(d, &metadata, 8);
-    std::memcpy(d + 8, &destination, 8);
-    std::memcpy(d + 16, &previous, 8);
-    event.dest   = destination;
-    event.source = previous;
-#if defined(QB_EVENT_WIRE_SSE2)
-    if constexpr (QB_LOCKFREE_EVENT_BUCKET_BYTES >= 64) {
-        _mm_storel_epi64(reinterpret_cast<__m128i *>(d + 24), _mm_loadl_epi64(reinterpret_cast<__m128i const *>(s + 24)));
-        _mm_storeu_si128(reinterpret_cast<__m128i *>(d + 32), _mm_loadu_si128(reinterpret_cast<__m128i const *>(s + 32)));
-        _mm_storeu_si128(reinterpret_cast<__m128i *>(d + 48), _mm_loadu_si128(reinterpret_cast<__m128i const *>(s + 48)));
-        if (bytes > 64)
-            std::memcpy(d + 64, s + 64, bytes - 64);
-    } else {
-        std::memcpy(d + 24, s + 24, bytes - 24);
-    }
-#else
-    // Exactly one bucket: more returned above, and an event fills one at least. A constant-size copy the compiler
-    // expands inline, untested: `bytes - 24` alone is a library call to memmove on every event of a target without
-    // SSE2 (arm64 takes this path), and behind a `bytes ==` test g++ read the one case it could not exclude, `bytes`
-    // 0, as a copy of 2^64 - 24 bytes (-Wstringop-overflow on the arm64 release lane).
-    assert(bytes == QB_LOCKFREE_EVENT_BUCKET_BYTES);
-    std::memcpy(d + 24, s + 24, QB_LOCKFREE_EVENT_BUCKET_BYTES - 24);
-#endif
+    const ActorId destination = event.source;
+    const ActorId previous    = event.dest;
+    copy_first_bucket(_self_pipe.allocate_back(1), event, destination, previous);
+    event.dest             = destination;
+    event.source           = previous;
     event.state.bits.alive = 1;
-    return;
 }
 
 void
@@ -1687,34 +1663,14 @@ VirtualCore::forward(ActorId const dest, Event &event) noexcept {
     if (dest.index() == _index) {
         // Compose the queued header directly, preserving the logical source. The stable
         // segmented pipe cannot move the original while reserving the copied event.
-        auto *const       raw   = _self_pipe.allocate_back(event.bucket_size);
-        const std::size_t bytes = event.bucket_size * QB_LOCKFREE_EVENT_BUCKET_BYTES;
-        auto *const       d     = reinterpret_cast<unsigned char *>(raw);
-        auto const *const s     = reinterpret_cast<unsigned char const *>(&event);
-        std::uint64_t     metadata;
-        std::memcpy(&metadata, s, 8);
-        metadata &= ~static_cast<std::uint64_t>(detail::event_wire::alive_bit);
-        std::memcpy(d, &metadata, 8);
-        std::memcpy(d + 8, &dest, 8);
-        std::memcpy(d + 16, &event.source, 8);
-#if defined(QB_EVENT_WIRE_SSE2)
-        if constexpr (QB_LOCKFREE_EVENT_BUCKET_BYTES >= 64) {
-            _mm_storel_epi64(reinterpret_cast<__m128i *>(d + 24), _mm_loadl_epi64(reinterpret_cast<__m128i const *>(s + 24)));
-            _mm_storeu_si128(reinterpret_cast<__m128i *>(d + 32), _mm_loadu_si128(reinterpret_cast<__m128i const *>(s + 32)));
-            _mm_storeu_si128(reinterpret_cast<__m128i *>(d + 48), _mm_loadu_si128(reinterpret_cast<__m128i const *>(s + 48)));
-            if (bytes > 64)
-                std::memcpy(d + 64, s + 64, bytes - 64);
+        if (likely(event.bucket_size == 1)) {
+            copy_first_bucket(_self_pipe.allocate_back(1), event, dest, event.source);
         } else {
-            std::memcpy(d + 24, s + 24, bytes - 24);
+            const std::size_t  width = detail::event_wire::buckets(event);
+            EventBucket *const raw   = _self_pipe.allocate_back(width);
+            copy_first_bucket(raw, event, dest, event.source);
+            std::memcpy(raw + 1, reinterpret_cast<EventBucket const *>(&event) + 1, (width - 1) * QB_LOCKFREE_EVENT_BUCKET_BYTES);
         }
-#else
-        // One bucket: a constant-size copy the compiler expands inline. `bytes - 24` alone is a library
-        // call to memmove on every event of a target without SSE2 -- arm64 takes this path, 40 bytes an event.
-        if (likely(bytes == QB_LOCKFREE_EVENT_BUCKET_BYTES))
-            std::memcpy(d + 24, s + 24, QB_LOCKFREE_EVENT_BUCKET_BYTES - 24);
-        else
-            std::memcpy(d + 24, s + 24, bytes - 24);
-#endif
         event.dest             = dest;
         event.state.bits.alive = 1;
         return;
@@ -2278,9 +2234,8 @@ VirtualCore::__has_inbound_work__() const noexcept {
 
 // The flush's refused event (Huly QB-979): the cold half of `__flush_pipes__`, out of line and at the end
 // of the file for the layout reason above (what that does and does not buy the hot loop is said at its
-// call site). `event` is the head of
-// the pipe to `pipe_idx`'s core, whose ring `try_send` has just refused; the two undeliverable shapes
-// were taken out by the caller. `Refusal` (VirtualCore.h) says what the walk does next.
+// call site). `event` is the head of the pipe to `pipe_idx`'s core, whose ring `try_send` has just
+// refused; an event wider than any ring was taken out by the caller. `Refusal` (VirtualCore.h) says what the walk does next.
 VirtualCore::Refusal
 VirtualCore::__refused__(Event &event, std::size_t const pipe_idx) noexcept {
     // From here the destination's mailbox is full: backpressure, counted for
@@ -2393,9 +2348,19 @@ VirtualCore::__refused__(Event &event, std::size_t const pipe_idx) noexcept {
     return Refusal::kept;
 }
 
-// What is left of a pipe the flush will not send. Behind a zero-width event nothing can be walked: every segment is freed.
-//
-// Otherwise it is what is queued for a core that has STOPPED, whose full ring has refused the head (Huly QB-1370). Nobody
+std::size_t
+VirtualCore::__drop_oversize__(Event &event) noexcept {
+    const std::size_t width = detail::event_wire::buckets(event); // before the event is destroyed
+    QB_LOG_CRIT(*this << " dropping event[" << qb::event_type_name(event.getID()) << '#' << event.getID() << "] from " << event.getSource()
+                      << " to " << event.getDestination() << ": " << width << " buckets exceeds the " << kMaxDeliverableBuckets
+                      << "-bucket mailbox ring, so it can never be delivered cross-core. Keep events small and move bulk "
+                         "data behind a pointer member (see Pipe::allocated_push).");
+    __dead_letter__(event, DeadLetterReason::oversize);
+    _router.dispose(event);
+    return width;
+}
+
+// What is queued for a core that has STOPPED, whose full ring has refused the head (Huly QB-1370). Nobody
 // reads that ring any more, so each event is a `peer_stopped` dead letter now, destroyed here as
 // `__dispose_residual_to_stopped_cores__` does at this core's own end. Until 3.4 it waited there for this core's end, with
 // all that was queued behind it, and every pass waited for that ring. None but the head is offered to the ring: a run is
@@ -2411,11 +2376,7 @@ VirtualCore::__refused__(Event &event, std::size_t const pipe_idx) noexcept {
 // An event that no ring can take is left at the head of the pipe, for the flush to meet.
 void
 VirtualCore::__discard_rest__(std::size_t const pipe_idx) noexcept {
-    auto &pipe = _pipes[pipe_idx];
-    if (reinterpret_cast<Event const *>(pipe.front().data())->bucket_size == 0) {
-        pipe.reset();
-        return;
-    }
+    auto        &pipe      = _pipes[pipe_idx];
     std::size_t &last_left = _peer_seen_read[pipe_idx];
     if (_peer_stalls[pipe_idx] != kPeerStopped) {
         _peer_stalls[pipe_idx] = kPeerStopped;
@@ -2431,7 +2392,7 @@ VirtualCore::__discard_rest__(std::size_t const pipe_idx) noexcept {
         auto *const end = cur + seg.size();
         while (cur < end) {
             auto             &event = *reinterpret_cast<Event *>(cur);
-            const std::size_t width = event.bucket_size; // before the event is destroyed
+            const std::size_t width = event.bucket_size; // before the event is destroyed; 0: wider than the field can say
             if (width == 0 || width > kMaxDeliverableBuckets
                 || (++met % kDiscardsPerClock == 0 && left <= last_left && qb::mono_now() - began >= kFlushYieldTime)) {
                 pipe.consume_front(static_cast<std::size_t>(cur - seg.data()));
@@ -2483,7 +2444,7 @@ void
 VirtualCore::__send_unpublished__(Event const &event) noexcept {
     _nb_send_blocked += !event.state.bits.alive;
     auto &pipe = __getPipe__(event.dest.index());
-    detail::event_wire::copy(pipe.allocate_back(event.bucket_size), event, event.bucket_size * QB_LOCKFREE_EVENT_BUCKET_BYTES);
+    detail::event_wire::copy_back(pipe, event);
 }
 
 // The direct publication of `send<E>` that a full mailbox refused (Huly QB-356): one blocked attempt, the event

@@ -27,8 +27,8 @@
  *     a hand-computed ceil-divide, so the allocator's round-up cannot share a bug with the oracle.
  *   - `ServiceEvent::received()` is checked against the documented "swap dest/forward, swap
  *     id/service_event_id, mark alive" contract via the public getters.
- *   - the `bucket_size` `uint16_t` truncation called out in `Pipe::allocated_push`'s @warning is
- *     reproduced as plain arithmetic (65536 buckets → 0), proving the cap is real.
+ *   - the `uint16_t` `bucket_size` of an event wider than it can say is read against the literal 0, and the width
+ *     read back from the event alone, in a `VirtualPipe` without an engine, against the width that was asked for.
  *   - `qb::detail::event_wire` (3.2: the 16-byte header moved as ONE machine word by `reply()`,
  *     `forward()` and every same-core copy) is driven on events whose header bytes were written
  *     at the documented wire OFFSETS through `std::memcpy`, and read back through the public
@@ -50,6 +50,7 @@
 #include <new>
 #include <limits>
 #include <type_traits>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -267,10 +268,9 @@ TEST(EventHeader, ExactBytePayloadsPinTheOneBucketBoundary) {
 }
 
 // ---------------------------------------------------------------------------
-// Pipe::allocated_push bucket rounding + the documented uint16 truncation cap.
+// Pipe::allocated_push bucket rounding + what the header says of the result.
 // allocated_push computes:  n = (hint + sizeof(T)); buckets = n/bucketBytes + (n%bucketBytes!=0);
-// then stores buckets in a uint16_t bucket_size. Reproduce that arithmetic and prove the @warning:
-// a request spanning exactly 65536 buckets truncates the header field to 0.
+// then says it in a uint16_t bucket_size: 0 when it does not fit.
 // ---------------------------------------------------------------------------
 
 // Mirror of allocated_push's size math (no engine involved); the formula is the contract under test.
@@ -291,19 +291,16 @@ TEST(EventHeader, AllocatedPushRoundingMatchesCeilDivide) {
     EXPECT_EQ(allocated_push_buckets(1024, S), 17u);
 }
 
-TEST(EventHeader, BucketSizeUint16TruncationCap) {
-    // The @warning on allocated_push: bucket_size is a uint16_t, so an event spanning exactly
-    // 65536 buckets wraps the field to 0 and would stall the receiver. Prove the truncation is real
-    // (this is a documented hazard, asserted here so the doc and the type stay in sync).
-    const std::size_t buckets_65536 = 65536;
-    EXPECT_EQ(static_cast<std::uint16_t>(buckets_65536), 0u) << "65536 buckets truncates the uint16 bucket_size to 0 (documented stall hazard)";
-
-    // The largest event that still fits the receiver mailbox is < 65536 buckets; the practical cap
-    // the docs cite (~1023 buckets ~= 64 KiB) survives the uint16 intact.
-    const std::size_t practical_cap = std::numeric_limits<std::uint16_t>::max() / QB_LOCKFREE_EVENT_BUCKET_BYTES; // 1023
-    EXPECT_EQ(practical_cap, 1023u);
-    EXPECT_EQ(static_cast<std::uint16_t>(practical_cap), 1023u);
-    EXPECT_EQ(practical_cap * QB_LOCKFREE_EVENT_BUCKET_BYTES, 65472u); // ~64 KiB
+TEST(EventHeader, WidthAbove16BitsIsWrittenZeroNeverTruncated) {
+    // What `allocated_push` writes in the uint16 `bucket_size` (Huly QB-1387).
+    using qb::detail::event_wire;
+    EXPECT_EQ(event_wire::width_field(1), 1u);
+    EXPECT_EQ(event_wire::width_field(1023), 1023u) << "the widest a mailbox takes";
+    EXPECT_EQ(event_wire::width_field(65535), 65535u);
+    EXPECT_EQ(event_wire::width_field(65536), 0u);
+    EXPECT_EQ(event_wire::width_field(65537), 0u) << "a part of the width: 1";
+    EXPECT_EQ(event_wire::width_field(131072 + 3), 0u) << "a part of the width: 3";
+    EXPECT_EQ(event_wire::width_field(std::numeric_limits<std::size_t>::max()), 0u);
 }
 
 // ---------------------------------------------------------------------------
@@ -747,6 +744,48 @@ TEST(EventWire, TwoBucketCopyIsExactOnTheBoundary) {
     EXPECT_TRUE(same_bytes(dst.bytes, src.bytes, 0, 2 * kBucket));
     for (std::size_t i = 2 * kBucket; i < sizeof dst.bytes; ++i)
         ASSERT_EQ(dst.bytes[i], 0x5A) << "byte " << i << " past the event was written";
+}
+
+TEST(EventWire, WidthIsReadFromTheEventAloneWhateverItIs) {
+    // An event in a pipe, each width behind and before a small one (Huly QB-1387): from 65536 buckets on its header says 0,
+    // and the width comes from the segment it has to itself. A copy, and a copy of that copy, say the same.
+    qb::VirtualPipe::pool_type pool;
+    for (std::size_t const width : {1u, 2u, 1023u, 65535u, 65536u, 65537u, 131072u + 3u}) {
+        SCOPED_TRACE(width);
+        qb::VirtualPipe pipe(pool);
+        auto const      queue = [&pipe](std::size_t const buckets) {
+            void *const raw   = pipe.allocate_back(buckets);
+            auto *const event = new (std::memset(raw, 0x5A, buckets * kBucket)) Event();
+            poke(raw, kOffBucket, event_wire::width_field(buckets));
+            return event;
+        };
+        (void) queue(1);
+        Event &wide = *queue(width);
+        (void) queue(1);
+        EXPECT_EQ(event_wire::buckets(wide), width);
+        reinterpret_cast<unsigned char *>(&wide)[width * kBucket - 1] = 0xC3;
+
+        Event &copy  = event_wire::copy_back(pipe, wide);
+        Event &again = event_wire::copy_back(pipe, copy);
+        (void) queue(1);
+        EXPECT_EQ(pipe.size(), 3 * width + 3) << "a copy is as wide as what it copies";
+        for (Event *const event : {&copy, &again}) {
+            EXPECT_EQ(event_wire::buckets(*event), width);
+            EXPECT_EQ(std::memcmp(event, &wide, width * kBucket), 0);
+        }
+
+        // The walk of every reader: the event's own width, else what is left of the segment.
+        std::vector<std::size_t> walked;
+        for (; !pipe.empty(); pipe.pop_front()) {
+            auto const segment = pipe.front();
+            for (std::size_t at = 0; at < segment.size(); at += walked.back()) {
+                std::uint16_t field;
+                std::memcpy(&field, reinterpret_cast<unsigned char const *>(segment.data() + at) + kOffBucket, sizeof field);
+                walked.push_back(field ? field : segment.size() - at);
+            }
+        }
+        EXPECT_EQ(walked, (std::vector<std::size_t>{1, width, 1, width, width, 1}));
+    }
 }
 
 TEST(EventWire, ReplyShapeSwapThenCopyLeavesTheOriginalToBeRaised) {

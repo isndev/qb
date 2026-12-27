@@ -217,27 +217,27 @@ public:
      *       `EventHeader.AllocatedPushRoundingMatchesCeilDivide` in
      *       `tests/core/unit/core/event-header.cpp`.
      *
-     * @warning **Maximum event size.** An event's total in-pipe footprint must not
+     * @warning **Maximum event size.** To another core, an event's total in-pipe footprint must not
      *          exceed the per-core mailbox ring capacity, which is
      *          `(std::numeric_limits<uint16_t>::max() / QB_LOCKFREE_EVENT_BUCKET_BYTES)`
      *          buckets — i.e. **~1023 buckets (≈64 KiB with the default 64-byte,
      *          cache-line bucket)**. A larger event cannot be enqueued into another
-     *          core's mailbox, so the cross-core flush **drops it**: it is disposed,
-     *          the pipe advances past it, and a `QB_LOG_CRIT` names the source,
-     *          destination and bucket count. Dropping is deliberate — the event is
-     *          undeliverable by construction rather than by timing, so retrying it
-     *          would hold the whole outbound stream to that core hostage
-     *          (head-of-line) and `Main::join()` would never return. The
-     *          `bucket_size` header field is also a `uint16_t`, so an event spanning
-     *          ≥ 65536 buckets wraps it; the value 65536 truncates to 0, and a
-     *          zero-width event cannot be walked past, so the flush logs `QB_LOG_CRIT`
-     *          and **discards the rest of that pipe**. Either way the events are
-     *          lost, not delivered — the engine stays live, but the messages do not
-     *          arrive. For large payloads, put the data on the heap (e.g. a
-     *          `std::shared_ptr<std::vector<T>>` member) and keep the event itself
+     *          core's mailbox, so the cross-core flush **drops it**: an `oversize` dead letter,
+     *          a `QB_LOG_CRIT` that names the source, destination and bucket count, and the event's
+     *          destructor; the next pass goes on with what is queued behind it. Dropping is
+     *          deliberate — the event is undeliverable by construction rather than by timing, so
+     *          retrying it would hold the whole outbound stream to that core hostage (head-of-line)
+     *          and `Main::join()` would never return. For large payloads, put the data on the heap
+     *          (e.g. a `std::shared_ptr<std::vector<T>>` member) and keep the event itself
      *          small — do **not** size `allocated_push` to the payload bytes.
+     *
+     *          On its own core an event is delivered whatever its width. `bucket_size` is a
+     *          `uint16_t` and says 0 above 65535 buckets (4 MiB), which `getSize()` then returns:
+     *          let such an event carry the length of its payload in a member. The core reads the
+     *          width from the segment that an event so wide has to itself (Huly QB-1387).
      *          Pinned by `OversizeEvent.OversizedEventDoesNotWedgeTheEngine` in
-     *          `source/core/tests/system/messaging/oversize-event-probe.cpp`.
+     *          `source/core/tests/system/messaging/oversize-event-probe.cpp` and `WideEvent.*` in
+     *          `source/core/tests/system/messaging/wide-event.cpp`.
      */
     template <typename _Event, typename... _Args>
     [[nodiscard]] _Event &allocated_push(std::size_t size, _Args &&...args) const noexcept;
@@ -326,7 +326,7 @@ Pipe::push(_Args &&...args) const noexcept {
         std::swap(data.id, data.service_event_id);
     }
 
-    data.bucket_size = BUCKET_SIZE;
+    data.bucket_size = detail::event_wire::width_field(BUCKET_SIZE);
     return data;
 }
 
@@ -352,7 +352,7 @@ Pipe::allocated_push(std::size_t size, _Args &&...args) const noexcept {
         std::swap(data.id, data.service_event_id);
     }
 
-    data.bucket_size = static_cast<uint16_t>(size);
+    data.bucket_size = detail::event_wire::width_field(size);
     return data;
 }
 

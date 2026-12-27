@@ -89,6 +89,7 @@ qb_add_test(MODULE qb-core TIER system NAME async-callback-ordering SOURCES time
 qb_add_test(MODULE qb-core TIER system NAME messaging-api           SOURCES messaging/messaging-api.cpp           DEPENDS ${PROJECT_NAME} LABELS requires-multicore)
 qb_add_test(MODULE qb-core TIER system NAME messaging-reply-forward SOURCES messaging/messaging-reply-forward.cpp DEPENDS ${PROJECT_NAME} LABELS requires-multicore)
 qb_add_test(MODULE qb-core TIER system NAME messaging-oversize-event SOURCES messaging/oversize-event-probe.cpp DEPENDS ${PROJECT_NAME} LABELS requires-multicore)
+qb_add_test(MODULE qb-core TIER system NAME messaging-wide-event SOURCES messaging/wide-event.cpp DEPENDS ${PROJECT_NAME} LABELS requires-multicore)
 qb_add_test(MODULE qb-core TIER system NAME messaging-relocatable-payload SOURCES messaging/relocatable-payload.cpp DEPENDS ${PROJECT_NAME} LABELS requires-multicore)
 qb_add_test(MODULE qb-core TIER system NAME messaging-send-nontrivial SOURCES messaging/send-nontrivial-payload.cpp DEPENDS ${PROJECT_NAME} LABELS requires-multicore)
 qb_add_test(MODULE qb-core TIER system NAME messaging-push-reference-stability SOURCES messaging/push-reference-stability.cpp DEPENDS ${PROJECT_NAME} LABELS requires-multicore)

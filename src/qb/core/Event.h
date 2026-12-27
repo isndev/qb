@@ -510,7 +510,9 @@ public:
     }
     /*!
      * @brief Get the size of the event in bytes
-     * @return Total size of the event in memory
+     * @return Total size of the event in memory, a whole number of buckets; 0 for an event wider than the 65 535 buckets
+     *         its header can say (a `Pipe::allocated_push` of 4 MiB at least, with the default 64-byte bucket): an event
+     *         that may be so wide carries the length of its payload in a member
      */
     [[nodiscard]] inline std::size_t
     getSize() const noexcept {
@@ -673,6 +675,10 @@ namespace detail {
  *          Rewrites preserve complete identities, including their generations. They do not
  *          promise the single-vector store shape of the former 16-byte occupied header.
  *          Payload bytes are copied unchanged, in complete allocator buckets.
+ *
+ *          The header says the event's width in 16 bits, 0 when it is above 65 535 buckets (`width_field`, Huly QB-1387).
+ *          Only `Pipe::allocated_push` makes such an event, and no mailbox takes it: it is in a pipe always, wider than a
+ *          segment, so in one of its own, whose header says the width (`buckets`).
  */
 struct event_wire {
     static constexpr std::size_t header_bytes          = 16; // SIMD copy chunk, not the occupied header.
@@ -688,6 +694,23 @@ struct event_wire {
     static_assert(offsetof(Event, source) == 16);
     static_assert(std::is_trivially_copyable_v<ActorId>);
     static_assert(QB_LOCKFREE_EVENT_BUCKET_BYTES >= 2 * header_bytes, "a bucket must hold the header and leave a 16-byte-aligned tail");
+
+    /// What `Event::bucket_size` says of `buckets`: never a part of a width it cannot hold.
+    [[nodiscard]] static constexpr std::uint16_t
+    width_field(std::size_t const buckets) noexcept {
+        return buckets <= std::numeric_limits<std::uint16_t>::max() ? static_cast<std::uint16_t>(buckets) : std::uint16_t{0};
+    }
+    /// The width of an event, whatever it is. One wider than 65 535 buckets must be where a pipe put it, or behind a copy of
+    /// its segment's header: the width is read there. An event built outside a pipe never is so wide (`event_fits_ring`).
+    [[nodiscard]] static std::size_t
+    buckets(Event const &event) noexcept {
+        using pipe = allocator::segmented_pipe<EventBucket>;
+        static_assert(pipe::segment_capacity <= std::numeric_limits<std::uint16_t>::max(),
+                      "an event wider than its header can say must have a segment to itself");
+        if (likely(event.bucket_size != 0))
+            return event.bucket_size;
+        return pipe::dedicated_width(reinterpret_cast<EventBucket const *>(&event));
+    }
 
 #if defined(QB_EVENT_WIRE_SSE2)
     static inline __m128i
@@ -844,6 +867,19 @@ struct event_wire {
 #endif
         std::memcpy(d + header_bytes, s + header_bytes, bytes - header_bytes);
         return *reinterpret_cast<Event *>(dst);
+    }
+
+    /*!
+     * @brief `copy()` of an event, whatever its width (`buckets` says where it must be), to the tail of `to`.
+     */
+    static inline Event &
+    copy_back(allocator::segmented_pipe<EventBucket> &to, Event const &src) {
+        const std::size_t  width = buckets(src);
+        EventBucket *const raw   = to.allocate_back(width);
+        Event             &event = copy(raw, src, QB_LOCKFREE_EVENT_BUCKET_BYTES); // its first bucket, then the others
+        if (unlikely(width != 1))
+            std::memcpy(raw + 1, reinterpret_cast<EventBucket const *>(&src) + 1, (width - 1) * QB_LOCKFREE_EVENT_BUCKET_BYTES);
+        return event;
     }
 };
 } // namespace detail

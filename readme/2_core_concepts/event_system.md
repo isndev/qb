@@ -25,7 +25,7 @@ Every message exchanged between actors derives publicly from `qb::Event`, define
 | `getDestination()` | `qb::ActorId` | The `ActorId` the event was routed to. |
 | `getQOS()` | `uint8_t` | Quality-of-service level: `2` on the base `Event` (the default), `0` on `EventQOS0`. Read only by the cross-core flush, as a binary `!= 0` gate. |
 | `is_alive()` | `bool` | Framework liveness bit used during event reuse by `reply()`/`forward()`. |
-| `getSize()` | `std::size_t` | Total bytes the event occupies in the pipe (its bucket count times the bucket size). |
+| `getSize()` | `std::size_t` | Total bytes the event occupies in the pipe (its bucket count times the bucket size); 0 [above 65 535 buckets](../4_qb_core/messaging.md#wider-than-the-header-can-say). |
 
 The type identifier is assigned by `qb::type_id<T>()`, a dense, collision-free 16-bit counter incremented once per distinct type on its first use and cached in a per-type block-scope static (`qb::detail::type_id_for`: a constant-initialised slot and a relaxed atomic, no guard on the hot path). It is stable for the lifetime of the process and safe across concurrent first use; you do not assign or compare it manually.
 

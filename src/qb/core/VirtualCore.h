@@ -737,7 +737,7 @@ private:
     bool __receive__();
     bool __flush_all__() noexcept;
     //! The drain behind `__flush_all__`: every non-empty outbound pipe published run by run,
-    //! with the backoff and the two undeliverable shapes. Out of line and only entered when
+    //! with the backoff and the events wider than the ring. Out of line and only entered when
     //! the inline scan found a pipe holding events.
     bool __flush_pipes__() noexcept;
     //! The flush's question on backpressure (Huly QB-979): inbound work -- a peer's ring, the
@@ -749,9 +749,9 @@ private:
     //! The refused event of a flush (Huly QB-979): the blocked count, the stopped core, the QoS-0 drop, the stall test,
     //! the bounded backoff and the partial bails -- the cold half of `__flush_pipes__`, out of line.
     [[nodiscard]] QB_NOINLINE QB_COLD Refusal __refused__(Event &event, std::size_t pipe_idx) noexcept;
-    //! What the flush will not send of a pipe, from its head: a zero-width event and all behind it, or what is queued for a
-    //! core that has stopped (Huly QB-1370) -- each event then a `peer_stopped` dead letter, destroyed and consumed. What
-    //! that walk leaves, past its limits, is the next pass's.
+    //! An event wider than any mailbox ring: a CRIT line, an `oversize` dead letter, its destructor. Returns its width.
+    [[nodiscard]] QB_NOINLINE QB_COLD std::size_t __drop_oversize__(Event &event) noexcept;
+    //! What is queued for a core that has stopped (Huly QB-1370): `peer_stopped` dead letters, destroyed, as many as a pass takes.
     QB_NOINLINE QB_COLD void __discard_rest__(std::size_t pipe_idx) noexcept;
     //! Shutdown residual drain helper: dispose the events queued in this core's outbound
     //! pipes whose destination core has already left __workflow__ (published its "stopped"
@@ -1019,7 +1019,8 @@ private:
      * @return true if the event was sent successfully, false otherwise
      */
     [[nodiscard]] bool try_send(Event const &event) const noexcept;
-    void               send(Event const &event) noexcept;
+    //! Sends a copy of `event`: one that a pipe or a mailbox holds, or one of 65 535 buckets at most (`event_wire::buckets`).
+    void send(Event const &event) noexcept;
     /// `send`'s cold half (Huly QB-356): the event its direct publication did not place -- refused by a full
     /// mailbox, which counts one blocked attempt, or an `alive` original never offered -- goes to the pipe.
     QB_NOINLINE QB_COLD void __send_unpublished__(Event const &event) noexcept;
@@ -1028,8 +1029,8 @@ private:
     /// published path and the epilogue, a taken jump on every cross-core `send<E>`.
     QB_NOINLINE QB_COLD void __send_blocked__() noexcept;
     /*!
-     * @brief Push an event to the event queue
-     * @param event Event to push
+     * @brief Push a copy of an event to the event queue
+     * @param event Event to push: one that a pipe or a mailbox holds, or one of 65 535 buckets at most (`event_wire::buckets`)
      * @return Reference to the pushed event in the queue
      */
     Event &push(Event const &event) noexcept;
@@ -1341,7 +1342,7 @@ VirtualCore::fill_event(T &data, ActorId const dest, ActorId const source) noexc
         std::swap(data.id, data.service_event_id);
     }
 
-    data.bucket_size = static_cast<uint16_t>(allocator::getItemSize<T, EventBucket>());
+    data.bucket_size = detail::event_wire::width_field(allocator::getItemSize<T, EventBucket>());
 }
 
 template <typename T, typename... _Init>

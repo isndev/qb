@@ -85,7 +85,7 @@ The journey of a single `push` across a core boundary, in the order it happens.
 **On the destination core, on its next pass.**
 
 12. `__receive__` calls `_mail_box.consume_all(fn, _event_buffer->data(), MaxRingEvents)`, which copies a contiguous batch out of *each* producer ring into the core's own `EventBuffer` — the third argument bounds one producer's batch, not the total, so every peer core is read on every pass (`src/qb/core/VirtualCore.cpp:474-483`).
-13. `__receive_events__` walks that batch bucket-by-bucket, `reinterpret_cast`ing each offset to an `Event *` and trusting `bucket_size` to find the next one. A `bucket_size == 0` would make the walk stand still, so it is checked and the batch abandoned (`src/qb/core/VirtualCore.cpp:362-373`).
+13. `__receive_events__` walks that batch bucket-by-bucket, `reinterpret_cast`ing each offset to an `Event *` and trusting `bucket_size` to find the next one (`src/qb/core/VirtualCore.cpp:362-373`). The core's own pipe is walked by the same function; there an event may be [wider than `bucket_size` can say](#wider-than-the-header-can-say).
 14. A logical service destination is resolved to the current instance before activation/stashing; ordinary instance destinations are already complete. `_router.route(*event, onError)` then performs exact-instance dispatch. It does not reset event liveness: the transport copy already has `alive == 0`. Source: `src/qb/core/VirtualCore.cpp` (`__receive_events__`).
 15. The router resolves `event.getID()` to the per-type resolver. Actor destinations probe the ordinary bank first; a miss classifies service/broadcast destinations for the secondary path. Bounds, occupancy and the complete 64-bit key are checked before `dispatch_trampoline` recasts the stored pointer and calls `handler.on(event)` (`src/qb/system/event/router.h:872-975`).
 16. After the handler returns, or while its exception unwinds if it throws, the same call disposes the event -- a guard's destructor, not a catch block, which would stop MSVC from inlining `route()`: `~E()` runs exactly once, on the receiving core, at an address the event was never constructed at (`src/qb/system/event/router.h:900-910`).
@@ -360,15 +360,20 @@ An event's in-pipe footprint must fit the destination mailbox ring. The two cons
 The ring enqueue is all-or-nothing, so an event wider than 1023 buckets is not *backpressured* — it is permanently undeliverable, however much the consumer drains. Retrying it would hold the whole FIFO pipe to that core hostage behind it, and `Main::join()` would never return. The flush therefore separates the two cases before it retries anything:
 
 ```cpp
-if (unlikely(event.bucket_size > kMaxDeliverableBuckets)) {
-    QB_LOG_CRIT(…);
-    const std::size_t width = event.bucket_size; // before the event is destroyed
-    __dead_letter__(event, DeadLetterReason::oversize);
-    _router.dispose(event);
+if (unlikely(event.bucket_size == 0 || event.bucket_size > kMaxDeliverableBuckets)) { // 0: wider than it can say
+    cur += __drop_oversize__(event);
 ```
 <!-- src: qb/src/qb/core/VirtualCore.cpp:668-676 -->
 
-The event is disposed (its destructor *does* run), the pipe advances past it, and the next pass goes on with the rest of the pipe (until 3.4 the same pass did, Huly QB-1375). **The message is lost and nothing at the call site says so** — the traces are a `LOG_CRIT` naming source, destination and bucket count, and an `oversize` dead letter on the sending core (counted in `CoreStats`, handed to its `DeadLetterHandler`). A malformed `bucket_size == 0`, reachable only by overflowing that `uint16_t` with a ≥ 65536-bucket `allocated_push`, cannot even be stepped over, so the rest of that pipe is discarded instead (`src/qb/core/VirtualCore.cpp:657-665`). Pinned by `OversizeEvent.OversizedEventDoesNotWedgeTheEngine` in `qb/tests/core/system/messaging/oversize-event-probe.cpp`.
+`__drop_oversize__` disposes the event (its destructor *does* run), the pipe advances past it, and the next pass goes on with the rest of the pipe (until 3.4 the same pass did, Huly QB-1375). **The message is lost and nothing at the call site says so** — the traces are a `LOG_CRIT` naming source, destination and bucket count, and an `oversize` dead letter on the sending core (counted in `CoreStats`, handed to its `DeadLetterHandler`). Pinned by `OversizeEvent.OversizedEventDoesNotWedgeTheEngine` in `qb/tests/core/system/messaging/oversize-event-probe.cpp`.
+
+The ceiling is the mailbox's, so it holds between two cores only. On its own core an event is delivered whatever its width, and so are its `reply` and its `forward` there.
+
+### Wider than the header can say
+
+`bucket_size` is 16 bits: 65 535 buckets, 4 MiB less one bucket with the default size. Above it, which only `allocated_push` can ask for, the field is 0 (`qb::detail::event_wire::width_field`), never a part of the width. An event so wide is wider than a pipe's 256 KB segment, so it has a segment to itself and nothing is ever placed behind it: the core reads the width from that segment's header (`qb::detail::event_wire::buckets`). To another core it is an oversize event as any other; on its own core it is delivered, answered, forwarded and destroyed as any other. One thing differs for your code: `getSize()` returns 0 for it, so let such an event carry the length of its payload in a member.
+
+Until 3.4 the field held the low 16 bits of the width (Huly QB-1387). 65 536 buckets read 0: the event was never delivered nor destroyed, and the flush to another core discarded all that was queued behind it, without a dead letter. A wider one read as a small one, and its payload was taken for the events behind it. Pinned by `WideEvent.*` in `qb/tests/core/system/messaging/wide-event.cpp`.
 
 ### `allocated_push` sizes the **tail**, not the event
 
@@ -380,7 +385,7 @@ size = size / sizeof(EventBucket) + static_cast<bool>(size % sizeof(EventBucket)
 
 The `size` argument is the **extra bytes after the event object**; `sizeof(_Event)` is added internally and the sum is rounded up to whole buckets. So `allocated_push<E>(0)` reserves exactly one event's worth — the event is never under-allocated — and a non-zero `size` is correct only when you intend to write raw bytes into the region immediately following the event, the way `AllocatedPipePushActor` does with `allocated_push<TestEvent>(32)` plus a 32-byte tail (`qb/tests/core/system/messaging/messaging-api.cpp:145-148`).
 
-Passing `sizeof(E) + n` counts the event twice. Keep the total within the destination ring. Even on the same core, the bucket count must fit in 16 bits. At 65 536 buckets it wraps to zero (`src/qb/core/Pipe.h:355`). For heap data, pass zero as shown below.
+Passing `sizeof(E) + n` counts the event twice. Keep the total within the destination ring. On the same core there is no such limit, but [`getSize()` is 0 above 65 535 buckets](#wider-than-the-header-can-say). For heap data, pass zero as shown below.
 
 ```cpp
 auto blob = std::make_shared<std::vector<char>>(256 * 1024);
@@ -436,7 +441,7 @@ Three details are load-bearing:
 
 - **The bit-fields live in a named struct, never as bare union members.** In a union every member sits at offset 0 and each bit-field declarator is its own member, so `alive`, `qos` and `factor` would all alias one another *and* `prot[0]`: writing `alive` would rewrite `qos`, and `reply()` would mutate the `'q'` of the magic on every call. Inside a struct the `: 16, : 8` padding declarators do their job and place `alive` at bit 24 — `prot[3]`, the one byte the default initialiser encodes.
 - **`id_type` is `EventId` (a `uint16_t`) in every build mode.** It used to be `const char *` under `!NDEBUG`, which moved `dest` from offset 8 to offset 16. Cross-core events are memcpy-relocated and `libqb-core` is installable, so a consumer built with the other `NDEBUG` read `dest` at the wrong offset and routed to a garbage `ActorId`, silently. The human-readable name moved to a side registry — `qb::event_type_name(id)`, diagnostics only (`src/qb/core/Event.h:377-390`, `:596-599`).
-- **`bucket_size` is 16 bits**, which is where the 65536-bucket wrap in the previous section comes from, and it is what keeps the whole header inside one cache line. `getSize()` multiplies it back out by the bucket size (`src/qb/core/Event.h:515-518`).
+- **`bucket_size` is 16 bits**, which is what keeps the whole header inside one cache line, and it is 0 for an event [wider than that](#wider-than-the-header-can-say). `getSize()` multiplies it back out by the bucket size (`src/qb/core/Event.h:515-518`).
 
 Type ids are dense and assigned once per type on first use, cached in a per-type block-scope static (a relaxed atomic read on every enqueue, no guard), and recorded in a process-wide registry keyed by `typeid(T).name()` so that a second image whose own static failed to coalesce recovers the id `T` already has instead of minting a colliding one (`src/qb/core/Event.h:251-268`). A `type_id<T>()` value is stable for the life of the process and **not** stable across runs; do not persist it.
 

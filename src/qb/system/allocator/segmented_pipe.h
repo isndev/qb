@@ -31,7 +31,8 @@
  *    the tail is skipped and a new segment is linked, so every allocated range is contiguous and
  *    a walk visits whole ranges;
  *  - a request wider than a segment gets a dedicated, exactly-sized segment (an `allocated_push`
- *    of a jumbo event), returned to the allocator rather than the pool when popped;
+ *    of a jumbo event), returned to the allocator rather than the pool when popped; nothing is
+ *    ever placed behind it, and its width is read back from its first item (`dedicated_width()`);
  *  - the read side is a cursor over the head segment: `front()` is the live range of the head,
  *    `consume_front(n)` / `pop_front()` advance it, and popped segments go to the pool;
  *  - the pool is owned by whoever owns the pipes (one per `VirtualCore`), is NOT thread-safe, and
@@ -82,7 +83,7 @@ namespace detail {
  *
  * `capacity` and `end` are 32-bit so the header stays within 32 bytes -- one slot of a 64-byte
  * item, which is what keeps `header_items()` at 1 for `EventBucket`. A dedicated segment wider
- * than that is refused with an assert; nothing in qb can ask for one (`bucket_size` is 16-bit).
+ * than that is refused as the memory for it would be (`segment_pool::acquire`).
  */
 template <typename T>
 struct segment_header {
@@ -253,7 +254,8 @@ private:
     // Dedicated segment: exactly sized, its own allocation, never pooled.
     [[nodiscard]] header *
     make_dedicated(std::size_t const capacity) {
-        assert(capacity <= UINT32_MAX && "a dedicated segment is bounded by the header's 32-bit capacity");
+        if (capacity > UINT32_MAX) // more than the header can say
+            throw std::bad_alloc();
         auto *const seg = reinterpret_cast<header *>(base_type::allocate(header::header_items() + capacity));
         seg->next       = nullptr;
         seg->begin      = seg->items();
@@ -283,7 +285,7 @@ public:
     /**
      * @brief Hand out a segment able to hold `items` items.
      * @throws std::bad_alloc when a slab or a dedicated segment has to be obtained and the
-     *         platform or the allocator refuses.
+     *         platform or the allocator refuses, or when `items` is above `UINT32_MAX`.
      */
     [[nodiscard]] header *
     acquire(std::size_t const items) {
@@ -397,6 +399,8 @@ public:
     using pool_type  = segment_pool<T, SegmentItems>;
     /// Items a standard segment holds: the widest single `allocate_back` that is pooled.
     static constexpr std::size_t segment_capacity = pool_type::segment_capacity;
+    /// Items of a segment's header: those just ahead of a range that has a segment to itself.
+    static constexpr std::size_t header_items = detail::segment_header<T>::header_items();
 
 private:
     using header = detail::segment_header<T>;
@@ -535,6 +539,16 @@ public:
             return p;
         }
         return allocate_back_slow(n);
+    }
+
+    /**
+     * @brief The width of a range that has a segment to itself, from its first item alone.
+     * @param first What `allocate_back(n)` returned for an `n` above `segment_capacity` -- then the width is `n` --, its
+     *              segment not popped; or its place in a copy of that range which begins `header_items` ahead of it.
+     */
+    [[nodiscard]] static std::size_t
+    dedicated_width(T const *const first) noexcept {
+        return reinterpret_cast<header const *>(first - header_items)->capacity;
     }
 
     /**

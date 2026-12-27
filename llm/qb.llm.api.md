@@ -258,7 +258,7 @@ Communication channel between actors (obtained via `Actor::getPipe`).
 *   `[T<_Event,_Args...>] [[nodiscard]] _Event& allocated_push(std::size_t size, _Args&&... args) const noexcept` — `size` is the **trailing bytes reserved AFTER the event**, not the total: the impl does `size += sizeof(_Event)` then rounds up to whole buckets. Pass `0` unless you write raw bytes past the object. Passing `sizeof(_Event)+n` counts the event twice.
 *   `[[nodiscard]] ActorId getDestination() const noexcept`, `[[nodiscard]] ActorId getSource() const noexcept`
 *   use: `auto p = getPipe(dst); p.allocated_push<BlobEvent>(0, blob);` — blob is heap-owned behind the `shared_ptr`, so no trailing bytes are needed.
-*   max in-pipe footprint for cross-core delivery: `65535 / QB_LOCKFREE_EVENT_BUCKET_BYTES` buckets (~1023, ≈64 KiB default). A bigger event is **dropped at flush** — it cannot fit the destination mailbox ring by construction, so the sender logs `LOG_CRIT`, disposes it and moves on rather than retrying forever and wedging the whole outbound pipe behind it (`qb/src/qb/core/VirtualCore.cpp`, `kMaxDeliverableBuckets`). Keep events small; put bulk data behind a pointer member.
+*   max in-pipe footprint for cross-core delivery: `65535 / QB_LOCKFREE_EVENT_BUCKET_BYTES` buckets (~1023, ≈64 KiB default). A bigger event is **dropped at flush** — it cannot fit the destination mailbox ring by construction, so the sender logs `LOG_CRIT`, reports an `oversize` dead letter, disposes it and moves on rather than retrying forever and wedging the whole outbound pipe behind it (`qb/src/qb/core/VirtualCore.cpp`, `kMaxDeliverableBuckets`). On its own core an event is delivered whatever its width; above 65 535 buckets (4 MiB) `getSize()` returns 0, so let it carry the length of its payload in a member (Huly QB-1387). Keep events small; put bulk data behind a pointer member.
 
 ### `class qb::ICallback` (`<qb/core/ICallback.h>`, alias `qb::icallback`)
 Mixin: an actor deriving it and calling `registerCallback(*this)` gets `on(qb::LoopEvent const&)` every VirtualCore loop (after events, before pipe flush). Must be fast / non-blocking.
@@ -325,7 +325,7 @@ Base class for all events; carries header state, id, dest, source. `dest`/`sourc
 *   `[[nodiscard]] id_type getID() const noexcept`
 *   `[[nodiscard]] uint8_t getQOS() const noexcept` — **2** by default (`EventQOS2 == Event`); disjoint from the liveness bit.
 *   `[[nodiscard]] id_handler_type getDestination() const noexcept`, `getSource() const noexcept`
-*   `[[nodiscard]] std::size_t getSize() const noexcept`
+*   `[[nodiscard]] std::size_t getSize() const noexcept` — bytes occupied in the pipe, whole buckets; 0 above 65 535 buckets.
 *   alignment: `alignof(qb::Event) == alignof(EventBucket)` (one cache line). A derived event aligned past it -- `alignas` on the event, or on a member held by value -- is refused at compile time since 3.3: `static_assert(qb::detail::event_fits_bucket_alignment<T>)` in `qb::detail::routing_safe_type_id<T>`, the funnel of `push`/`send`/`broadcast`/`Pipe::push`/`allocated_push` (Huly QB-269); the queues place an event on a bucket boundary and nothing stronger.
 *   free function `[[nodiscard]] char const *qb::event_type_name(Event::id_type) noexcept` — reverse-resolves a runtime `getID()` to `typeid(T).name()`, or `"<unregistered>"`. Diagnostics only; the router never calls it.
 
