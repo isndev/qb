@@ -442,9 +442,17 @@ TEST(QuicNativeAllocFailure, AStartThatAnAllocationRefusedLeavesNoContext) {
         CRYPTO_EX_INDEX_SSL_CTX, 0, nullptr, [](void *, void *, CRYPTO_EX_DATA *, int, long, void *) { ++made; }, nullptr,
         [](void *, void *, CRYPTO_EX_DATA *, int, long, void *) { ++freed; });
     ASSERT_GE(index, 0);
-    qb::io::quic::tls_config tls; // paths longer than any string keeps in place
-    tls.certificate_file = std::filesystem::absolute(qb::io::test::ssl_resource_path("cert.pem"));
-    tls.private_key_file = std::filesystem::absolute(qb::io::test::ssl_resource_path("key.pem"));
+    // paths longer than any string keeps in place, however short the name of the directory: `.` in them, sixteen times
+    const auto longer = [](const char *file) {
+        const auto at  = std::filesystem::absolute(qb::io::test::ssl_resource_path(file));
+        auto       dir = at.parent_path();
+        for (int i = 0; i < 16; ++i)
+            dir /= ".";
+        return dir / at.filename();
+    };
+    qb::io::quic::tls_config tls;
+    tls.certificate_file = longer("cert.pem");
+    tls.private_key_file = longer("key.pem");
     ASSERT_GT(tls.private_key_file.string().size(), 32u);
     std::size_t refused = 0, n = 1;
     for (bool reached = true; reached && n < kBound; ++n) {
