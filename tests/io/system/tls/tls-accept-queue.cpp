@@ -77,7 +77,8 @@ using qb::io::test::ssl_resource_path;
 long refuse_after    = -1; ///< the allocations still granted before one is refused; -1: none is refused
 bool one_was_refused = false;
 bool refusal_lasts   = false; ///< every allocation after the refused one is refused too, until refuse_after is set again
-/// Where OpenSSL asked for the block last refused: the file and line it gives its allocator ("?" when it gives none).
+/// Where OpenSSL asked for the first block refused since one_was_refused was cleared: the file and line it gives its
+/// allocator ("?" when it gives none).
 const char *refused_in_file = "?";
 int         refused_at_line = 0;
 
@@ -87,9 +88,11 @@ granted(const char *const file, int const line) noexcept {
         return true;
     if (refuse_after-- != 0)
         return true;
+    if (!one_was_refused) {
+        refused_in_file = file != nullptr ? file : "?";
+        refused_at_line = line;
+    }
     one_was_refused = true;
-    refused_in_file = file != nullptr ? file : "?";
-    refused_at_line = line;
     if (refusal_lasts)
         refuse_after = 0; // the next one too
     return false;
@@ -121,12 +124,15 @@ const int allocator_taken = CRYPTO_set_mem_functions(openssl_malloc, openssl_rea
 /// While not 0, every SSL_new() of the process is served and leaves this entry in the thread's queue: what a step
 /// served before the state call may leave there -- an allocation OpenSSL was refused and did without.
 unsigned long a_served_step_leaves = 0;
+int           served_steps_left    = 0; ///< How many times one left it.
 
 /// An ex_data callback of the program's: OpenSSL calls it for each session it makes, inside SSL_new().
 void
 leave_an_entry(void *, void *, CRYPTO_EX_DATA *, int, long, void *) {
-    if (a_served_step_leaves != 0)
-        ERR_raise(ERR_GET_LIB(a_served_step_leaves), ERR_GET_REASON(a_served_step_leaves));
+    if (a_served_step_leaves == 0)
+        return;
+    ++served_steps_left;
+    ERR_raise(ERR_GET_LIB(a_served_step_leaves), ERR_GET_REASON(a_served_step_leaves));
 }
 
 /// Not negative when OpenSSL took the callback.
@@ -245,6 +251,62 @@ TEST(TlsAcceptQueue, AnAttachLeavesNothingInTheQueue) {
     expect_the_programs_entries("an attach refused for its arguments");
     SSL_free(session);
     SSL_CTX_free(context);
+}
+
+// A session one of whose BIOs the program replaced is attached again by its next step, both ways. A step refused the new BIO
+// tells it by the thread's error, and leaves the queue as the thread had it, whichever side was replaced.
+TEST(TlsAcceptQueue, AStepRefusedItsAttachLeavesTheQueueAsItFoundIt) {
+    ASSERT_EQ(allocator_taken, 1) << "OpenSSL refused the allocator: the case proves nothing";
+    qb::io::tcp::listener plain;
+    ASSERT_EQ(plain.listen_v4(0, "127.0.0.1"), 0);
+    const qb::io::endpoint at("127.0.0.1", plain.local_endpoint().port());
+    for (const bool reads : {true, false}) {
+        for (const bool planted : {false, true}) {
+            SCOPED_TRACE(std::string(reads ? "the read side replaced" : "the write side replaced")
+                         + (planted ? ", entries planted" : ", an empty queue"));
+            qb::io::tcp::ssl::socket client;
+            client.set_insecure();
+            const int connecting = client.n_connect(at, "localhost");
+            ASSERT_TRUE(connecting == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno()));
+            SSL *const session = client.ssl_handle();
+            const auto until   = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            do { // its first message is sent: the step that follows has nothing to write
+                ASSERT_EQ(client.handshake_status(), 0);
+                ASSERT_LT(std::chrono::steady_clock::now(), until);
+            } while (BIO_number_written(SSL_get_wbio(session)) == 0);
+            const int fd = static_cast<int>(client.native_handle());
+            ASSERT_EQ(std::make_pair(SSL_get_rfd(session), SSL_get_wfd(session)), std::make_pair(fd, fd));
+            BIO *const others = BIO_new(BIO_s_mem());
+            ASSERT_NE(others, nullptr);
+            if (reads)
+                SSL_set0_rbio(session, others);
+            else
+                SSL_set0_wbio(session, others);
+
+            if (planted) {
+                ASSERT_NO_FATAL_FAILURE(plant_the_programs_entries());
+            } else {
+                ERR_clear_error();
+            }
+            one_was_refused = false;
+            refuse_after    = 0;
+            const int step  = client.handshake_status();
+            const int error = qb::io::socket::get_last_errno();
+            refuse_after    = -1;
+            EXPECT_TRUE(one_was_refused) << "nothing was attached: the case proves nothing";
+            EXPECT_EQ(step, -1);
+            EXPECT_EQ(error, qb::io::socket_error_no_memory);
+            if (planted) {
+                expect_the_programs_entries("the refused attach");
+            } else {
+                EXPECT_EQ(ERR_peek_error(), 0ul) << "the refused attach left " << openssl_text(ERR_peek_error());
+            }
+            ERR_clear_error();
+
+            EXPECT_EQ(client.handshake_status(), 0) << "granted its BIO, the step goes on";
+            EXPECT_EQ(std::make_pair(SSL_get_rfd(session), SSL_get_wfd(session)), std::make_pair(fd, fd));
+        }
+    }
 }
 
 // A listener given no context refuses the session of every connection it accepts: -1, ECONNABORTED, the connection
@@ -657,9 +719,10 @@ struct answered {
     bool            met     = false; ///< an allocation was refused
     bool            refused = false;
     bool            session = false; ///< the session was made: a later step refused the set-up
+    int             left    = 0;     ///< the entries a served step left: `served_steps_left` of the set-up
     std::error_code why;
     std::string     said;  ///< get_last_ssl_error_string(), the queue emptied first
-    std::string     where; ///< OpenSSL's file and line, by which two runs are known to have refused the same allocation
+    std::string     where; ///< OpenSSL's file and line, by which two runs are known to have refused the same allocation; empty: `met` is false
 };
 
 answered
@@ -672,6 +735,7 @@ a_set_up_refused_at(long const n, Context const &context, unsigned long const le
         ERR_raise(ERR_LIB_SSL, SSL_R_WRONG_VERSION_NUMBER); // as a failed TLS call leaves one: a reason that could be taken for this one's
     }
     one_was_refused      = false;
+    served_steps_left    = 0;
     a_served_step_leaves = left;
     refusal_lasts        = lasting;
     refuse_after         = n;
@@ -681,8 +745,10 @@ a_set_up_refused_at(long const n, Context const &context, unsigned long const le
     a_served_step_leaves = 0;
     told.met             = one_was_refused;
     told.session         = client.ssl_handle() != nullptr;
-    told.where           = std::string(refused_in_file) + ":" + std::to_string(refused_at_line);
-    told.why             = client.tls_failure();
+    told.left            = served_steps_left;
+    if (told.met)
+        told.where = std::string(refused_in_file) + ":" + std::to_string(refused_at_line);
+    told.why = client.tls_failure();
     ERR_clear_error();
     told.said = client.get_last_ssl_error_string();
     return told;
@@ -709,13 +775,15 @@ TEST(TlsAcceptQueue, ARefusedSetUpTellsTheSameReasonWhateverTheQueueHeld) {
             ++places;
             const answered over = a_set_up_refused_at(n, context, 0, true, lasting);
             const answered left = a_set_up_refused_at(n, context, served, false, lasting);
+            ASSERT_TRUE(over.met) << "allocation " << n << ", " << alone.where << ": not reached over the program's entries";
             ASSERT_EQ(alone.where, over.where) << "allocation " << n << ": not the same allocation, the case proves nothing";
             EXPECT_EQ(alone.refused, over.refused) << "allocation " << n << ", " << alone.where;
             EXPECT_EQ(alone.why, over.why) << "allocation " << n << ", " << alone.where << ": \"" << alone.why.message()
                                            << "\" over an empty queue, \"" << over.why.message() << "\" over the program's entries";
             differ += alone.why != over.why;
             if (left.refused && left.session) { // SSL_new() was served, and left its entry
-                ++after_it;
+                EXPECT_GT(left.left, 0) << "allocation " << n << ", " << left.where << ": the served step left no entry";
+                after_it += left.left != 0;
                 EXPECT_NE(static_cast<unsigned long>(static_cast<unsigned int>(left.why.value())), served)
                     << "allocation " << n << ", " << left.where << ": the entry a served step left is told for the refusal's reason";
             }

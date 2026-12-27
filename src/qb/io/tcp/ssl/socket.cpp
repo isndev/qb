@@ -87,8 +87,12 @@ asn1_integer_to_hex_string(const ASN1_INTEGER *bs) {
 
 namespace qb::io::ssl {
 
+namespace {
+
+/// attach_socket(), the attach itself made by `attach`, which answers what SSL_set_fd() does: called where there is one to make.
+template <typename Attach>
 bool
-attach_socket(SSL *ssl, ::socket_type native_socket) {
+attach_unless_attached(SSL *const ssl, ::socket_type const native_socket, Attach const attach) {
     if (!ssl || native_socket == static_cast<::socket_type>(-1))
         return false;
 
@@ -109,7 +113,14 @@ attach_socket(SSL *ssl, ::socket_type native_socket) {
     const int fd = static_cast<int>(native_socket);
     if (SSL_get_rbio(ssl) != nullptr && SSL_get_wbio(ssl) != nullptr && SSL_get_rfd(ssl) == fd && SSL_get_wfd(ssl) == fd)
         return true;
-    return SSL_set_fd(ssl, fd) == 1;
+    return attach(ssl, fd) == 1;
+}
+
+} // namespace
+
+bool
+attach_socket(SSL *ssl, ::socket_type native_socket) {
+    return attach_unless_attached(ssl, native_socket, &SSL_set_fd);
 }
 
 namespace {
@@ -895,14 +906,14 @@ empty_error_queue() noexcept {
 }
 
 /// ssl::attach_socket() for a call that tells a refusal by the thread's error (not_attached_()): what OpenSSL queued for
-/// it goes, the program's entries stay (Huly QB-1395). A session already attached -- at every step after its first --
-/// has nothing made for it, and pays no scope.
+/// it goes, the program's entries stay (Huly QB-1395). A session already attached both ways -- at every step after its
+/// first -- has nothing made for it, and pays no scope.
 bool
 attached(SSL *const ssl, ::socket_type const descriptor) noexcept {
-    if (SSL_get_wbio(ssl) != nullptr && SSL_get_wfd(ssl) == static_cast<int>(descriptor))
-        return qb::io::ssl::attach_socket(ssl, descriptor);
-    const qb::detail::openssl_error_scope queued;
-    return qb::io::ssl::attach_socket(ssl, descriptor);
+    return qb::io::ssl::attach_unless_attached(ssl, descriptor, [](SSL *const session, int const fd) {
+        const qb::detail::openssl_error_scope queued;
+        return SSL_set_fd(session, fd);
+    });
 }
 
 /// Whether a handshake step refused with ENOTCONN or EPIPE, nothing exchanged before it, met a TCP connect still under

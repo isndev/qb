@@ -262,14 +262,15 @@ TEST(SslContextGuards, AServedConfigurationLeavesTheQueueAsItFoundIt) {
 }
 
 /// What a call left in the thread's queue above one entry of the application's, under its mark. Empties the queue.
-enum class left { nothing, openssls_entry, the_queue_empty, something_else };
+enum class left { nothing, openssls_entry, openssls_entry_alone, the_queue_empty, something_else };
 
 const char *
 said(left const what) {
-    return what == left::nothing           ? "nothing"
-           : what == left::openssls_entry  ? "OpenSSL's entry above the application's"
-           : what == left::the_queue_empty ? "an empty queue"
-                                           : "something else";
+    return what == left::nothing                ? "nothing"
+           : what == left::openssls_entry       ? "OpenSSL's entry above the application's"
+           : what == left::openssls_entry_alone ? "OpenSSL's entry, the application's gone"
+           : what == left::the_queue_empty      ? "an empty queue"
+                                                : "something else";
 }
 
 left
@@ -286,8 +287,8 @@ left_by(std::function<void()> const &call) {
     ERR_clear_error();
     if (newest == 0)
         return left::the_queue_empty;
-    if (ERR_GET_LIB(newest) != ERR_LIB_USER) // the application's under it, or gone with the queue OpenSSL emptied before it read
-        return !marked || (kept && alone) ? left::openssls_entry : left::something_else;
+    if (ERR_GET_LIB(newest) != ERR_LIB_USER)
+        return !marked ? left::openssls_entry_alone : kept && alone ? left::openssls_entry : left::something_else;
     return marked && kept && alone ? left::nothing : left::something_else;
 }
 
@@ -370,7 +371,7 @@ TEST(SslContextGuards, ACallWithNoPlaceForItsReasonLeavesOpenSslsEntryWhenRefuse
             std::cout << "[  QUEUE   ] " << r.what << " refused by OpenSSL leaves " << said(what) << '\n';
             EXPECT_FALSE(answer) << "the call was not refused: the case proves nothing";
             if (!r.mute || what != left::nothing) {
-                EXPECT_EQ(what, left::openssls_entry) << said(what);
+                EXPECT_EQ(what, r.empties ? left::openssls_entry_alone : left::openssls_entry) << said(what);
             }
         }
         if (r.served) {
