@@ -3253,10 +3253,15 @@ private:
             detail::asked<detail::operation::eof>(Derived).eof();
             handle_post_read();
             feed_held_input(ret);
-        } else if (detail::tls_io<_Derived> && (event._revents & EV_WRITE)) {
-            read_after_write(); // writability, asked only by a TLS read that had to write first: read again
-        } else
+        } else {
+            if constexpr (detail::tls_io<_Derived>) {
+                if (event._revents & EV_WRITE) {
+                    read_after_write(); // writability, asked only by a TLS read that had to write first: read again
+                    goto dispatched;
+                }
+            }
             goto error;
+        }
     dispatched:
         if (!detail::killed_by_its_loop(this->_async_event._revents)) [[likely]] // the watcher's own: nothing kept live
             return;
@@ -4209,17 +4214,20 @@ private:
             }
             goto dispatched;
         }
-        if (detail::tls_io<_Derived> && (event._revents & EV_READ)) {
-            if constexpr (detail::steps_handshake<_Derived>) {
-                if (!detail::asked<detail::operation::pending_write>(Derived).pendingWrite()) { // asked by a handshake with nothing queued
-                    if (!step_handshake(false))
-                        goto error;
-                    goto dispatched;
+        if constexpr (detail::tls_io<_Derived>) {
+            if (event._revents & EV_READ) {
+                if constexpr (detail::steps_handshake<_Derived>) {
+                    if (!detail::asked<detail::operation::pending_write>(Derived).pendingWrite()) { // asked by a handshake, nothing queued
+                        if (!step_handshake(false))
+                            goto error;
+                        goto dispatched;
+                    }
                 }
+                write_after_read(); // readability, asked by a write that waited for the peer: OpenSSL reads it there
+                goto dispatched;
             }
-            write_after_read(); // readability, asked by a write that waited for the peer: OpenSSL reads it there
-        } else
-            goto error;
+        }
+        goto error;
     dispatched:
         if (!detail::killed_by_its_loop(this->_async_event._revents)) [[likely]] // the watcher's own: nothing kept live
             return;

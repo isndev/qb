@@ -850,7 +850,9 @@ using inherited_t = async::detail::qb_client_transport<Transport, async::io<List
 static_assert(sizeof(inherited_t<OwnWire>) == sizeof(OwnWire));
 static_assert(sizeof(inherited_t<WireWithTheFour>) == sizeof(WireWithTheFour));
 static_assert(sizeof(inherited_t<qb::io::transport::tcp>) == sizeof(qb::io::transport::tcp));
+#ifdef QB_HAS_SSL
 static_assert(sizeof(inherited_t<qb::io::transport::stcp>) == sizeof(qb::io::transport::stcp));
+#endif
 
 } // namespace program_transport_names_test
 
