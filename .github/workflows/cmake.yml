@@ -33,12 +33,41 @@ jobs:
           cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
             if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($matches[1])" -Value $matches[2] }
           }
-          Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel' | Select-Object GlobalTimerResolutionRequests | Format-List
-          Push-Location try
-          cl /nologo /EHsc /O2 raw.cpp /Fe:raw.exe
-          cl /nologo /EHsc /O2 tick.cpp /Fe:tick.exe
-          ./raw.exe
-          foreach ($m in 'asked', 'never', 'withdrawn', 'ignored', 'optout') { ./tick.exe $m }
-          "again, no other process asking"
-          foreach ($m in 'never', 'withdrawn', 'ignored') { ./tick.exe $m }
+          cmake -S . -B build/t -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type }} -DCMAKE_CXX_STANDARD=20 -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DQB_WITH_SSL=OFF -DQB_WITH_QUIC=OFF -DQB_WITH_COMPRESSION=OFF -DQB_WITH_ZSTD=OFF -DQB_WITH_BROTLI=OFF -DQB_INSTALL=OFF -DQB_BUILD_TESTS=ON -DQB_BUILD_BENCHMARKS=OFF -DQB_BUILD_EXAMPLES=OFF -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DQB_TESTS_WERROR=ON *> cfg.log
+          if ($LASTEXITCODE) { Get-Content cfg.log -Tail 60; throw 'configure' }
+          (Select-String -Path "build/t/CMakeFiles/*/CMakeCXXCompiler.cmake" -Pattern 'CMAKE_CXX_COMPILER_VERSION "([0-9.]+)"').Matches[0].Value
+          function Build([string[]] $targets) {
+            cmake --build build/t --target @targets *> bld.log
+            if ($LASTEXITCODE) { Get-Content bld.log -Tail 60; throw 'build' }
+          }
+          $close = 'qb-io-test-system-close-after-peer'
+          Build $close, 'qb-io-test-system-timer-resolution', 'qb-io-test-unit-quic-adapter'
+          "--- timer-resolution, 3 times"
+          1..3 | ForEach-Object { & "build/t/bin/tests/qb-io-test-system-timer-resolution.exe" *> o.log; "rc=$LASTEXITCODE"; Select-String -Path o.log -Pattern 'timing half|error:|FAILED|PASSED' | ForEach-Object { $_.Line } }
+          "--- close-after-peer, whole, 5 times; the last read's case, 20 times"
+          1..5 | ForEach-Object { & "build/t/bin/tests/$close.exe" *> o.log; "rc=$LASTEXITCODE"; Select-String -Path o.log -Pattern 'error:|FAILED|PASSED' | ForEach-Object { $_.Line } }
+          1..20 | ForEach-Object { & "build/t/bin/tests/$close.exe" '--gtest_filter=*TheLastReadBefore*' *> o.log; "rc=$LASTEXITCODE" } | Group-Object | ForEach-Object { "$($_.Count) x $($_.Name)" }
+          "--- without the last read"
+          $f = 'src/qb/io/async/lingering_close.cpp'
+          (Get-Content $f -Raw).Replace('if (_read_at_end)', 'if (false && _read_at_end)') | Set-Content $f -NoNewline
+          git diff --stat -- src
+          Build $close
+          1..5 | ForEach-Object { & "build/t/bin/tests/$close.exe" '--gtest_filter=*TheLastReadBefore*' *> o.log; "rc=$LASTEXITCODE"; Select-String -Path o.log -Pattern 'error:' | ForEach-Object { $_.Line } }
+          git checkout -- $f
+          "--- quic-adapter, 4 at once, 30 times"
+          Push-Location build/t/bin/tests
+          1..30 | ForEach-Object {
+            $round = $_
+            $all = 1..4 | ForEach-Object { Start-Process ./qb-io-test-unit-quic-adapter.exe -PassThru -NoNewWindow -RedirectStandardOutput "q$_.out" -RedirectStandardError "q$_.err" }
+            $all | ForEach-Object { $null = $_.Handle }
+            $all | Wait-Process
+            for ($c = 0; $c -lt 4; ++$c) {
+              if ($all[$c].ExitCode -ne 0) {
+                "round $round copy $($c + 1) rc=$($all[$c].ExitCode)"
+                Get-Content "q$($c + 1).out" | Where-Object { $_ -notmatch '^\[       OK' } | Select-Object -Last 25
+                Get-Content "q$($c + 1).err" -Tail 25
+              }
+            }
+          }
+          "--- done"
           Pop-Location

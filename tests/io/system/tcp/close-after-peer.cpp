@@ -636,7 +636,7 @@ TEST_F(CloseAfterPeer, ClearingTheLoopClosesWhatItWasClosing) {
 TEST_F(CloseAfterPeer, TheLastReadBeforeTheFinalCloseKeepsWhatIsStillToBeDelivered) {
     Client client;
     Pair   pair;
-    ASSERT_NO_FATAL_FAILURE(connect_pair(client, pair));
+    ASSERT_NO_FATAL_FAILURE(connect_pair(client, pair, 8192)); // what the socket takes past that waits on this side
     const auto handle = client.transport().native_handle();
     client.set_linger(20s);
     const std::string payload(64 * 1024, 'd');

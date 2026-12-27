@@ -729,10 +729,14 @@ listen_on(Pair &pair) {
     ASSERT_NE(pair.port, 0u);
 }
 
-/// `client` connected to `pair.peer` over loopback, and started.
+/// `client` connected to `pair.peer` over loopback, and started; the peer holds about `peer_holds` octets unread, or what
+/// the system gives it.
 inline void
-connect_pair(Client &client, Pair &pair) {
+connect_pair(Client &client, Pair &pair, int const peer_holds = 0) {
     ASSERT_NO_FATAL_FAILURE(listen_on(pair));
+    if (peer_holds > 0) {
+        ASSERT_EQ(pair.listener.set_optval(SOL_SOCKET, SO_RCVBUF, peer_holds), 0); // inherited at accept
+    }
     ASSERT_EQ(client.transport().connect_v4("127.0.0.1", pair.port), qb::io::SocketStatus::Done);
     ASSERT_EQ(pair.listener.accept(pair.peer), qb::io::SocketStatus::Done);
     client.start();
