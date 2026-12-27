@@ -294,7 +294,7 @@ may allocate transient storage. Passing `true` enables admission again.
 connection's peer, by the same rule for id 0 (Huly QB-1379). It is an address the peer has proven it receives at: the one
 its handshake completed from, then, when the peer moves -- a client that changes network, a NAT that gives it another
 port --, the new one once ngtcp2 has validated the path. Meanwhile it is still the previous one, so a datagram with a
-forged source cannot change what a server counts or logs. No value before the connection exists, after it closed, and
+forged source cannot change what a server counts or logs. No value before its handshake completes, after it closed, and
 from a backend that does not tell it (`do_peer_endpoint`).
 <!-- src: qb/src/qb/io/async/quic/endpoint.h (peer_endpoint); qb/src/qb/io/quic/backend.h (peer_endpoint, do_peer_endpoint); qb/src/qb/io/quic.cpp (do_peer_endpoint, proven_addresses, path_validation_cb) -->
 
