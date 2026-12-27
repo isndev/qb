@@ -444,14 +444,15 @@ policy.
   class that shares itself (`std::enable_shared_from_this`). The header lists what the compiler cannot see, such as an
   object that holds a `std::function`.
 
-- **A value's destructor may reach its flat table (Huly QB-1284).** This concerns a value of `qb::unordered_flat_map`
-  or `qb::unordered_flat_set` whose destructor reaches the table, which 3.3.0 broke. `clear()`, the destructor, an
-  assignment and `erase(begin(), end())` now take every value out first: a value's destructor finds the table empty,
-  and may do anything to it but end it. What it inserts stays after `clear()`, and dies too in the destructor or an
+- **A value's destructor may reach its flat table (Huly QB-1284).** This concerns a value of `qb::unordered_flat_map` or
+  `qb::unordered_flat_set` whose destructor reaches the table, which 3.3.0 broke. `clear()`, the destructor, an
+  assignment and `erase(begin(), end())` now take every value out first: a value's destructor finds the table empty, and
+  may do anything to it but end it. What it inserts stays after `clear()`, and dies too in the destructor or an
   assignment. `erase()` of one value moves it out first: if its destructor changes the table, the position returned is
   not valid. In the erase of a part a destructor may read the table, never change it. A value whose move or destructor
   may throw must not reach the table in an erase; one copied for want of a move constructor must not change it. A
-  `clear()` of such values costs 15 to 37 instructions more, whatever their number.
+  `clear()` of such values, or an assignment onto them, costs 15 to 37 instructions more, whatever their number (g++ 14
+  and clang 19).
 
 - **A value leaves its hash table just before it dies (Huly QB-1284).** When the destructor of a value of
   `qb::unordered_map` or `qb::unordered_set` runs, `size()`, `find()` and a walk leave the value out and show the others
@@ -881,10 +882,10 @@ policy.
   destroy, a root once. `report_abandoned_coroutine_frames()` takes a third argument, a `coroutine_abandon_reason`.
 
 - **`std::exit()` from inside a coroutine destroys no coroutine (Huly QB-1246).** In 3.3.0 `exit()` there destroyed
-  every coroutine of the thread's scheduler, the running one included. The scheduler now abandons them all, on a
-  WARNING line that says `FROM INSIDE one of its own coroutines`: no local of a coroutine is destroyed, and no
-  coroutine is resumed. This holds for a coroutine the scheduler runs, an `ask` reply and an actor's `onInit()`; one
-  that you resume by hand is not seen. An `ask` reply costs 9 instructions more (g++ 14).
+  every coroutine of the thread's scheduler, the running one included. The scheduler now abandons them all, on a WARNING
+  line that says `FROM INSIDE one of its own coroutines`: no local of a coroutine is destroyed, and no coroutine is
+  resumed. This holds for a coroutine the scheduler runs, an `ask` reply and an actor's `onInit()`; one that you resume
+  by hand is not seen. An `ask` reply costs 9 instructions more (g++ 14, x86-64).
 
 - **After a thread's `listener::current` is destroyed, what reaches it is dropped, answered "nothing" or stopped on one
   named line (Huly QB-1246).** This concerns destructors of static objects, and of thread_locals built before the
@@ -903,12 +904,12 @@ policy.
   `clear()` need none. A `listener` you build by hand still builds its loop in its constructor. A loop that cannot be
   created still throws `ev::bad_loop`, now from the member that needed it. From a `noexcept` one (`backend()`,
   `set_io_poll_interval()`, `set_dispatch_timing()`, qb-core's `ask`) that is `std::terminate()`. The first use that
-  needs the loop costs about 800 instructions more (g++ 14).
+  needs the loop costs about 800 instructions more (g++ 14, x86-64).
 
 - **The thread's record is the fast path to its scheduler and its loop (Huly QB-1246).** A program changes nothing.
   `coro_scheduler()`, `sleep()`, the `wait_*()` family, the timed channel operations, the timeouts and `ask` read them
-  there: a `coro_scheduler()` costs 20 instructions against 40 (g++ 14). A scheduler's own life costs 36 more, and the
-  destruction of a loop 493 more and 31 a watcher still on it.
+  there: a `coro_scheduler()` costs 20 instructions against 40 (g++ 14, x86-64). A scheduler's own life costs 36 more,
+  and the destruction of a loop 493 more and 31 a watcher still on it.
 
 - **An io object, a timer and an `async::callback()` reach their thread's listener through its record (Huly QB-1284).**
   A program changes nothing. An `async::callback(fn, d)` armed costs 224 instructions against 226 in 3.3.0 (g++ 14,
@@ -2330,14 +2331,14 @@ policy.
   pointer to a data member, `g_doomed->*Doomed::payload_member()`, which only the arena's poisoning can report. It
   fails when `thread_arena::deallocate` does not poison the block.
 
-- **A task driven by hand and kept across `reset_coro_scheduler()` is destroyed once, by its task (Huly QB-1220).**
-  This concerns a `task` that you resume by hand and keep across `listener::reset_coro_scheduler()` or
+- **A task driven by hand and kept across `reset_coro_scheduler()` is destroyed once, by its task (Huly QB-1220).** This
+  concerns a `task` that you resume by hand and keep across `listener::reset_coro_scheduler()` or
   `recycle_coro_scheduler()`. In 3.3.0 the reset destroyed its frame when it was parked on a `sleep()`, a socket wait,
   or a channel's `recv_for()` or `send_for()`, and the task destroyed it again. The reset now destroys only the spawned
   coroutines and their chains. A wait still parked on its watcher wakes later, in the next scheduler; so does a socket
   wait whose watcher had fired. Any other wait whose wake was already queued in the old scheduler, such as a timer or a
   mutex grant, is not resumed. Past 16 schedulers on a thread, an awaiter falls back on the current one. A parked timed
-  wait costs 50 to 58 instructions more.
+  wait costs 50 to 58 instructions more (g++ 14, x86-64).
 
 - **A `task` destroyed unfinished leaves the queue of every scheduler of its thread, not only the current one's (Huly
   QB-1245).** This concerns a thread with more than one `CoroutineScheduler`; a `VirtualCore` has one. A wake queues a
@@ -2706,8 +2707,8 @@ policy.
   only had to wait for its peer could read `SSL_ERROR_SSL` from such an entry and be closed. The entry under Changed
   says what the queue holds after a refusal. An exception's text is 3.3.0's when the queue was empty before the call.
   With more than one iteration, `sha1()`, `sha256()` and `sha512()` run on one context: SHA-256 at 10,000 iterations
-  takes 27.0 million instructions, 49.2 in 3.3.0. A stream digest OpenSSL refused is no longer iterated. A call OpenSSL
-  serves can still leave an entry when an allocation was refused inside it, as in 3.3.0.
+  takes 27.0 million instructions, 49.2 in 3.3.0 (g++ 14, x86-64, OpenSSL 3.5). A stream digest OpenSSL refused is no
+  longer iterated. A call OpenSSL serves can still leave an entry when an allocation was refused inside it, as in 3.3.0.
 
 - **`ec_sign()`, `rsa_sign()` and `ed25519_sign()` return a signature or throw when OpenSSL is refused an allocation
   (Huly QB-1284).** With an allocation of its DER encoder refused, libcrypto's ECDSA answers success with a length that
