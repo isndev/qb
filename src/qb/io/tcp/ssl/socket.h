@@ -149,11 +149,13 @@ bool set_tls_protocol_versions(SSL_CTX *ctx, int min_version, int max_version);
  * @param ctx The server SSL_CTX to configure.
  * @param client_ca_file_path Path to the PEM-encoded CA certificate file for verifying client certificates.
  *                              If empty, system default CAs might be used, or no specific client CA is set.
- * @param verification_mode The verification mode (e.g., SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT).
- *                          Defaults to SSL_VERIFY_PEER.
+ * @param verification_mode The verification mode. The default requires a client certificate: the handshake of a client
+ *                          that presents none fails (`VerifyMode::peer_require` on a `Context`). `SSL_VERIFY_PEER` alone
+ *                          makes it optional: such a client is served (`VerifyMode::peer`; the default before 3.4, Huly QB-1384).
  * @return true on success, false on failure.
  */
-bool configure_mtls_server_context(SSL_CTX *ctx, const std::filesystem::path &client_ca_file_path, int verification_mode = SSL_VERIFY_PEER);
+bool configure_mtls_server_context(SSL_CTX *ctx, const std::filesystem::path &client_ca_file_path,
+                                   int verification_mode = SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT);
 
 /**
  * @brief Configure a client SSL_CTX to use a specific client certificate and private key.

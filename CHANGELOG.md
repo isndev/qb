@@ -330,6 +330,13 @@ policy.
 
 ### Changed
 
+- **`configure_mtls()` and `configure_mtls_server_context()` require a client certificate by default (Huly QB-1384).**
+  The mode they take defaults to `SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT`, what `VerifyMode::peer_require` is
+  on a `Context`: the handshake of a client that presents no certificate fails. The default was `SSL_VERIFY_PEER`, which
+  asks for a certificate and serves a client that has none. To keep that, write the mode:
+  `listener.configure_mtls(ca, SSL_VERIFY_PEER);`, or `configure_mtls_server_context(ctx, ca, SSL_VERIFY_PEER);`. A call
+  that writes its mode does not change, nor does a server set up through `Context::verify()`.
+
 - **With `cl` and `clang-cl`, qb and what links it are compiled without the iterator checks of Microsoft's Debug
   library (Huly QB-1303).** In a Debug build that library gives each container a link back to its own address. An event
   crosses cores as a copy of its bytes, so a handler that iterated a `std::vector` member could stop on an assertion.

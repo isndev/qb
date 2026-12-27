@@ -693,7 +693,10 @@ public:
   (or filled) `ssl::socket` still needs its handshake driven — by `connected()` /
   `do_handshake()` for manual use, or automatically by the async server machinery.
 - **Server configuration.** The listener forwards a wide range of context settings,
-  including `configure_mtls()` for client-certificate (mTLS) authentication,
+  including `configure_mtls()` for client-certificate (mTLS) authentication (it requires a certificate
+  since 3.4, Huly QB-1384: the handshake of a client that presents none fails, as with
+  `VerifyMode::peer_require` on a `Context`; `configure_mtls(ca, SSL_VERIFY_PEER)`, or
+  `VerifyMode::peer`, asks for one and serves a client that has none),
   `set_tls_protocol_versions()`, `set_cipher_list()` / `set_ciphersuites_tls13()`,
   `set_supported_alpn_protocols()`, `enable_session_caching()`,
   `configure_dh_parameters()`, and `configure_ecdh_curves()`. Each returns `false` if the
@@ -853,7 +856,7 @@ bool load_ca_directory(SSL_CTX *ctx, const std::filesystem::path &ca_dir_path);
 bool set_tls_protocol_versions(SSL_CTX *ctx, int min_version, int max_version);
 bool configure_mtls_server_context(SSL_CTX *ctx,
                                    const std::filesystem::path &client_ca_file_path,
-                                   int verification_mode = SSL_VERIFY_PEER);
+                                   int verification_mode = SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT);
 bool configure_client_certificate(SSL_CTX *ctx,
                                   const std::filesystem::path &client_cert_path,
                                   const std::filesystem::path &client_key_path);

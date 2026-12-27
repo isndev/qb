@@ -100,7 +100,7 @@ Adopting an externally-created `SSL` handle via `init(SSL*)` transfers ownership
 
 ### Server contexts
 
-Server-side TLS is built explicitly. `qb::io::ssl::create_server_context(method, cert_path, key_path)` constructs a context from a certificate and key; for mutual TLS, `configure_mtls_server_context(ctx, client_ca_file_path, verification_mode = SSL_VERIFY_PEER)` adds client-certificate verification (the default mode is `SSL_VERIFY_PEER`).
+Server-side TLS is built explicitly. `qb::io::ssl::create_server_context(method, cert_path, key_path)` constructs a context from a certificate and key; for mutual TLS, `configure_mtls_server_context(ctx, client_ca_file_path)`, or `listener::configure_mtls(client_ca_file_path)`, requires a client certificate that this authority issued (since 3.4, Huly QB-1384: `verification_mode` defaults to `SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT`). `SSL_VERIFY_PEER` written as the mode makes the certificate optional: a client that presents none is served, and one that presents a certificate this authority did not issue is refused. On a `Context` the two are `VerifyMode::peer_require` and `VerifyMode::peer`.
 
 <!-- src: qb/src/qb/io/tcp/ssl/socket.h:85 (create_client_context), :97 (create_server_context), :156 (configure_mtls_server_context) -->
 
@@ -129,7 +129,7 @@ When a server binds its listening port (`socket::pserve`), the address-reuse opt
 - [ ] Confirm `QB_WITH_SSL=1` is in the production build (OpenSSL was found at configure time).
 - [ ] No stray `set_insecure()` calls in shipped code paths.
 - [ ] Certificate and key paths resolve at deploy time (relative paths resolve against the cwd then the executable's directory via `resolve_resource`; absolute paths are used verbatim); certificate rotation is operationalized: after each renewal the server calls `listener.reload_context(...)` (3.3) on its own thread -- no restart, no dropped connection -- and alerts when it returns `false` (the renewed files failed to load; the previous certificate still serves). See [Renewing the certificate while serving](../3_qb_io/ssl_transport.md#renewing-the-certificate-while-serving).
-- [ ] If you accept client certificates, mTLS is configured with `SSL_VERIFY_PEER` (or stricter).
+- [ ] If only clients with a certificate may connect, the mode requires one: `VerifyMode::peer_require` on a `Context`, or the default of `configure_mtls()` and `configure_mtls_server_context()`. With `VerifyMode::peer` or `SSL_VERIFY_PEER` alone the certificate is optional, and the program checks itself whether there is one.
 - [ ] On Windows, expect a second instance bound to an in-use port to fail at bind (`SO_EXCLUSIVEADDRUSE`), not start shadowed.
 
 ## 4. Resource limits

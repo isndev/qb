@@ -226,10 +226,12 @@ public:
     /**
      * @brief Configure client certificate authentication (mTLS) for this listener.
      * @param client_ca_file_path Path to the CA cert file for verifying client certs. Can be empty.
-     * @param verification_mode Verification mode (e.g., SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT).
+     * @param verification_mode Verification mode. The default requires a client certificate; `SSL_VERIFY_PEER` alone makes it
+     *                          optional, as the default did before 3.4 (Huly QB-1384).
      * @return true on success, false on failure or if context is not initialized.
      */
-    bool configure_mtls(const std::filesystem::path &client_ca_file_path, int verification_mode = SSL_VERIFY_PEER);
+    bool configure_mtls(const std::filesystem::path &client_ca_file_path,
+                        int                          verification_mode = SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT);
 
     /**
      * @brief Set the ALPN selection callback for this listener's context.

@@ -26,6 +26,9 @@
  * (`tls_pump.h`); the same leaf served without its intermediate is the control that the verification was
  * not relaxed.
  *
+ * A server that `configure_mtls()` or `configure_mtls_server_context()` set up requires a client certificate, and
+ * `SSL_VERIFY_PEER` written as the mode makes it optional (Huly QB-1384).
+ *
  * De-flake: the original used a fixed port (64388) and an acceptor that
  * looped 400×2ms while busy-driving each handshake 200×1ms, then slept a flat 80ms before connecting.
  * Here the listener binds `:0` (ephemeral), the acceptor is deadline-bounded and best-effort drives
@@ -79,6 +82,7 @@ using qb::io::test::open_tls_connection;
 using qb::io::test::require_ssl_files;
 using qb::io::test::ssl_resource_path;
 using qb::io::test::tls_pair;
+using qb::io::test::tls_round_trip;
 
 namespace {
 
@@ -168,6 +172,21 @@ public:
 tls_pair
 verifying_pair(const generated_identity &anchor) {
     return tls_pair{qb::io::tcp::ssl::socket{qb::io::ssl::Context::client().trust(anchor.cert())}};
+}
+
+// What an end of a refused connection is told once it reads: OpenSSL's reason, or the socket's error when there is none.
+struct refusal {
+    int reason;
+    int system_error;
+};
+refusal
+refusal_told_to(qb::io::tcp::ssl::socket &end) {
+    char       octet;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
+    while (end.read(&octet, 1) >= 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(1ms);
+    const int error = qb::io::socket::get_last_errno();
+    return {ERR_GET_REASON(static_cast<unsigned long>(static_cast<unsigned int>(end.tls_failure().value()))), error};
 }
 
 // SSL_CERT_FILE of this process, in the C library's environment OpenSSL reads it from: setenv() and unsetenv() where
@@ -289,6 +308,84 @@ TEST(TlsPeerVerification, AClientPresentsTheWholeChainItsCertificateFileHolds) {
     tls_pair pair{qb::io::tcp::ssl::socket{client_context}};
     ASSERT_TRUE(open_tls_connection(server, server.local_endpoint().port(), pair));
     EXPECT_TRUE(complete_tls_handshake(pair)) << "the server could not reach the root through the client's chain";
+}
+
+// Who may connect to a server set up by `configure_mtls()` or by the free function, with the default mode and with
+// `SSL_VERIFY_PEER` written, over TLS 1.2 and 1.3 (Huly QB-1384). By default a client without a certificate is refused, for
+// that reason; with the mode written it is served. One that presents a certificate of the server's authority is served by
+// both, and one of another authority by neither.
+TEST(TlsPeerVerification, ConfigureMtlsRequiresAClientCertificateUnlessTheModeMakesItOptional) {
+    using qb::io::ssl::Context;
+    const generated_identity authority{"qb-clients-authority", nullptr, generated_identity::role::authority};
+    const generated_identity other{"qb-another-authority", nullptr, generated_identity::role::authority};
+    const generated_identity server_leaf{"localhost", &authority};
+    const generated_identity known{"qb-known-client", &authority}, unknown{"qb-unknown-client", &other};
+    ASSERT_TRUE(authority.ok() && other.ok() && server_leaf.ok() && known.ok() && unknown.ok()) << "could not generate the identities";
+
+    const struct {
+        const char *what;
+        bool (*configure)(qb::io::tcp::ssl::listener &, const std::string &);
+        bool required;
+    } servers[] = {
+        {"configure_mtls(ca)", [](auto &s, const std::string &ca) { return s.configure_mtls(ca); }, true},
+        {"configure_mtls(ca, SSL_VERIFY_PEER)", [](auto &s, const std::string &ca) { return s.configure_mtls(ca, SSL_VERIFY_PEER); }, false},
+        {"configure_mtls_server_context(ctx, ca)",
+         [](auto &s, const std::string &ca) { return qb::io::ssl::configure_mtls_server_context(s.ssl_handle(), ca); }, true},
+        {"configure_mtls_server_context(ctx, ca, SSL_VERIFY_PEER)",
+         [](auto &s, const std::string &ca) { return qb::io::ssl::configure_mtls_server_context(s.ssl_handle(), ca, SSL_VERIFY_PEER); }, false},
+    };
+    const struct {
+        const char               *what;
+        const generated_identity *identity;
+    } clients[] = {{"no certificate", nullptr}, {"its authority's certificate", &known}, {"another authority's", &unknown}};
+    const struct {
+        const char *what;
+        int         version;
+        int         no_certificate; // the alert the client is told
+    } protocols[] = {
+        {"TLS 1.2", TLS1_2_VERSION, SSL_R_SSLV3_ALERT_HANDSHAKE_FAILURE}, {"TLS 1.3", TLS1_3_VERSION, SSL_R_TLSV13_ALERT_CERTIFICATE_REQUIRED}
+    };
+    for (const auto &server : servers)
+        for (const auto &client : clients)
+            for (const auto &protocol : protocols) {
+                SCOPED_TRACE(std::string(server.what) + ", " + client.what + ", " + protocol.what);
+                qb::io::tcp::ssl::listener listener{server_leaf.context()};
+                ASSERT_TRUE(server.configure(listener, authority.cert()));
+                ASSERT_TRUE(listener.set_tls_protocol_versions(protocol.version, protocol.version));
+                ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+
+                auto context = Context::client().trust(authority.cert());
+                if (client.identity)
+                    context.identity(client.identity->cert(), client.identity->key());
+                ASSERT_TRUE(context.ok()) << context.error();
+                tls_pair pair{qb::io::tcp::ssl::socket{context}};
+                ASSERT_TRUE(open_tls_connection(listener, listener.local_endpoint().port(), pair));
+
+                const auto made = complete_tls_handshake(pair);
+                if (client.identity == &known || (!client.identity && !server.required)) {
+                    ASSERT_TRUE(made);
+                    EXPECT_TRUE(tls_round_trip(pair, "ping", "pong"));
+                    EXPECT_EQ(qb::io::ssl::get_certificate(pair.server.ssl_handle()).subject.find("qb-known-client") != std::string::npos,
+                              client.identity != nullptr)
+                        << "the server does not know whom it serves";
+                    continue;
+                }
+                EXPECT_FALSE(made) << "the server took this client";
+                if (made)
+                    continue;
+                EXPECT_EQ(refusal_told_to(pair.server).reason,
+                          client.identity ? SSL_R_CERTIFICATE_VERIFY_FAILED : SSL_R_PEER_DID_NOT_RETURN_A_CERTIFICATE);
+                // The client reads the server's alert. The server closes behind it with the rest of the client's flight unread, a
+                // reset: Linux still gives what came before it, another system may give the reset alone, as Windows does.
+                const refusal told  = refusal_told_to(pair.client);
+                const int     alert = client.identity ? SSL_R_TLSV1_ALERT_UNKNOWN_CA : protocol.no_certificate;
+#ifdef __linux__
+                EXPECT_EQ(told.reason, alert) << "error " << told.system_error;
+#else
+                EXPECT_TRUE(told.reason == alert || (told.reason == 0 && told.system_error == ECONNRESET))
+                    << "the client was told " << told.reason << ", error " << told.system_error;
+#endif
+            }
 }
 
 // The client the TLS page gives for a program that trusts its own authority ALONE. Context::client().trust(file) adds the
