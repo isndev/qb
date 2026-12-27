@@ -214,7 +214,8 @@ private:
 The read handler wraps the synchronous file operations in `qb::io::async::callback` and replies to the original requestor:
 
 ```cpp
-// src: examples/05-services/03-file-pipeline/file_worker.h
+// Adapted handler. A read can return fewer bytes than requested.
+// src: qb/src/qb/io/system/file.cpp:235-249
 void on(ReadFileRequest &request) {
     _is_busy = true;
     auto file_content = std::make_shared<std::vector<char>>();
@@ -226,19 +227,26 @@ void on(ReadFileRequest &request) {
 
         if (file.open(request.filepath.c_str(), O_RDONLY) >= 0) {
             struct stat st;
-            if (stat(request.filepath.c_str(), &st) == 0) {
-                size_t file_size = static_cast<size_t>(st.st_size);
+            const int   stat_result = stat(request.filepath.c_str(), &st);
+            if (stat_result == 0 && st.st_size >= 0) {
+                const size_t file_size = static_cast<size_t>(st.st_size);
                 file_content->resize(file_size);
-                ssize_t bytes_read = file.read(file_content->data(), file_size);  // API returns int
-                if (bytes_read >= 0) {
-                    if (static_cast<size_t>(bytes_read) < file_size)
-                        file_content->resize(bytes_read);                     // trim to actual
-                    success = true;
-                } else {
-                    error_msg = "Read error: ";  error_msg += strerror(errno);
+                size_t total_read = 0;                // one read() may return less than asked
+                while (total_read < file_size) {
+                    const int n = file.read(file_content->data() + total_read, file_size - total_read);
+                    if (n > 0) {
+                        total_read += static_cast<size_t>(n);
+                    } else {
+                        error_msg = n == 0 ? "Unexpected EOF while reading file" : "Read error: ";
+                        if (n < 0) error_msg += strerror(errno);
+                        break;
+                    }
                 }
+                success = total_read == file_size;    // never a truncated file as a success
+                if (!success)
+                    file_content->clear();
             } else {
-                error_msg = "Unable to get file size: ";  error_msg += strerror(errno);
+                error_msg = stat_result == 0 ? "Invalid file size" : strerror(errno);
             }
             file.close();
         } else {
@@ -345,7 +353,7 @@ engine.join();
 - **Delays are `std::chrono` durations, not `double`.** Earlier revisions passed a bare `double` (`0.5`, `1.0`); neither `callback(_Func&&, std::chrono::duration<Rep, Period>)` nor `ScopedCoroContext::sleep(qb::duration)` matches a `double`. The example now uses the [`qb` chrono literals](../../0_foundations/time.md) — `scheduleTick<StartTestsTick>(500ms)` and `scheduleTick<ShutdownTick>(1s)`. **Those suffixes need a using-directive in scope**: `qb::time_literals` is an inline namespace that re-exports `std::chrono_literals`, so each translation unit needs `using namespace qb::time_literals;` (or `std::chrono_literals`). The snippets above omit it for brevity; without it the block fails to compile with `no matching literal operator for call to 'operator""ms'`. <!-- src: qb/src/qb/io/async/io.h:1847-1849 ; qb/src/qb/system/time.h:118-120 -->
 - **Read priority can starve writes.** `on(WorkerAvailable&)` always drains `_read_requests` before `_write_requests`. Under sustained read load, queued writes wait indefinitely. A fair dispatcher would interleave the two queues.
 - **More workers than cores share a thread.** Mapping four workers onto three cores means two workers contend for one core's thread; their blocking I/O serializes. Size the worker pool to the I/O cores you actually reserved.
-- **`stat` outside the descriptor races.** The read path calls `stat(path)` separately from `open(path)`, so the size can change between the two calls. For exactly-correct reads, `fstat` the open descriptor or read in a loop until EOF.
+- **`stat` outside the descriptor races.** The read path calls `stat(path)` separately from `open(path)`, so the size can change between the two calls. The example reads in a loop up to the size it was told and reports a file that has become shorter as a failure; one that has grown is read up to that size. For exactly-correct reads, `fstat` the open descriptor and read until EOF.
 
 ## Build and run
 

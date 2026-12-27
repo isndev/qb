@@ -494,7 +494,8 @@ engine.core(0).builder()                                          // core 0
     .addActor<AcceptActor>(qb::io::uri{"tcp://0.0.0.0:12345"}, server_ids);
 
 engine.start(true);   // asynchronous: returns after the startup barrier
-std::cin.get();
+std::cin.get();        // Simplified. Enter or EOF ends this wait.
+                       // To keep serving after EOF, use LineSource and stop only on an empty line.
 engine.stop();
 engine.join();
 ```
@@ -503,22 +504,29 @@ engine.join();
 
 ## Client walkthrough
 
-The client mirrors [`chat_tcp`](./chat_tcp_analysis.md): an `InputActor` reads the console, and a `ClientActor` owns the connection.
+The client mirrors [`chat_tcp`](./chat_tcp_analysis.md): an `InputActor` takes ready console lines, and a `ClientActor` owns the connection.
 
 `ClientActor` inherits `qb::Actor` and `qb::io::use<ClientActor>::tcp::client<>` (no owner template argument — it is a standalone client). It connects asynchronously and reconnects on loss:
 
 ```cpp
-// src: examples/05-services/02-pubsub-broker/client/ClientActor.cpp
+// Adapted client. Await the socket and deliver the result as an event.
+// src: qb/src/qb/io/async/tcp/connector.h:1336-1343,1367,1406-1410
+struct ConnectedEvent : qb::Event { qb::io::tcp::socket socket; };
+
 void ClientActor::connect() {
-    qb::io::async::tcp::connect<qb::io::tcp::socket>(
-        _server_uri,
-        [this](qb::io::tcp::socket socket) {
-            if (socket.is_open()) onConnected(std::move(socket));
-            else                  onConnectionFailed();
-        },
-        std::chrono::duration_cast<qb::duration>(            // connection deadline
-            std::chrono::duration<double>(CONNECT_TIMEOUT)));
+    // Keep only values across the wait. The actor can die before the connection completes.
+    spawn([uri = _server_uri, timeout = std::chrono::duration_cast<qb::duration>(std::chrono::duration<double>(CONNECT_TIMEOUT))](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+        auto  socket = co_await qb::io::async::tcp::connect<qb::io::transport::tcp>(uri, timeout);
+        auto &event  = ctx.template push<ConnectedEvent>();
+        if (socket)
+            event.socket = std::move(*socket);        // an empty result leaves the event socket closed
+    });
 }
+void ClientActor::on(ConnectedEvent &event) {
+    if (event.socket.is_open()) onConnected(std::move(event.socket));
+    else                        onConnectionFailed();
+}
+
 
 void ClientActor::onConnected(qb::io::tcp::socket &&socket) {
     this->transport() = std::move(socket);
@@ -548,6 +556,8 @@ void ClientActor::on(const ReconnectTickEvent &) {  // runs only on a live actor
     connect();
 }
 ```
+
+Declare `void on(ConnectedEvent &);` in `ClientActor` and call `registerEvent<ConnectedEvent>(*this);` in `onInit()` before connecting. The connector can outlive the actor. Never capture the actor’s `this` in the callback. A closed socket means the attempt failed.
 
 The connection deadline and the reconnect delay are both five seconds. Both reconnect paths — the disconnect handler above and `onConnectionFailed()` — go through the one `scheduleReconnect()`.
 
@@ -582,10 +592,10 @@ void ClientActor::sendPublish(const std::string &topic, const std::string &messa
 }
 ```
 
-Inbound frames land in `on(const broker::Message&)`, which prints `RESPONSE`, `MESSAGE`, and `ERROR` payloads. `InputActor` uses `qb::ICallback` to read `std::cin` once per loop turn and forwards each non-local line as a `BrokerInputEvent`; `quit` and `help` are handled in the input actor itself.
+Inbound frames land in `on(const broker::Message&)`, which prints `RESPONSE`, `MESSAGE` and `ERROR` payloads. In this pattern, `main` owns the `LineSource`. Each tick takes up to 16 ready lines. Handle `quit` and `help` locally. Reject lines longer than 1024 bytes and forward the rest as `BrokerInputEvent`s. Stop the client on EOF or a read error.
 
-> **That read *does* block, and `qb::ICallback` is the wrong place for it.** `InputActor::on(qb::LoopEvent const&)` calls `std::getline(std::cin, line)`, which blocks until the user presses return — and the tick handler runs on the `VirtualCore`'s event-loop thread, so the whole core stalls with it. `qb::ICallback`'s own contract is explicit: the handler "must **never** block (no mutex waits, no synchronous I/O, no `sleep`)". <!-- src: qb/src/qb/core/ICallback.h:166 -->
-> What makes it survivable here is placement, not design: `InputActor` is alone on core 0 while the client's network actor sits elsewhere, so the stall costs nothing that matters. Keep any `std::getline`-style reader off a core that carries network actors — and for real console input, read on a dedicated thread and hand lines over as events. The [`chat_tcp` walkthrough](./chat_tcp_analysis.md#inputactor--console-input-off-the-io-path) makes the same point about the same code.
+> **Read the console outside the actor cores.** The `LineSource` reader waits for input. The tick handler calls `try_pop()` and returns when no line is ready. Calling `std::getline` here would block the whole core. <!-- src: qb/src/qb/core/ICallback.h:166 -->
+> The [`chat_tcp` walkthrough](./chat_tcp_analysis.md#inputactor--console-input-outside-actor-cores) shows the same reader.
 
 ## Running it
 
