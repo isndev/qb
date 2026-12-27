@@ -323,7 +323,7 @@ a non-null trampoline, and erase resets the entry. The table of the event types 
 owns for each. Every other key table keeps a separate occupancy bit, so a zero value or null pointer can still be present. The ordinary and service banks retain full-ID
 comparison; neither lookup nor erase allocates. Broadcast snapshots copy handler/dispatch pairs and
 restore their own range on nested dispatch (`src/qb/system/event/router.h:167-212`, `:820-845`,
-`:983-1010`). On the measured x64 builds the heterogeneous slot is 24 bytes instead of 32; allocator
+`:975-1004`). On the measured x64 builds the heterogeneous slot is 24 bytes instead of 32; allocator
 rounding and cached-region adoption mean this is a slot-size reduction, not a promise about RSS.
 
 ## `broadcast`, and the two ways to fan out

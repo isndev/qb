@@ -486,7 +486,7 @@ breaker, throttle with a token bucket, and isolate with a concurrency bulkhead.
   half-open trial owns it until its verdict: killed, or its frame destroyed while parked (a `when_any`
   / race loser, a `with_deadline` expiry, a torn-down scope), it releases its own trial and the
   cooldown is re-armed; a call admitted while closed releases nothing (`resilience.h:566-616`, the
-  lease `:499-532`; Huly QB-297).
+  lease `:530-563`; Huly QB-297).
 - **`rate_limiter`** is a token bucket: starts full with `capacity` tokens, regenerates one every
   `per_token`. `acquire(ctx)` waits (cancellation-aware) when empty; `try_acquire(qb::mono_now())` is the
   non-blocking probe (`resilience.h:282-378`). Both run on a monotonic clock: `acquire(ctx)` reads `qb::mono_now()`
