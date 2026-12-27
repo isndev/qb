@@ -312,7 +312,7 @@ Datagram I/O — each datagram carries its own peer, so reads return the sender 
 | Method | Returns | Notes |
 |---|---|---|
 | `read(void* dest, std::size_t len, endpoint& peer)` | `int` | Read one datagram; `peer` is filled with the source. Negative on error. |
-| `read_timeout(void* dest, std::size_t len, endpoint& peer, qb::duration const& timeout)` | `int` | Read one datagram, waiting up to `timeout`. Negative on error or timeout. |
+| `read_timeout(void* dest, std::size_t len, endpoint& peer, qb::duration const& timeout)` | `int` | Read one datagram, waiting up to `timeout`. Negative on error or timeout, or when the system refuses to make the socket non-blocking. |
 | `try_read(void* dest, std::size_t len, endpoint& peer)` | `int` | Non-blocking attempt: bytes read, `0` if none available, negative on error. Toggles non-blocking around the call and restores the prior state. |
 | `write(const void* data, std::size_t len, endpoint const& to)` | `int` | Send one datagram to `to`. Usually returns `len` on success; negative on error. |
 

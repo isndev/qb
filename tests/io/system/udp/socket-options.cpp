@@ -55,6 +55,8 @@
 #include <qb/io/system/sys__socket.h>
 #include <qb/io/udp/socket.h>
 
+#include "../../shared/socket_modes.h"
+
 using namespace std::chrono_literals;
 
 namespace {
@@ -223,6 +225,31 @@ TEST(UDPSocket, TryReadAndTimeoutRestoreBlockingMode) {
 
     EXPECT_EQ(socket.read_timeout(buffer, sizeof(buffer), peer, 1ms), -ETIMEDOUT);
     EXPECT_EQ(socket.test_nonblocking(), 0);
+}
+
+// Where the system refuses to make the socket non-blocking, neither reads: the read could wait (Huly QB-1414). The datagram
+// that is there stays for the next one.
+TEST(UDPSocket, TryReadAndTimeoutReadNothingFromASocketTheSystemKeepsBlocking) {
+    qb::io::udp::socket socket, sender;
+    ASSERT_EQ(socket.bind_v4(0, "127.0.0.1"), 0);
+    ASSERT_EQ(sender.bind_v4(0, "127.0.0.1"), 0);
+    ASSERT_EQ(sender.write("octets", 6, socket.local_endpoint()), 6);
+
+    char             buffer[16] = {};
+    qb::io::endpoint peer;
+    ASSERT_EQ(qb::io::socket::handle_read_ready(socket.native_handle(), 5s), 1) << "the datagram is not there: the case proves nothing";
+    {
+        const qb::io::test::modes_kept kept;
+        EXPECT_EQ(socket.try_read(buffer, sizeof(buffer), peer), -1);
+        EXPECT_EQ(qb::io::socket::get_last_errno(), kept.refusal);
+        qb::io::socket::set_last_errno(0);
+        EXPECT_EQ(socket.read_timeout(buffer, sizeof(buffer), peer, 5s), -1);
+        EXPECT_EQ(qb::io::socket::get_last_errno(), kept.refusal);
+        EXPECT_EQ(kept.asked, 2);
+    }
+    EXPECT_FALSE(peer);
+    EXPECT_EQ(socket.test_nonblocking(), 0);
+    EXPECT_EQ(socket.try_read(buffer, sizeof(buffer), peer), 6);
 }
 
 // A timed wait tells its timeout once its time has passed on `steady_clock`, never before (Huly QB-1284). The reading

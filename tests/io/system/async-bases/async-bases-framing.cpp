@@ -4555,3 +4555,197 @@ TEST_F(AsyncIoBaseTest, ATimerHandlerThatThrowsIsContainedByTheLoopWhichGoesOn) 
     EXPECT_EQ(throwing.fired, 1u);
     EXPECT_EQ(dispatched_over(10), 0u) << "the timer that threw fired again: a fire does not re-arm it";
 }
+
+// A transport the system keeps blocking (Huly QB-1414): a component started on it could wait in a read or a write.
+
+namespace {
+
+/// The end of a pair whose system refuses to make it non-blocking; it counts what it is asked.
+class KeptBlocking {
+    qb::io::tcp::socket &_sock;
+
+public:
+    static constexpr int refusal = EACCES;
+
+    int modes  = 0;
+    int reads  = 0;
+    int writes = 0;
+
+    explicit KeptBlocking(qb::io::tcp::socket &sock) noexcept
+        : _sock(sock) {}
+
+    [[nodiscard]] socket_handle_t
+    native_handle() const noexcept {
+        return _sock.native_handle();
+    }
+    int
+    set_nonblocking(bool) noexcept {
+        ++modes;
+        qb::io::socket::set_last_errno(refusal);
+        return -1;
+    }
+    int
+    read(void *dst, std::size_t n) noexcept {
+        ++reads;
+        return _sock.read(dst, n);
+    }
+    int
+    write(void const *src, std::size_t n) noexcept {
+        ++writes;
+        return _sock.write(src, n);
+    }
+    void
+    close() noexcept {
+        _sock.close();
+    }
+};
+
+/// A component on such a transport, the base `Base` gives it.
+template <template <typename> class Base>
+class StartedBlocking : public Base<StartedBlocking<Base>> {
+    KeptBlocking              _transport;
+    qb::allocator::pipe<char> _in, _out;
+
+public:
+    using base_io_t = Base<StartedBlocking>;
+
+    static constexpr bool holds_input = true; ///< It holds octets below its descriptor until its first read: `ready_to_read()` asks for them.
+
+    int ended  = 0;
+    int reason = -99;
+    int error  = 0;
+
+    explicit StartedBlocking(qb::io::tcp::socket &sock) noexcept
+        : _transport(sock) {}
+
+    KeptBlocking &
+    transport() noexcept {
+        return _transport;
+    }
+    qb::allocator::pipe<char> &
+    in() noexcept {
+        return _in;
+    }
+    qb::allocator::pipe<char> &
+    out() noexcept {
+        return _out;
+    }
+    [[nodiscard]] std::size_t
+    pendingRead() const noexcept {
+        return _in.size();
+    }
+    [[nodiscard]] std::size_t
+    pendingWrite() const noexcept {
+        return _out.size();
+    }
+    [[nodiscard]] std::size_t
+    max_write_buffer_size() const noexcept {
+        return QB_MAX_WRITE_BUFFER_SIZE;
+    }
+    int
+    read() noexcept {
+        constexpr std::size_t chunk = 64;
+        const int             ret   = _transport.read(_in.allocate_back(chunk), chunk);
+        _in.free_back(chunk - static_cast<std::size_t>(ret > 0 ? ret : 0));
+        return ret;
+    }
+    int
+    write() noexcept {
+        const int ret = _transport.write(_out.begin(), _out.size());
+        if (ret > 0)
+            _out.free_front(static_cast<std::size_t>(ret));
+        return ret;
+    }
+    void
+    flush(std::size_t size) noexcept {
+        _in.free_front(size);
+    }
+    [[nodiscard]] std::size_t
+    held_input() const noexcept {
+        return _transport.reads == 0 ? 6 : 0;
+    }
+    void
+    eof() noexcept {}
+    void
+    close() noexcept {
+        _transport.close();
+    }
+    void
+    on(qb::io::async::event::disconnected &&event) {
+        ++ended;
+        reason = event.reason;
+        error  = event.error_code.value();
+    }
+};
+
+/// Takes what is there as one message.
+template <typename Io>
+class Whole : public qb::io::async::AProtocol<Io> {
+public:
+    explicit Whole(Io &io) noexcept
+        : qb::io::async::AProtocol<Io>(io) {}
+    std::size_t
+    getMessageSize() noexcept final {
+        return this->_io.pendingRead();
+    }
+    void
+    onMessage(std::size_t) noexcept final {}
+    void
+    reset() noexcept final {}
+};
+
+/// Octets wait at the component, and it has some to send before its start and after: neither is read nor written, whatever it
+/// asks before its loop runs, and its end tells the error of the refusal.
+template <template <typename> class Base>
+void
+ends_with_the_refusal(bool with_protocol) {
+    using component       = StartedBlocking<Base>;
+    constexpr bool reads  = requires(component &io) { io.base_io_t::ready_to_read(); };
+    constexpr bool writes = requires(component &io) { io.base_io_t::ready_to_write(); };
+    auto           pair   = make_stream_pair();
+    component      io{pair.probe};
+    if constexpr (reads) {
+        if (with_protocol) {
+            ASSERT_NE(io.template switch_protocol<Whole<component>>(io), nullptr);
+        }
+    }
+    ASSERT_EQ(pair.peer.write("octets", 6), 6);
+    if constexpr (writes)
+        io.publish(std::string("before"));
+    io.start();
+    ASSERT_EQ(io.transport().modes, 1) << "the mode was not asked for: the case proves nothing";
+    if constexpr (writes) {
+        io.publish(std::string("after"));
+        io.ready_to_write();
+    }
+    if constexpr (reads)
+        io.ready_to_read();
+    EXPECT_EQ(io.ended, 0) << "told from start() itself";
+    static_cast<void>(dispatched_over(20)); // the first one ends it
+    EXPECT_EQ(io.transport().reads, 0);
+    EXPECT_EQ(io.transport().writes, 0);
+    EXPECT_EQ(io.ended, 1);
+    EXPECT_EQ(io.reason, 0);
+    EXPECT_EQ(io.error, KeptBlocking::refusal);
+    EXPECT_FALSE(pair.probe.is_open());
+}
+
+} // namespace
+
+TEST_F(AsyncIoBaseTest, AComponentWhoseTransportTheSystemKeepsBlockingEndsWithTheRefusal) {
+    for (const bool with_protocol : {true, false}) {
+        SCOPED_TRACE(with_protocol ? "with a protocol" : "with none yet");
+        {
+            SCOPED_TRACE("input");
+            ends_with_the_refusal<qb::io::async::input>(with_protocol);
+        }
+        {
+            SCOPED_TRACE("output");
+            ends_with_the_refusal<qb::io::async::output>(with_protocol);
+        }
+        {
+            SCOPED_TRACE("io");
+            ends_with_the_refusal<qb::io::async::io>(with_protocol);
+        }
+    }
+}

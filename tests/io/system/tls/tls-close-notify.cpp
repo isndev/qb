@@ -93,6 +93,7 @@
 #include "../../shared/wrapped_tls_socket.h"
 #include "../../shared/close_after_peer_support.h"
 #include "../../shared/coroutine_test_support.h"
+#include "../../shared/socket_modes.h"
 #include "../../shared/ssl_fixtures.h"
 #include "../../shared/tls_wrapping_bio.h"
 #include "../../shared/unix_socket_path.h"
@@ -888,6 +889,7 @@ namespace inject_once {
 int  fail_write           = 0;     ///< The system error the next write fails with, once; 0: none.
 int  fail_read            = 0;     ///< The same for the next read.
 bool refuse_writes        = false; ///< Every write would block, until cleared.
+bool refuse_waits         = false; ///< From `watch()` on, a call on a blocking socket would block, until cleared: counted, not made.
 bool fail_write_silently  = false; ///< The next write fails, once, with no system error set.
 bool fail_read_silently   = false; ///< The same for the next read.
 bool fail_write_in_tls    = false; ///< The next write fails, once, with an error on OpenSSL's queue: SSL_ERROR_SSL.
@@ -907,21 +909,23 @@ void
 PrintTo(attempts const &what, std::ostream *out) {
     *out << what.writes << " write(s), " << what.reads << " read(s), " << what.could_wait << " on a blocking socket";
 }
-attempts                        seen;              ///< Counted from `watch()` on.
-qb::io::tcp::ssl::socket const *watched = nullptr; ///< The socket under the session: Winsock tells the mode of none.
+attempts seen;            ///< Counted from `watch()` on.
+bool     watched = false; ///< Whether it counts.
 
-void
+/// @return Whether the call is not to be made: it could wait, and the case refuses it.
+bool
 count(std::size_t attempts::*call) {
     if (!watched)
-        return;
+        return false;
     ++(seen.*call);
-    seen.could_wait += watched->test_nonblocking() != 1;
+    const bool could_wait = qb::io::test::followed_mode::could_wait();
+    seen.could_wait += could_wait;
+    return could_wait && refuse_waits;
 }
 
 int
 write(BIO *self, BIO *inner, const char *in, int size) {
-    count(&attempts::writes);
-    if (refuse_writes) {
+    if (count(&attempts::writes) || refuse_writes) {
         BIO_set_retry_write(self);
         return -1;
     }
@@ -955,7 +959,10 @@ write(BIO *self, BIO *inner, const char *in, int size) {
 }
 int
 read(BIO *self, BIO *inner, char *out, int size) {
-    count(&attempts::reads);
+    if (count(&attempts::reads)) {
+        BIO_set_retry_read(self);
+        return -1;
+    }
     if (const int error = std::exchange(fail_read, 0)) {
         qb::io::socket::set_last_errno(error);
         return -1;
@@ -982,8 +989,9 @@ void
 watch(qb::io::tcp::ssl::socket const &socket) {
     ASSERT_NO_FATAL_FAILURE(install(socket.ssl_handle(), true));
     ASSERT_NO_FATAL_FAILURE(install(socket.ssl_handle(), false));
+    qb::io::test::followed_mode::follow(socket);
     seen    = {};
-    watched = &socket;
+    watched = true;
 }
 } // namespace inject_once
 
@@ -1092,6 +1100,7 @@ protected:
         inject_once::fail_write           = 0;
         inject_once::fail_read            = 0;
         inject_once::refuse_writes        = false;
+        inject_once::refuse_waits         = false;
         inject_once::fail_write_silently  = false;
         inject_once::fail_read_silently   = false;
         inject_once::fail_write_in_tls    = false;
@@ -1106,7 +1115,7 @@ protected:
 
     void
     TearDown() override {
-        inject_once::watched = nullptr; // the case's socket is gone
+        inject_once::watched = false; // the case's socket is gone
         server.reset();
         tls_listener.close();
         listener.close();
@@ -3301,10 +3310,8 @@ TEST_F(TlsCloseNotify, ASocketWithARecordItCouldNotWriteSendsNoAlert) {
     client.close();
 }
 
-// The same on a BLOCKING socket, where a write waits for room: the close must not. A helper drains the peer after
-// thirty seconds so that a close that did block is reported, not hung. Where a filled socket does not stay full (macOS:
-// kAFilledSocketStaysFull) the alert may find room and the bound alone proves nothing: what keeps the close from
-// waiting -- the socket made non-blocking first -- is asserted on every system.
+// The same on a BLOCKING socket, where a write waits for room: the close must not. It makes the socket non-blocking first,
+// and asks it for one write; one made on a socket still blocking is counted, not made (`refuse_waits`).
 TEST_F(TlsCloseNotify, ABlockingSocketThatCannotTakeTheAlertIsNotWaitedFor) {
     RawContext               context{RawContext::role::server};
     RawPeer                  peer{context, RawContext::role::server};
@@ -3312,32 +3319,16 @@ TEST_F(TlsCloseNotify, ABlockingSocketThatCannotTakeTheAlertIsNotWaitedFor) {
     ASSERT_NO_FATAL_FAILURE(connect_to(peer, client));
     ASSERT_GT(fill(client.native_handle()), 0u);
     ASSERT_EQ(client.set_nonblocking(false), 0);
-
-    std::atomic<bool> closed{false};
-    std::thread       rescue([&] {
-        const auto deadline = steady::now() + kHangBound;
-        while (!closed.load() && steady::now() < deadline)
-            std::this_thread::sleep_for(5ms);
-        char buffer[16384];
-        while (!closed.load()) { // the close is stuck in a write: make room
-            if (qb::io::socket::recv(peer.tcp.native_handle(), buffer, static_cast<int>(sizeof(buffer))) <= 0)
-                std::this_thread::sleep_for(1ms);
-        }
-    });
-    const auto        before = steady::now();
-    static_cast<void>(client.disconnect());
-    const double took = ms_since(before);
-    closed.store(true);
-    rescue.join();
-    EXPECT_LT(took, 15000.0) << "disconnect() waited " << took << " ms for a blocking socket to take the alert";
-    // What keeps it from waiting, whether or not the kernel made room meanwhile (kAFilledSocketStaysFull).
+    ASSERT_NO_FATAL_FAILURE(inject_once::watch(client));
+    inject_once::refuse_waits = true;
+    EXPECT_EQ(client.disconnect(), 0);
+    EXPECT_EQ(inject_once::seen, (inject_once::attempts{.writes = 1}));
     EXPECT_EQ(client.test_nonblocking(), 1) << "disconnect() attempted the alert on a blocking socket";
     client.close();
 }
 
-// An io object that was never started still has the blocking socket its connect left it: its close hands the
-// descriptor to the loop all the same, and must not wait for the alert either (on macOS the alert may find room: the
-// bound is asserted there too, the full socket only where it stays full -- the case above holds the mechanism).
+// An io object that was never started still has the blocking socket its connect left it: its close hands the descriptor to
+// the loop all the same, and must not wait for the alert either.
 TEST_F(TlsCloseNotify, AnObjectNeverStartedIsNotWaitedForEither) {
     RawContext context{RawContext::role::server};
     RawPeer    peer{context, RawContext::role::server};
@@ -3345,25 +3336,84 @@ TEST_F(TlsCloseNotify, AnObjectNeverStartedIsNotWaitedForEither) {
     ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
     ASSERT_GT(fill(client.transport().native_handle()), 0u);
     ASSERT_EQ(client.transport().set_nonblocking(false), 0);
-
-    std::atomic<bool> closed{false};
-    std::thread       rescue([&] {
-        const auto deadline = steady::now() + kHangBound;
-        while (!closed.load() && steady::now() < deadline)
-            std::this_thread::sleep_for(5ms);
-        char buffer[16384];
-        while (!closed.load()) { // the close is stuck in a write: make room
-            if (qb::io::socket::recv(peer.tcp.native_handle(), buffer, static_cast<int>(sizeof(buffer))) <= 0)
-                std::this_thread::sleep_for(1ms);
-        }
-    });
-    const auto        before = steady::now();
+    ASSERT_NO_FATAL_FAILURE(inject_once::watch(client.transport()));
+    inject_once::refuse_waits = true;
     client.drop_now();
-    const double took = ms_since(before);
-    closed.store(true);
-    rescue.join();
-    EXPECT_LT(took, 15000.0) << "the close waited " << took << " ms for a blocking socket to take the alert";
+    EXPECT_EQ(inject_once::seen, (inject_once::attempts{.writes = 1}));
     EXPECT_EQ(client.disconnected_events, 1u);
+    EXPECT_FALSE(client.transport().is_open());
+}
+
+// Where the system refuses to make the socket non-blocking, nothing is written: the end of the session is recorded, as a
+// quiet one's is, and the peer reads the end of the connection with no close_notify.
+TEST_F(TlsCloseNotify, ASocketTheSystemKeepsBlockingIsClosedWithNothingWritten) {
+    const struct {
+        const char *what;
+        bool        object;
+    } closes[] = {{"disconnect() alone", false}, {"the close of an object never started", true}};
+    for (auto const &close : closes) {
+        SCOPED_TRACE(close.what);
+        inject_once::watched = false;
+        RawContext context{RawContext::role::server};
+        RawPeer    peer{context, RawContext::role::server};
+        TlsClient  client;
+        auto      &socket = client.transport();
+        ASSERT_NO_FATAL_FAILURE(connect_to(peer, socket));
+        ASSERT_NO_FATAL_FAILURE(settle(peer, socket));
+        ASSERT_EQ(socket.set_nonblocking(false), 0);
+        ASSERT_NO_FATAL_FAILURE(inject_once::watch(socket));
+        inject_once::refuse_waits = true;
+        ERR_clear_error();
+        // The session object lives past the close: what is recorded in it is read there.
+        SSL *const ssl = socket.ssl_handle();
+        ASSERT_EQ(SSL_up_ref(ssl), 1);
+        const std::unique_ptr<SSL, decltype(&SSL_free)> held{ssl, &SSL_free};
+        int                                             asked = 0;
+        {
+            const qb::io::test::modes_kept kept;
+            if (close.object)
+                client.drop_now();
+            else
+                EXPECT_EQ(socket.disconnect(), 0);
+            asked = kept.asked;
+        }
+        EXPECT_GT(asked, 0) << "the mode was not asked for: the case proves nothing";
+        EXPECT_EQ(inject_once::seen, inject_once::attempts{});
+        EXPECT_NE(SSL_get_shutdown(ssl) & SSL_SENT_SHUTDOWN, 0) << "the end of the session was not recorded";
+        EXPECT_EQ(ERR_peek_error(), 0u);
+        EXPECT_EQ(client.disconnected_events, close.object ? 1u : 0u);
+        socket.close();
+        const TlsEnd end = peer.read_to_end();
+        note("a socket the system keeps blocking, closed", end);
+        EXPECT_TRUE(end.unexpected_eof()) << "the peer read an alert: " << end.text();
+    }
+}
+
+// ...and an object started on such a socket neither reads nor writes it, whatever it publishes: its end tells the error of
+// the refusal.
+TEST_F(TlsCloseNotify, AnObjectStartedOnASocketTheSystemKeepsBlockingEndsWithTheRefusal) {
+    RawContext context{RawContext::role::server};
+    RawPeer    peer{context, RawContext::role::server};
+    TlsClient  client;
+    ASSERT_NO_FATAL_FAILURE(connect_to(peer, client.transport()));
+    ASSERT_NO_FATAL_FAILURE(settle(peer, client.transport()));
+    ASSERT_EQ(client.transport().set_nonblocking(false), 0);
+    ASSERT_TRUE(peer.write("a line\n"));
+    ASSERT_NO_FATAL_FAILURE(inject_once::watch(client.transport()));
+    inject_once::refuse_waits = true;
+    {
+        const qb::io::test::modes_kept kept;
+        client.publish(std::string("before"));
+        client.start();
+        client.publish(std::string("after"));
+        EXPECT_EQ(client.disconnected_events, 0u) << "told from start() itself";
+        pump(20ms);
+        EXPECT_GT(kept.asked, 0) << "the mode was not asked for: the case proves nothing";
+    }
+    EXPECT_EQ(inject_once::seen, inject_once::attempts{});
+    EXPECT_EQ(client.disconnected_events, 1u);
+    EXPECT_EQ(client.reason, 0);
+    EXPECT_EQ(client.system_error, qb::io::test::modes_kept::refusal);
     EXPECT_FALSE(client.transport().is_open());
 }
 

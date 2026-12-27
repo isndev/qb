@@ -1300,13 +1300,13 @@ policy.
   nothing would tell it its end.
 
 - **A client whose TLS handshake a server refuses can read why, whatever it was sending (Huly QB-1414).** The server
-  writes its alert, then shuts its sending side alone and drops what the client had sent. An io object gives the
-  descriptor to its loop, as for a connection it ends itself: the loop closes it at the client's EOF, at the end of
-  `linger()` (2 s by default) or past about 16 MiB, and a `linger()` of zero closes at once. The session is released at
-  once. A refused client that stays connected holds a descriptor until then, and counts among the 64 closing sockets of
-  the loop. A socket that you drive yourself waits for nothing: `close()` it after the failed `connected()` or
-  `handshake_status()`. The connection was reset when the client had more to send, and on Windows the alert was lost
-  with it.
+  writes its alert, then shuts its sending side alone and drops what the client sent. An io object gives the
+  descriptor to its loop, which closes it at the client's EOF, at the end of `linger()` (2 s by default) or past about
+  16 MiB; a `linger()` of zero closes at once. The session is released at once. Until then a refused client that stays
+  connected counts among the 64 closing sockets of the loop. A socket you drive yourself waits for nothing:
+  `close()` it after the failed `connected()` or `handshake_status()`. The connection was reset when the client had more
+  to send, on Windows without the alert. A socket the system refuses to make non-blocking is neither read nor
+  written: an io object started on it ends with that error.
 
 - **A server can read why its client refused it, and either side why the other ended an established connection (Huly
   QB-1426).** A client that refuses the server's certificate, and a side that finds a TLS error after the handshake,

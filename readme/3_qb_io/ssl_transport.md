@@ -416,10 +416,10 @@ Key behaviors verified in the header:
   (`SSL_R_UNEXPECTED_EOF_WHILE_READING`). `disconnect()` writes the alert, then shuts the TCP
   connection down; until 3.4 it sent none, and every connection qb ended read as cut short. It is
   OpenSSL's fast shutdown: `SSL_shutdown()` is called once, the peer's own alert is never waited
-  for, and `disconnect()` makes the socket non-blocking for the write and leaves it so — one that
-  cannot take the alert now is closed without it. No alert is sent before the handshake completed,
-  after a fatal TLS error, after a reset `read()` or `write()` met, while OpenSSL still holds a
-  record it could not write whole, on a stream marked cut (`mark_cut()`, below), on an `SSL` handle
+  for, and `disconnect()` makes the socket non-blocking for the write and leaves it so — one that cannot
+  take the alert now, or that the system keeps blocking, is closed without it. No alert is sent before the
+  handshake completed, after a fatal TLS error, after a reset `read()` or `write()` met, while OpenSSL still
+  holds a record it could not write whole, on a stream marked cut (`mark_cut()`, below), on an `SSL` handle
   in OpenSSL's own quiet-shutdown mode, or after `quiet_shutdown()`, which ends the session without
   one — for a stream that is cut rather than ended. `close_notify()` sends the alert alone, for a socket you half-close yourself, and leaves
   its blocking mode as it is; after it nothing more can be written: `write()` fails. qb-io knows

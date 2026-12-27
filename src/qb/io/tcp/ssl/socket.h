@@ -511,7 +511,7 @@ class QB_API socket : public tcp::socket {
     enum class session_end {
         quiet,  ///< No alert: `quiet_shutdown()`, and an `SSL` object about to be freed.
         notify, ///< The alert, on the socket as it is: `close_notify()`.
-        closing ///< The alert, the socket made non-blocking first: `disconnect()`, which closes the connection for good.
+        closing ///< The alert, the socket made non-blocking first, or none: `disconnect()`, which closes the connection for good.
     };
 
     /**
@@ -944,9 +944,10 @@ public:
      *          connection down in both directions, so the peer reads everything written, the alert, then EOF. Until
      *          3.4 no alert was sent and an OpenSSL 3 peer read every connection qb ended as cut short
      *          (`SSL_R_UNEXPECTED_EOF_WHILE_READING`, Huly QB-1270). It never blocks: a socket still in blocking
-     *          mode is made non-blocking for the alert and left so -- the connection is over. `stream::close()` and
-     *          the destructor of every TLS stream call it, after `quiet_shutdown()` when they drop output still
-     *          queued; call `quiet_shutdown()` first yourself to close without the alert. On macOS the FIN leaves
+     *          mode is made non-blocking for the alert and left so -- the connection is over --, and the alert is not
+     *          written where the system refuses to make it so (Huly QB-1414). `stream::close()` and the destructor
+     *          of every TLS stream call it, after `quiet_shutdown()` when they drop output still queued; call
+     *          `quiet_shutdown()` first yourself to close without the alert. On macOS the FIN leaves
      *          after the peer's own too: XNU refuses a shutdown of both directions once its receiving side is shut,
      *          and `qb::io::socket::shutdown()` then shuts the sending side alone (3.4, Huly QB-1270).
      *          With input left unread this TCP shutdown is a reset on Windows, which destroys what the peer has

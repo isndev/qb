@@ -101,6 +101,7 @@
 #include "qb_test_private_member.h"
 #include "../../shared/coroutine_test_support.h"
 #include "../../shared/loop_kill.h"
+#include "../../shared/socket_modes.h"
 
 #include "../../shared/own_log.h" // what a settlement says (Huly QB-1283)
 #include "../../shared/quic_test_doubles.h"
@@ -651,6 +652,33 @@ struct EveryEvent : endpoint {
     }
 };
 } // namespace quic_adapter_kept_close_test
+
+/**
+ * @test An endpoint whose socket the system keeps blocking does not start
+ * @brief Huly QB-1414: its loop's read could wait. listen() and connect() answer false, as for a socket that cannot be bound,
+ *        with the error of the refusal; the backend is not started, and the next start is made as the first.
+ */
+TEST(QuicAdapterEndpoint, AnEndpointWhoseSocketTheSystemKeepsBlockingDoesNotStart) {
+    for (const bool serves : {true, false}) {
+        SCOPED_TRACE(serves ? "listen()" : "connect()");
+        FakeQuicBackend              *raw = nullptr;
+        qb::io::async::quic::endpoint endpoint{make_fake(raw)};
+        const auto                    start = [&] {
+            return serves ? endpoint.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", "") : endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"});
+        };
+        {
+            const qb::io::test::modes_kept kept;
+            EXPECT_FALSE(start());
+            EXPECT_EQ(qb::io::socket::get_last_errno(), kept.refusal);
+            EXPECT_EQ(kept.asked, 1);
+        }
+        EXPECT_FALSE(endpoint.is_open());
+        EXPECT_EQ(raw->start_server_calls + raw->start_client_calls, 0);
+        EXPECT_TRUE(start());
+        EXPECT_TRUE(endpoint.is_open());
+        EXPECT_EQ(raw->start_server_calls + raw->start_client_calls, 1);
+    }
+}
 
 /**
  * @test A batch fetched once the endpoint's own close() closed it tells the closes it carries, and nothing else

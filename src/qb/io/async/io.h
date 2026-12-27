@@ -198,6 +198,30 @@ concept serves_every_peer = resets_input_per_read<T> || requires { requires comp
 template <typename T>
 inline constexpr after_throw after_throw_of = serves_every_peer<T> ? after_throw::goes_on : after_throw::ends;
 
+/// Makes non-blocking the transport of a component that starts. @return false when the system refuses: a read or a write of
+/// it could wait. A `set_nonblocking()` that answers no `int` -- a file's, a program's own -- refuses nothing.
+template <typename Transport>
+[[nodiscard]] QB_GNU_ALWAYS_INLINE bool
+made_nonblocking(Transport &transport) noexcept {
+    if constexpr (std::is_same_v<decltype(transport.set_nonblocking(true)), int>)
+        return transport.set_nonblocking(true) == 0;
+    else {
+        static_cast<void>(transport.set_nonblocking(true));
+        return true;
+    }
+}
+
+/// The start of a component whose transport the system keeps blocking (Huly QB-1414): nothing is read or written, and its
+/// loop's next dispatch ends the component as a socket error does, with the error of the refusal. The watcher is stopped,
+/// both ways in its mask: what asks for a read or a write before that dispatch starts nothing.
+QB_NOINLINE QB_COLD inline void
+end_refused_start(event::io &watcher, int &system_error) noexcept {
+    system_error = qb::io::socket::get_last_errno();
+    watcher.stop();
+    watcher.set(EV_READ | EV_WRITE);
+    detail::feed_own_watcher(watcher, EV_ERROR);
+}
+
 /// Cuts the datagram a datagram component's transport was building (Huly QB-1284), as a refused append
 /// cuts one; nothing for any other component. Declared here for `drop_datagram_on_handler_exception()`, defined with
 /// `output_access` below, which reaches the transport's own member.
@@ -2581,6 +2605,8 @@ public:
      * @details Sets the component's transport to non-blocking mode
      *          and starts the `event::io` watcher to listen for read events (`EV_READ`).
      *          Resets any previous disconnection reason (`_reason = 0`) and system error (`_system_error = 0`).
+     *          Where the system refuses that mode nothing is read or written, and the loop's next dispatch ends the component
+     *          with the error of the refusal (Huly QB-1414).
      *
      * @note **Usage:** This method should be called after setting up the transport (e.g., after `connect()` or `accept()`)
      *       and optionally setting a protocol via `switch_protocol()`. Once started, the component will automatically
@@ -2638,7 +2664,8 @@ public:
         _is_disposed  = detail::started_again<detail::component_t<_Derived>::has_server>(_is_disposed);
         _reason       = 0;
         _system_error = 0;
-        detail::component_of(Derived).transport().set_nonblocking(true);
+        if (!detail::made_nonblocking(detail::component_of(Derived).transport())) [[unlikely]]
+            return detail::end_refused_start(this->_async_event, _system_error);
         _nonblocking = true; // what the end of its transport knows (detail::end_transport): no second call
         this->_async_event.start(handle, read_events());
         if constexpr (detail::holds_input<decltype(qb_input_holder())>) {
@@ -3342,10 +3369,8 @@ private:
         if (_reason || !_protocol->ok()) {
             // Protocol error — or no protocol at all (the NoProtocol sentinel reads ok() == false) — where no reason was
             // given; one that was -- by disconnect(), by a handler's exception -- stands (Huly QB-1394).
-            if (!_reason) {
-                _system_error = 0;  // Protocol error, not system error
-                _reason       = -1; // Use reason code -1 for protocol errors (reserved for qb-io)
-            }
+            if (!_reason && _system_error == 0) // an error set before any dispatch is a refused start's (detail::end_refused_start)
+                _reason = -1;                   // Use reason code -1 for protocol errors (reserved for qb-io)
             goto error;
         }
 
@@ -3419,8 +3444,8 @@ private:
         // No Windows would-block exemption (Huly QB-294): a genuine would-block goes to `dispatched:` on not_recv_error();
         // a read that failed reports its own error (EBADF for a descriptor closed behind the object), a watcher its
         // loop killed what set_killed_error() set, every other path a reason -- a WSAEWOULDBLOCK here is a stale one.
-        if (!_reason || detail::killed_by_its_loop(this->_async_event._revents)) // a kill under a reason: refused all the same
-            _system_error = _reason && _system_error == 0 ? detail::set_killed_error_of(Derived) : qb::io::socket::get_last_errno();
+        if (_system_error == 0 && (!_reason || detail::killed_by_its_loop(this->_async_event._revents))) // a kill under a reason: refused too
+            _system_error = _reason ? detail::set_killed_error_of(Derived) : qb::io::socket::get_last_errno();
         dispose();
     }
 
@@ -3820,6 +3845,8 @@ public:
      * @details Sets the component's transport to non-blocking mode
      *          and starts the `event::io` watcher to listen for write events (`EV_WRITE`).
      *          Resets any previous disconnection reason (`_reason = 0`) and system error (`_system_error = 0`).
+     *          Where the system refuses that mode nothing is read or written, and the loop's next dispatch ends the component
+     *          with the error of the refusal (Huly QB-1414).
      *
      * @note **Usage:** This method should be called after setting up the transport (e.g., after `connect()` or `accept()`).
      *       Once started, the component will automatically write buffered data (added via `publish()` or `operator<<`)
@@ -3862,7 +3889,8 @@ public:
         write_pass_asked();
         if constexpr (detail::answers_what_it_took<_Derived>)
             detail::output_access::seal(Derived); // what was built before this start leaves alone (Huly QB-1284)
-        detail::component_of(Derived).transport().set_nonblocking(true);
+        if (!detail::made_nonblocking(detail::component_of(Derived).transport())) [[unlikely]]
+            return detail::end_refused_start(this->_async_event, _system_error);
         _nonblocking = true; // what the end of its transport knows (detail::end_transport): no second call
         this->_async_event.start(detail::component_of(Derived).transport().native_handle(), EV_WRITE);
         if constexpr (detail::asks_write_passes<_Derived>) {
@@ -4413,8 +4441,8 @@ private:
         // not_send_error(), against the same last error; a write that failed reports its own error, a watcher its
         // loop killed what set_killed_error() set, every other path a reason -- a WSAEWOULDBLOCK seen here could only
         // be a stale one, and honouring it left the component undisposed.
-        if (!_reason || detail::killed_by_its_loop(this->_async_event._revents)) // a kill under a reason: its error too
-            _system_error = _reason && _system_error == 0 ? detail::set_killed_error_of(Derived) : qb::io::socket::get_last_errno();
+        if (_system_error == 0 && (!_reason || detail::killed_by_its_loop(this->_async_event._revents))) // a kill under a reason: its error too
+            _system_error = _reason ? detail::set_killed_error_of(Derived) : qb::io::socket::get_last_errno();
         dispose();
     }
 
@@ -5399,6 +5427,8 @@ public:
      *          Resets any previous disconnection reason (`_reason = 0`) and system error (`_system_error = 0`).
      *          Write events (`EV_WRITE`) are automatically enabled when data is published via `publish()` or `operator<<`
      *          -- and at once when `out()` already holds data published before `start()` (Huly QB-202).
+     *          Where the system refuses that mode nothing is read or written, and the loop's next dispatch ends the component
+     *          with the error of the refusal (Huly QB-1414).
      *
      * @note **Usage:** This method should be called after setting up the transport (e.g., after `connect()` or `accept()`)
      *       and optionally setting a protocol via `switch_protocol()`. Once started, the component will automatically
@@ -5484,7 +5514,8 @@ public:
             _tls_arm = false; // an empty arm a stop() dropped, as it drops the watcher's writability
         if constexpr (detail::answers_what_it_took<_Derived>)
             detail::output_access::seal(Derived); // what was built before this start leaves alone (Huly QB-1284)
-        detail::component_of(Derived).transport().set_nonblocking(true);
+        if (!detail::made_nonblocking(detail::component_of(Derived).transport())) [[unlikely]]
+            return detail::end_refused_start(this->_async_event, _system_error);
         _nonblocking = true; // what the end of its transport knows (detail::end_transport): no second call
         // What was published before start() leaves now (Huly QB-202): publish() asked for EV_WRITE on
         // a stopped watcher, and arming EV_READ alone overwrote it -- a command a reconnecting client
@@ -6993,7 +7024,8 @@ private:
         if (!detail::killed_by_its_loop(event._revents)) [[likely]]
             return;
     killed:
-        _system_error = detail::set_killed_error_of(Derived);
+        if (_system_error == 0) // else a start() the system refused (detail::end_refused_start)
+            _system_error = detail::set_killed_error_of(Derived);
         goto error;
     unserved:
         // Nothing was read or written: the not-ok path, the one place a lingering close is served -- the ok

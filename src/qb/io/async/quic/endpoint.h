@@ -875,11 +875,18 @@ private:
      *          first datagram at once (EACCES, WSAEACCES), and the endpoint delivers that close inside its own connect(),
      *          as for any address it cannot reach. A server never picks a destination -- it answers the address a
      *          datagram came from --: turned off there too, it can never answer one with a broadcast.
+     * @return false when the system refuses to make it non-blocking: a read of it could wait, and it is closed (Huly QB-1414).
      */
-    void
+    [[nodiscard]] bool
     configure_socket() {
-        _socket.set_nonblocking(true);
+        if (_socket.set_nonblocking(true) != 0) [[unlikely]] {
+            const int refusal = qb::io::socket::get_last_errno();
+            let_go(its_socket::failed);
+            qb::io::socket::set_last_errno(refusal); // the close left its own
+            return false;
+        }
         static_cast<void>(_socket.set_broadcast(false));
+        return true;
     }
 
 protected:
@@ -2368,15 +2375,16 @@ private:
         }
     }
 
-    /// The start of `listen()`, once what the close left was settled: false when the socket cannot be bound; what the
-    /// backend's start throws goes on, nothing left bound.
+    /// The start of `listen()`, once what the close left was settled: false when the socket cannot be bound or made
+    /// non-blocking; what the backend's start throws goes on, nothing left bound.
     bool
     start_listening(qb::io::uri const &bind_uri, std::filesystem::path const &cert_file, std::filesystem::path const &key_file,
                     std::vector<std::string> const &alpn_protocols) {
         ensure_backend();
         if (_socket.bind(bind_uri) != 0)
             return false;
-        configure_socket();
+        if (!configure_socket()) [[unlikely]]
+            return false;
         _local_endpoint = _socket.local_endpoint();
         qb::io::quic::tls_config tls;
         tls.certificate_file = cert_file;
@@ -2407,7 +2415,7 @@ private:
     }
 
     /// The start of `connect()`, once what the close left was settled: false when the address does not resolve or the
-    /// socket cannot be bound; what the backend's start throws goes on, nothing left bound.
+    /// socket cannot be bound or made non-blocking; what the backend's start throws goes on, nothing left bound.
     bool
     start_connecting(qb::io::uri const &remote_uri, qb::io::quic::tls_config tls, std::vector<std::string> const &alpn_protocols) {
         ensure_backend();
@@ -2422,7 +2430,8 @@ private:
         bind_any.as_in(remote.af() == AF_INET ? "0.0.0.0" : "::", 0);
         if (_socket.bind(bind_any) != 0)
             return false;
-        configure_socket();
+        if (!configure_socket()) [[unlikely]]
+            return false;
         _local_endpoint = _socket.local_endpoint();
         if (tls.server_name.empty())
             tls.server_name.assign(remote_uri.host());

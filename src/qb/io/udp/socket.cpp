@@ -294,9 +294,8 @@ socket::read_timeout(void *dest, std::size_t len, qb::io::endpoint &peer, const 
 
     // Set temporary non-blocking mode
     bool was_blocking = (test_nonblocking() == 0);
-    if (was_blocking) {
-        set_nonblocking(true);
-    }
+    if (was_blocking && set_nonblocking(true) != 0)
+        return -1; // the read could wait
 
     // Wait for data availability
     int result = handle_read_ready(timeout);
@@ -327,9 +326,8 @@ socket::try_read(void *dest, std::size_t len, qb::io::endpoint &peer) const noex
 
     // Set temporary non-blocking mode
     bool was_blocking = (test_nonblocking() == 0);
-    if (was_blocking) {
-        set_nonblocking(true);
-    }
+    if (was_blocking && set_nonblocking(true) != 0)
+        return -1; // the read could wait
 
     // Try to read without waiting
     int result = recvfrom(dest, clamp_io_len(len), peer);

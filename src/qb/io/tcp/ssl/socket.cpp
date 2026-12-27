@@ -1395,14 +1395,14 @@ socket::end_session_(session_end how) noexcept {
     // before it closes its sending direction (RFC 8446 6.1), and OpenSSL's state is the judge of what the peer did --
     // its close_notify read leaves the session open for ours; its bare EOF or a fatal alert stopped above, and a reset
     // read() or write() met recorded this side's end then (SSL_ERROR_SYSCALL: no SSL_shutdown() may follow it).
-    if (how == session_end::quiet || _stream_cut || !is_open() || static_cast<::socket_type>(SSL_get_wfd(ssl)) != native_handle()) {
+    // A close never blocks: a socket still in blocking mode would wait for room in a full send buffer. It is made
+    // non-blocking first, and left so: the connection is over; where the system refuses, the alert is not written.
+    // close_notify() alone leaves the mode to its caller, who may go on reading.
+    if (how == session_end::quiet || _stream_cut || !is_open() || static_cast<::socket_type>(SSL_get_wfd(ssl)) != native_handle()
+        || (how == session_end::closing && test_nonblocking() != 1 && set_nonblocking(true) != 0)) {
         SSL_set_shutdown(ssl, state | SSL_SENT_SHUTDOWN);
         return false;
     }
-    // A close never blocks: a socket still in blocking mode would wait for room in a full send buffer. Left so: the
-    // connection is over. close_notify() alone leaves the mode to its caller, who may go on reading.
-    if (how == session_end::closing && test_nonblocking() != 1)
-        static_cast<void>(set_nonblocking(true));
     // In OpenSSL's own quiet-shutdown mode (the application's, on its handle or its context) SSL_shutdown() records
     // both ends and writes nothing.
     const bool silent = SSL_get_quiet_shutdown(ssl) != 0;

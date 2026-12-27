@@ -463,7 +463,8 @@ end_transport(Transport &transport, bool ended_by_peer, [[maybe_unused]] bool co
             if constexpr (tls_transport<Transport>) {
                 if (complete) {
                     nonblocking = nonblocking || qb::io::socket::set_nonblocking(handle, true) == 0; // the closer knows it too
-                    static_cast<void>(qb::detail::tls_part(transport).close_notify());
+                    if (nonblocking) // else nothing is written: disconnect(), below, records the end of the session
+                        static_cast<void>(qb::detail::tls_part(transport).close_notify());
                 }
             }
             // The transport lets go of the descriptor first (a TLS socket detaches its SSL object from it there),
