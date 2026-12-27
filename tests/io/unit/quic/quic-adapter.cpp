@@ -9457,6 +9457,13 @@ TEST(QuicAdapterEndpoint, AStartWhoseNoticeTakesTheGivenBackendAwayMakesItsOwn) 
     client.close();
     client.set_backend(make_fake(raw));
     client.takes = true;
+    if (!qb::io::quic::available()) { // a build without the native backend has none to make: the start throws
+        EXPECT_THROW(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}), std::runtime_error);
+        EXPECT_FALSE(client.takes) << "the start told no notice: the case proves nothing";
+        EXPECT_EQ(client.backend(), nullptr);
+        EXPECT_FALSE(client.is_open());
+        return;
+    }
     EXPECT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
     EXPECT_FALSE(client.takes) << "the start told no notice: the case proves nothing";
     EXPECT_NE(client.backend(), nullptr);
