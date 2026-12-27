@@ -841,7 +841,7 @@ Callbacks given by name are copied in the three modules, where some calls kept a
 
 **qbm-http, what stops a build**
 
-- A structured binding of `event::disconnected`, `ws::CloseResult`, `RedirectOptions` or `Http2GoAwayEvent` names every member.
+- A structured binding of `event::disconnected`, `ws::CloseResult`, `RedirectOptions` or `Http2GoAwayEvent`, of the `RequestContext` of a client, or of the `BatchRequestContext` of an HTTP/2 or HTTP/3 client, names every member.
 - A `switch` on `PushPromiseFailureReason` that names every case has one more, `PEER_HEADER_LIST_SIZE_EXCEEDED`.
 - `HeaderValidator::validate_request_pseudo_headers()` is gone. `qbm::llhttp` is no longer installed: the parser is inside qbm-http.
 
