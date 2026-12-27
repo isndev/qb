@@ -701,7 +701,8 @@ struct alignas(128) Index128 {
     }
 };
 
-/// Ranges of two values each, all made before the first is read.
+/// Ranges of two values each, all made before the first is read. Each is read into an accumulator aligned as its values, so
+/// that reduce()'s own frame is aligned for the value it holds: collect()'s, whose promise holds a vector, is not.
 task<Observed128>
 consume_ranges128(int const ranges) {
     Observed128                         o;
@@ -712,8 +713,10 @@ consume_ranges128(int const ranges) {
         between.push_back(std::make_unique<std::uint64_t>(i));
     }
     for (auto &range : made)
-        for (auto const &index : co_await range.collect())
-            o.values.push_back(index.value);
+        o = co_await range.reduce(std::move(o), [](Observed128 acc, Index128 const &index) {
+            acc.values.push_back(index.value);
+            return acc;
+        });
     co_return o;
 }
 #endif
