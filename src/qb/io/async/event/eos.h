@@ -37,8 +37,8 @@ namespace qb::io::async::event {
  * It signifies that all data previously queued for sending via `publish()` or `operator<<`
  * has been flushed to the underlying transport.
  *
- * It also answers an empty arm: `ready_to_write()`, or `publish()` with no operand, while nothing is
- * queued makes the next write pass find nothing to send and report `eos` -- on every transport, TLS
+ * It also answers an empty arm: `ready_to_write()` -- on a stream, `publish()` with no operand too; on a datagram
+ * transport that one begins an empty datagram -- while nothing is queued makes the next write pass report `eos`, TLS
  * included, since the stream hands no transport an empty write (3.4, Huly QB-1176). The `start()` of an
  * `output<>` is such a pass: over TLS, when the socket has no room for the handshake flight it sends, its
  * `eos` comes once that flight has left. The later steps of that handshake, which the peer's messages ask

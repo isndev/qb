@@ -319,7 +319,7 @@ Key behaviors verified in the header:
   it, OpenSSL's first queued error, the cause, in `qb::io::ssl::openssl_category()` ("qb.ssl"). In
   "qb.ssl.stream", the scoped enumeration `qb::io::ssl::error`: a stream that ended without the
   peer's `close_notify`, `stream_truncated` (OpenSSL 3's "unexpected eof while reading"); an
-  `SSL_ERROR_SYSCALL` with no system error set, what OpenSSL queued, or `unspecified_system_error`;
+  `SSL_ERROR_SYSCALL` with no system error set, or an `SSL_ERROR_SSL`, with nothing queued, `unspecified_system_error`;
   an answer of `SSL_get_error()` qb does not handle — a call OpenSSL suspended for a callback qb
   never resumes, in the handshake, a read or a write —, `unexpected_result`; and a handshake the
   peer ended properly before it completed — its `close_notify`, or its FIN where the application

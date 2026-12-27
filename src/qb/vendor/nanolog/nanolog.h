@@ -48,8 +48,8 @@ enum class LogLevel : uint8_t { DEBUG, VERBOSE, INFO, WARN, CRIT };
 inline constexpr LogLevel log_level_debug = LogLevel::DEBUG;
 #pragma pop_macro("DEBUG")
 
-// qb fork (Huly QB-1283): a log statement throws nothing of its own and never waits for memory. A record is built in place
-// and pushed without a throw: a field the record cannot hold (memory exhausted) or format (its operator<< threw a
+// qb fork (Huly QB-1283): a log statement throws nothing of its own and never waits for refused memory. A record is built
+// in place and pushed without a throw: a field the record cannot hold (memory exhausted) or format (its operator<< threw a
 // std::exception, or left its stream failed) CUTS the line there -- no later field is recorded, and the line ends with what
 // cut it (see stringify()) --, and a line the queue cannot take is dropped, counted, and the count written when it can take
 // one again (see GuaranteedLogger). The evaluation of a field's own expression -- the caller's code -- throws out of the

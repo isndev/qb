@@ -142,8 +142,8 @@ select_poll(EV_P_ ev_tstamp timeout) {
         EV_TV_SET(tv, timeout);
 
         /* qev (Huly QB-1246): no fd was ever watched -- the four vectors are still null and their size is 0. memcpy's
-         * pointers must be valid even for a size of 0 (the undefined-behaviour sanitizer stopped every program at
-         * its first pass on this backend); select() below takes the null sets with nfds 0, a plain timed wait. */
+         * pointers must be valid even for a size of 0 (the undefined-behaviour sanitizer reports the first pass that
+         * waits with no fd on this backend); select() below takes the null sets with nfds 0, a plain timed wait. */
         if (ecb_expect_true(fd_setsize)) {
             memcpy(vec_ro, vec_ri, fd_setsize);
             memcpy(vec_wo, vec_wi, fd_setsize);

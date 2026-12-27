@@ -1400,8 +1400,8 @@ public:
         // A frame still registered as suspended after the cascade is NOT this scheduler's: the
         // root of its chain is a task<T> driven by hand -- never spawned -- and that task destroys
         // it. This pass used to destroy such a frame too, so the task destroyed it a second time
-        // when it went out of scope (Huly QB-1220: a hand-driven `sleep()`, `recv_for()` or
-        // `send_for()` kept across `listener::reset_coro_scheduler()`). It is dropped from the
+        // when it went out of scope (Huly QB-1220: a hand-driven `sleep()` or socket wait kept
+        // across `listener::reset_coro_scheduler()`). It is dropped from the
         // bookkeeping instead (as is a destroyed root's own registration, if its awaiter left one),
         // unreported: the frame is its task's. Its awaiter reaches the scheduler it registered with
         // while that one lives, else the CURRENT one (`registration_scheduler()`), never one that is

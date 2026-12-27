@@ -60,11 +60,8 @@ link names. Three overlaps with an upstream libev used to exist; all three are c
 
 **Link names — no longer shared (Huly QB-1139).** qb's copy used to export libev's own names, so a
 program that also linked a real libev, or a library that bundles one, held two definitions of
-`ev_run`, `ev_loop_new` and every other exported name, and the link line chose between them.
-Measured on ld64 against a stand-in: the foreign archive first on the line made qb's loop call the
-foreign `ev_loop_new` ("libev event loop cannot be initialized"), behind a `duplicate symbol` warning
-and a linker exit of 0; GNU ld and MSVC refuse the second definition. A real libev's `struct ev_loop`
-is not qev's, so where such a link went through, the first `ev_run` corrupted memory. The embedded
+`ev_run`, `ev_loop_new` and every other exported name: the link failed, or one copy ran for both. A
+real libev's `struct ev_loop` is not qev's, so there the first `ev_run` corrupted memory. The embedded
 copy now links as `qb_` + libev's name (above), and the rule for a program that uses both follows:
 a translation unit that includes qb speaks qb's loop — there `ev_run` names `qb_ev_run` — and one that
 includes nothing of qb's reaches the other libev. `qb-io-test-unit-embedded-loop-prefix` links such a

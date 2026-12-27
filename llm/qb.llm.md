@@ -549,14 +549,14 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   written by the transport's pipe: a `pipe<char>` goes in at any position. An application's free `operator<<` TEMPLATE
   for its type (`template <class S> S &operator<<(S &, T const &)`, found by ADL) serves a datagram object again: a
   const operand after the first of a chain -- 3.3.0's octets, in the expression's one datagram --, an operand of
-  `publish()` and one chained to what `publish()` returned (both ambiguous in 3.3.0) are given the DATAGRAM being
+  `publish()` and one chained to what `publish()` returned are given the DATAGRAM being
   built for their stream, and what the operator writes there, one chain or several statements, goes into that one
   datagram (the builder's own `<<` is a member of a base of it: the application's template is the better match for it,
   as it is for the object). A const operand that comes FIRST on the object, `*this << x`, is given the object, as in
   3.3.0: written `return s << a << b;` its chain is one datagram, as it was (what the chain returns converts to the
   object), and written as statements it publishes one datagram a statement. A NON-const operand or an rvalue for a
-  template that takes `T const &` is not portable: first on the object it is ambiguous, as on a stream object; to
-  `publish()`, which 3.3.0 did not compile, clang refuses it as ambiguous and g++ takes the template. Pass it const,
+  template that takes `T const &` is not portable: first on the object, clang, clang-cl and MSVC refuse it as
+  ambiguous and g++ takes it with a warning; to `publish()`, clang refuses it and g++ takes it. Pass it const,
   or give T a `qb::allocator::pipe<char>::put<T>` specialization (qb's own hook, `qb::json`'s: every position, every
   compiler), or format it first. That put
   appends to the pipe it is given and must not TOUCH the object it is put into -- no publish to it, no raw `out()`
@@ -956,7 +956,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   returns (16-aligned by default; MSVC realigns). `task<T>` and `async_generator<T>` take the cache-line-aligned blocks
   of `detail::CoroutineFrameAllocator` (`QB_CORO_PROMISE_POOLED_NEW_DELETE()`), `generator<T>` an `operator new` that
   realigns an ordinary block (since 3.4 for the generators), so a `qb::Event` in their promise or held across a
-  suspension is aligned (`kAlign`); past it the promise still is (`allocate_realigned`, 3.4), a frame local aligned past its promise not. A coroutine type of your own
+  suspension is aligned (`kAlign`); past it the promise still is (`allocate_realigned`, 3.4), a frame local aligned past both the cache line and its promise is not. A coroutine type of your own
   needs its own aligned `operator new`, and a declared default constructor: an aggregate promise is built from the
   coroutine's arguments on GCC, clang and clang-cl. _(coroutine/task.h:240, :249; generator.h:98, :348)_
 - **`on(qb::LoopEvent const&)` (ICallback) runs every loop iteration and must be fast/non-blocking;** blocking it
@@ -1210,7 +1210,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
 - **A TLS failure is told in `event::disconnected`, never a clean end** (3.4, Huly QB-1284), with the error of the call
   that failed -- never a teardown call's: a handshake that failed (a certificate refused, an alert), a fatal alert the
   peer sent, a record refused, an `SSL_ERROR_SYSCALL` with no system error set -- `error_code` OpenSSL's first queued
-  error in `qb::io::ssl::openssl_category()` (else `unspecified_system_error`), its reason in `message` ("certificate
+  error in `qb::io::ssl::openssl_category()` (nothing queued: `unspecified_system_error`), its reason in `message` ("certificate
   verify failed: self-signed certificate") --; a stream ended WITHOUT the peer's `close_notify`:
   `qb::io::ssl::error::stream_truncated`, "unexpected eof while reading"; a handshake the peer ended properly before it
   completed (its `close_notify`, or its FIN under `SSL_OP_IGNORE_UNEXPECTED_EOF`): `handshake_not_completed`; a
