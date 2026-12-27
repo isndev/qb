@@ -240,7 +240,7 @@
  * @brief Maximum allowed size for input buffers (DoS protection)
  * @details Limits the maximum size that an input buffer can grow to before reading is rejected.
  * A read takes at most the room left under this limit, so the buffer never passes it; once the buffer
- * is full the next read fails and the connection is closed. Default is 200MB.
+ * is full the next read fails and the connection is closed. Default is 200 MiB.
  * @note This is a critical safety measure against DoS attacks where an attacker sends
  *       data that never forms a complete message, causing the buffer to grow indefinitely.
  *       Without this limit, an attacker could exhaust server memory by keeping connections
@@ -248,7 +248,7 @@
  * @ingroup IO
  */
 #ifndef QB_MAX_READ_BUFFER_SIZE
-#define QB_MAX_READ_BUFFER_SIZE static_cast<std::size_t>(200 * 1024 * 1024) // 200MB default
+#define QB_MAX_READ_BUFFER_SIZE static_cast<std::size_t>(200 * 1024 * 1024) // 200 MiB default
 #endif
 
 /**
@@ -256,13 +256,13 @@
  * @brief Maximum allowed size for output buffers (DoS protection)
  * @details Limits the maximum size that an output buffer can grow to before writing is rejected.
  * If the buffer size would exceed this limit during a publish operation, the publish will fail
- * and the connection will be closed. Default is 200MB.
+ * and the connection will be closed. Default is 200 MiB.
  * @note This is a critical safety measure against DoS attacks where an attacker could cause
  *       the output buffer to grow indefinitely if data cannot be written fast enough.
  * @ingroup IO
  */
 #ifndef QB_MAX_WRITE_BUFFER_SIZE
-#define QB_MAX_WRITE_BUFFER_SIZE static_cast<std::size_t>(200 * 1024 * 1024) // 200MB default
+#define QB_MAX_WRITE_BUFFER_SIZE static_cast<std::size_t>(200 * 1024 * 1024) // 200 MiB default
 #endif
 
 #ifdef _WIN32

@@ -14,7 +14,7 @@
  * `ostream::write()` / `stream::write()` hand the whole pending buffer to the transport and get
  * back however much the kernel accepted. The socket send buffer is finite, so any payload larger
  * than it — an HTTP body, a WebSocket message, a query result; the framework's own
- * `QB_MAX_WRITE_BUFFER_SIZE` default is 200 MB — is necessarily drained over many loop turns.
+ * `QB_MAX_WRITE_BUFFER_SIZE` default is 200 MiB — is necessarily drained over many loop turns.
  *
  * The only sound way to retire the accepted prefix is to advance the read cursor: `free_front()`
  * is O(1), and `begin()`/`size()` stay correct at the new offset. Compacting the buffer on each
