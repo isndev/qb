@@ -268,6 +268,42 @@ TEST(QuicHandshakeNativeBackend, RejectsInvalidAlpnBeforeOpeningNativeResources)
 }
 
 /**
+ * @test The native backend has no close to tell before a start
+ * @brief Huly QB-1389: its `close()` reports nothing on one that nobody started, or that refused its start; started
+ *        afterwards as a fresh one, its close is told once.
+ */
+TEST(QuicHandshakeNativeBackend, ClosedBeforeAnyStartItTellsNothing) {
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    using kind = qb::io::quic::backend_event::kind;
+    const qb::io::endpoint   local{"127.0.0.1", 0};
+    const qb::io::endpoint   remote{"127.0.0.1", 4433};
+    qb::io::quic::tls_config tls;
+    tls.verify_peer = false;
+    for (const bool server : {false, true})
+        for (const bool refused : {false, true}) {
+            SCOPED_TRACE(std::string{server ? "a server" : "a client"} + (refused ? " whose start was refused" : " nobody started"));
+            auto       backend = qb::io::quic::make_native_backend();
+            const auto start   = [&](qb::io::quic::tls_config const &with, std::vector<std::string> const &alpn) {
+                server ? backend->start_server(local, alpn, with) : backend->start_client(local, remote, alpn, with);
+            };
+            if (refused) {
+                EXPECT_THROW(start(tls, {}), std::invalid_argument);
+            }
+            backend->close(7, "bye");
+            EXPECT_TRUE(backend->drain_events().empty()) << "the close of a connection that never was";
+            EXPECT_FALSE(backend->wants_write());
+
+            auto whole             = tls;
+            whole.certificate_file = ssl_resource_path("cert.pem");
+            whole.private_key_file = ssl_resource_path("key.pem");
+            start(whole, {"h3"});
+            backend->close(7, "bye");
+            const auto events = backend->drain_events();
+            EXPECT_EQ(std::count_if(events.begin(), events.end(), [](auto const &event) { return event.type == kind::connection_closed; }), 1);
+        }
+}
+
+/**
  * @test The native backend tells whether a start returned on it, whoever made it
  * @brief Huly QB-1389: what an endpoint asks a backend the program gave it. A refused start does not count, a close since
  *        does not take it back.

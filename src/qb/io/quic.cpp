@@ -1026,6 +1026,14 @@ public:
 
     void
     close(std::uint64_t application_error_code, std::string_view reason) override {
+        // Before any start -- `_server` is a connection that a listener accepted --, no connection to close, nor a close to
+        // tell. Asked here: a backend around this one may not tell the endpoint whether it is started (Huly QB-1389).
+        if (_ever_started || _server)
+            close_all(application_error_code, reason);
+    }
+
+    void
+    close_all(std::uint64_t application_error_code, std::string_view reason) {
         // What fails on the way -- an allocation building a CONNECTION_CLOSE --: every connection is closed all the
         // same, and the close queued, then the first failure goes on. Unwound from there, a server left its connections
         // after it open and its listener's close unqueued -- the facades never cleared their registry --, and a
@@ -1075,8 +1083,8 @@ public:
             return;
         }
         if (names_another_connection(connection_id))
-            return; // an id naming no connection of this one closes nothing (Huly QB-1284)
-        close(application_error_code, reason);
+            return;                                // an id naming no connection of this one closes nothing (Huly QB-1284)
+        close_all(application_error_code, reason); // before a start too: told, as 3.3.0 tells it
     }
 
     stats

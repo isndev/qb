@@ -146,7 +146,8 @@ public:
     /// Whether a start returned on this backend, whoever made it, closed since or not. The endpoint asks a backend the program
     /// gave it (the constructor, `set_backend()`) as long as no start of its own returned on it: its sends, credits, resets,
     /// stops, DATAGRAMs, opens and closes reach one that answers yes, and none of them one that answers no. No value: this
-    /// backend does not tell, and they reach it, until it refuses a start of the endpoint's (Huly QB-1389).
+    /// backend does not tell, and they reach it, started or not, until it refuses a start of the endpoint's. What it tells of
+    /// a close before any start is told to the program; qb's native one tells nothing of its `close()` there (Huly QB-1389).
     /// Not virtual: a backend answers through `do_started()`.
     [[nodiscard]] std::optional<bool>
     started() const noexcept {

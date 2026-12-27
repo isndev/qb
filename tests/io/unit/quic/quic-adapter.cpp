@@ -8835,6 +8835,43 @@ TEST_P(QuicStartedByTheProgram, OrOfAKindThatDoesNotTellIsReachedAsBefore) {
     EXPECT_EQ(raw->close_calls, 1);
 }
 
+#ifdef QB_HAS_QUIC
+/**
+ * @test A backend around qb's native one that does not say whether it is started tells no close before a start
+ * @brief Huly QB-1389: the endpoint's `close()` reaches it, and the native one, which nobody started, has no connection whose
+ *        close to tell. The same one, started by the program, has one: told once.
+ */
+TEST_P(QuicStartedByTheProgram, OrOneAroundTheNativeThatDoesNotTellHasNoCloseBeforeAStart) {
+    namespace t = quic_adapter_started_test;
+    for (const bool started : {false, true}) {
+        SCOPED_TRACE(started ? "one the program started" : "one nobody started");
+        auto        next          = std::make_unique<qb::io::test::CountingNativeBackend>();
+        auto *const raw           = next.get();
+        raw->tells_started        = false;
+        qb::io::quic::backend &it = *raw;
+        ASSERT_FALSE(it.started().has_value());
+        if (started) {
+            qb::io::quic::tls_config tls;
+            tls.verify_peer = false;
+            it.start_client(qb::io::endpoint{"127.0.0.1", 0}, qb::io::endpoint{"127.0.0.1", 4433}, {"h3"}, tls);
+        }
+        std::unique_ptr<t::Plain> client;
+        if (GetParam() == t::way::constructor)
+            client = std::make_unique<t::Plain>(std::move(next));
+        else {
+            FakeQuicBackend *first = nullptr;
+            client                 = std::make_unique<t::Plain>(make_fake(first));
+            ASSERT_TRUE(client->connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+            client->set_backend(std::move(next));
+        }
+        client->close(7, "bye");
+        client->poll();
+        EXPECT_EQ(client->closes.size(), started ? 1u : 0u) << "the close of a connection that never was, told, or a true one lost";
+        EXPECT_TRUE(it.drain_events().empty());
+    }
+}
+#endif
+
 /**
  * @test A backend that refused a start of the endpoint's own is not started
  * @brief Huly QB-1283's rule kept: the close of a connection that never was is not asked for. One that does not say whether it
