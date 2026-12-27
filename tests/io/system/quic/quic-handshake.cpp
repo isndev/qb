@@ -736,7 +736,6 @@ TEST(QuicHandshakeNativeBackend, ThePeersAddressHasNoValueBeforeTheHandshakeComp
     client_tls.server_name = "localhost";
     client_tls.verify_peer = false;
     client->start_client(client_endpoint, server_endpoint, {"h3"}, client_tls);
-    EXPECT_FALSE(client->peer_endpoint(0).has_value()) << "told by a client no server has answered";
 
     // Each side, asked after each delivery until it has told its connection's end of the handshake.
     struct side {
@@ -755,6 +754,9 @@ TEST(QuicHandshakeNativeBackend, ThePeersAddressHasNoValueBeforeTheHandshakeComp
             EXPECT_FALSE(backend.peer_endpoint(0).has_value()) << name << " tells an address its peer has not proven";
         }
     } at_server{*server, "the server"}, at_client{*client, "the client"};
+    // Here, whatever the number of the server's flights: a client may complete its handshake with the first one it reads.
+    at_client.look();
+    ASSERT_EQ(at_client.asked, 1) << "a client that started, no server having answered it, was not asked";
     const auto deadline = std::chrono::steady_clock::now() + kHang;
     while ((!at_client.connected || !at_server.connected) && std::chrono::steady_clock::now() < deadline) {
         deliver_ready_quic_packets(*client, *server);
@@ -764,7 +766,6 @@ TEST(QuicHandshakeNativeBackend, ThePeersAddressHasNoValueBeforeTheHandshakeComp
     }
     ASSERT_TRUE(at_client.connected && at_server.connected);
     ASSERT_GT(at_server.asked, 0) << "the server held no connection before the end of its handshake: the case proves nothing";
-    ASSERT_GT(at_client.asked, 0);
     ASSERT_TRUE(client->peer_endpoint(0).has_value() && server->peer_endpoint(0).has_value());
     EXPECT_EQ(client->peer_endpoint(0)->to_string(), server_endpoint.to_string());
     EXPECT_EQ(server->peer_endpoint(0)->to_string(), client_endpoint.to_string());
