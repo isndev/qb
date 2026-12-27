@@ -62,13 +62,13 @@ this page only states what the patterns depend on.
   value (`qb/src/qb/core/Actor.h:1531-1533`).
 - **Correlation via `CorrelatedEvent`.** A reply is routed back to its waiting coroutine by a
   `correlation_id` carried at a fixed base-class offset. `qb::CorrelatedEvent` holds that id
-  (`qb/src/qb/core/Event.h:877-878`); `qb::AskEvent` derives from it for the request/response API
+  (`qb/src/qb/core/Event.h:902-903`); `qb::AskEvent` derives from it for the request/response API
   (`qb/src/qb/core/Actor.h:1802`);
   `qb::PingEvent` / `qb::RequireEvent` derive from it for
-  discovery (`qb/src/qb/core/Event.h:900,919`). Because the id sits at a uniform offset, the
+  discovery (`qb/src/qb/core/Event.h:925,944`). Because the id sits at a uniform offset, the
   per-core continuation registry can deliver a reply even to an actor that is still *Activating*
   (inside `onInit()`), so the whole library works during init
-  (`qb/src/qb/core/Event.h:870-874`).
+  (`qb/src/qb/core/Event.h:895-899`).
 
 ### Cancellation, timeout and failure — the common contract
 
@@ -455,17 +455,17 @@ breaker, throttle with a token bucket, and isolate with a concurrency bulkhead.
 | Symbol | Signature | Source |
 |---|---|---|
 | `qb::retry_policy` | `struct { int max_attempts=3; qb::duration backoff=50ms; double multiplier=2.0; qb::duration max_backoff=1s; double jitter=0.0; }` | `resilience.h:46-60` |
-| `qb::ask_retry` | `task<E> ask_retry(ScopedCoroContext, ActorId target, E req, qb::duration timeout, qb::retry_policy policy = {})` | `resilience.h:466-486` |
-| `qb::CircuitBreaker` | `class { enum class State{closed,open,half_open}; CircuitBreaker(unsigned failure_threshold, qb::duration cooldown); bool allow(uint64_t now_ns); void on_success(); void on_failure(uint64_t); void on_abandoned(uint64_t); void on_abandoned(uint64_t now_ns, std::uint32_t trial); std::uint32_t trial() const; State state() const; unsigned failure_count() const; }` | `resilience.h:125-257` |
+| `qb::ask_retry` | `task<E> ask_retry(ScopedCoroContext, ActorId target, E req, qb::duration timeout, qb::retry_policy policy = {})` | `resilience.h:497-517` |
+| `qb::CircuitBreaker` | `class { enum class State{closed,open,half_open}; CircuitBreaker(unsigned failure_threshold, qb::duration cooldown); bool allow(uint64_t now_ns); void on_success(); void on_failure(uint64_t); void on_abandoned(uint64_t); void on_abandoned(uint64_t now_ns, std::uint32_t trial); std::uint32_t trial() const; State state() const; unsigned failure_count() const; }` | `resilience.h:125-277` |
 | `qb::circuit_open_error` | `struct circuit_open_error : std::runtime_error` | `resilience.h:103-106` |
-| `qb::ask_guarded` | `task<E> ask_guarded(ScopedCoroContext, std::shared_ptr<CircuitBreaker> breaker, ActorId target, E req, qb::duration timeout)` | `resilience.h:558-585` |
-| `qb::rate_limiter` | `class { rate_limiter(double capacity, qb::duration per_token); bool try_acquire(uint64_t now_ns); task<void> acquire(ScopedCoroContext); double tokens(uint64_t now_ns); }` | `resilience.h:280-347` |
-| `qb::bulkhead` | `class { explicit bulkhead(std::size_t max_concurrent); class slot; task<slot> enter(ScopedCoroContext); bool try_enter(slot&); std::size_t available() const; }` | `resilience.h:372-445` |
+| `qb::ask_guarded` | `task<E> ask_guarded(ScopedCoroContext, std::shared_ptr<CircuitBreaker> breaker, ActorId target, E req, qb::duration timeout)` | `resilience.h:589-616` |
+| `qb::rate_limiter` | `class { rate_limiter(double capacity, qb::duration per_token); bool try_acquire(uint64_t now_ns); task<void> acquire(ScopedCoroContext); double tokens(uint64_t now_ns); }` | `resilience.h:301-378` |
+| `qb::bulkhead` | `class { explicit bulkhead(std::size_t max_concurrent); class slot; task<slot> enter(ScopedCoroContext); bool try_enter(slot&); std::size_t available() const; }` | `resilience.h:403-476` |
 
 - **`ask_retry`** retries only `timeout_error` (a kill propagates at once). The wait before retry `n`
   is `min(backoff * multiplier^(n-1), max_backoff)`, computed overflow-safely; backoff waits are
   cancellation-aware (`ctx.sleep`). Throws `timeout_error` after `max_attempts` tries
-  (`resilience.h:38-60`, `:447-486`). `jitter` in `[0,1]` draws the actual wait uniformly from
+  (`resilience.h:38-60`, `:478-517`). `jitter` in `[0,1]` draws the actual wait uniformly from
   `[backoff*(1-jitter), backoff]` to desynchronize retry storms (`resilience.h:51-59`).
 - **`CircuitBreaker`** is a timer-less single-thread state machine the caller drives with readings of a
   monotonic clock, the same one for every call: `breaker.allow(qb::mono_now())`, or the same in nanoseconds (the forms
@@ -475,26 +475,26 @@ breaker, throttle with a token bucket, and isolate with a concurrency bulkhead.
   stamp older than that start leaves it in place, a trial's admission being the start too (since 3.4, Huly QB-1264: it moved the start back). It trips **open** after `failure_threshold` consecutive failures, fails fast during
   `cooldown`, then admits exactly **one** half-open trial; a success closes it, a failure re-opens it
   (`resilience.h:108-169`). `on_abandoned` releases a half-open trial that ended without a verdict so
-  the breaker is not wedged (`resilience.h:191-205`). Every half-open admission is numbered
+  the breaker is not wedged (`resilience.h:201-220`). Every half-open admission is numbered
   (`trial()`), and `on_abandoned(now, trial)` releases only the trial it names, if it is still the
   one in flight — the form for a caller that may not hold it: a call admitted while closed, or a
-  trial already superseded (`resilience.h:207-236`). Hold it by `std::shared_ptr` so a coroutine can
+  trial already superseded (`resilience.h:222-256`). Hold it by `std::shared_ptr` so a coroutine can
   capture it by value and outlive its actor (`resilience.h:116-119`).
 - **`ask_guarded`** fails fast with `circuit_open_error` (sending nothing) when the breaker is open;
   otherwise it records the outcome — success closes the breaker, a timeout/other error is a failure
   that may trip it, and a kill is **not** counted as a failure. The call `allow()` admitted as the
   half-open trial owns it until its verdict: killed, or its frame destroyed while parked (a `when_any`
   / race loser, a `with_deadline` expiry, a torn-down scope), it releases its own trial and the
-  cooldown is re-armed; a call admitted while closed releases nothing (`resilience.h:535-585`, the
+  cooldown is re-armed; a call admitted while closed releases nothing (`resilience.h:566-616`, the
   lease `:499-532`; Huly QB-297).
 - **`rate_limiter`** is a token bucket: starts full with `capacity` tokens, regenerates one every
   `per_token`. `acquire(ctx)` waits (cancellation-aware) when empty; `try_acquire(qb::mono_now())` is the
-  non-blocking probe (`resilience.h:262-347`). Both run on a monotonic clock: `acquire(ctx)` reads `qb::mono_now()`
+  non-blocking probe (`resilience.h:282-378`). Both run on a monotonic clock: `acquire(ctx)` reads `qb::mono_now()`
   (since 3.4, Huly QB-1199; on `ctx.time()` a step back stopped the refill until the time of day caught up).
 - **`bulkhead`** caps concurrent operations. `enter(ctx)` returns an RAII `slot` that frees the
   permit on scope exit, waiting (cancellation-aware) when full; `try_enter` is non-blocking. Built on
   the cancel-aware `semaphore`, so a killed actor parked on a full bulkhead unwinds without leaking a
-  slot (`resilience.h:352-445`).
+  slot (`resilience.h:383-476`).
 
 ### Example — retry, and a breaker-guarded ask
 
@@ -951,7 +951,7 @@ Whatever `timeout` says, the target core bounds an `onInit()` that suspends by i
 deadline (`qb::VirtualCore::activation_deadline_ns`, 5 s by default, as for every actor; 0 disables
 it): an init that outlasts it is failed by the core and answered `not_ready`.
 
-<!-- src: qb/src/qb/core/patterns/spawn.h:61-591; qb/tests/core/system/patterns/spawn-on.cpp:826-1926 -->
+<!-- src: qb/src/qb/core/patterns/spawn.h:61-591; qb/tests/core/system/patterns/spawn-on.cpp:911-2036 -->
 
 ### Example
 
@@ -971,7 +971,7 @@ public:
 };
 // main: engine.addActor<qb::Spawner>(2); before start()
 ```
-<!-- src: qb/tests/core/system/patterns/spawn-on.cpp:826-849 -->
+<!-- src: qb/tests/core/system/patterns/spawn-on.cpp:911-934 -->
 
 ---
 
@@ -980,7 +980,7 @@ public:
 The awaitable patterns work during actor activation: obtain the context with `Actor::context()` and
 `co_await` directly in `onInit()`. Replies reach the still-*Activating* asker through the
 continuation registry (`qb/src/qb/core/Actor.h:1567-1583`,
-`qb/src/qb/core/Event.h:870-874`). The init suite exercises `ask`, `ask_retry`, `ask_all`,
+`qb/src/qb/core/Event.h:895-899`). The init suite exercises `ask`, `ask_retry`, `ask_all`,
 `ask_any`, `ask_guarded`, `ask_quorum`, `ask_by`, `run_saga` and `rate_limiter` all inside `onInit()`
 (`qb/tests/core/system/init/init-patterns.cpp:111-113,172,209,269,304,336,376,407,512`).
 
@@ -1007,10 +1007,10 @@ qb::io::async::task<bool> onInit() override {
 | Is an actor alive? | discovery | `qb::ping` (`discovery.h:192`) |
 | Find all live actors of a type | discovery | `qb::require<T>` (`discovery.h:224`) |
 | Multi-step workflow with rollback | saga | `qb::run_saga` + `qb::SagaScope` (`saga.h:145,45`) |
-| Survive transient timeouts | resilience | `qb::ask_retry` (`resilience.h:468`) |
-| Fail fast when a dependency is down | resilience | `qb::ask_guarded` + `qb::CircuitBreaker` (`resilience.h:560,125`) |
-| Throttle call rate | resilience | `qb::rate_limiter` (`resilience.h:280`) |
-| Cap concurrent calls to a resource | resilience | `qb::bulkhead` (`resilience.h:372`) |
+| Survive transient timeouts | resilience | `qb::ask_retry` (`resilience.h:499`) |
+| Fail fast when a dependency is down | resilience | `qb::ask_guarded` + `qb::CircuitBreaker` (`resilience.h:591,125`) |
+| Throttle call rate | resilience | `qb::rate_limiter` (`resilience.h:301`) |
+| Cap concurrent calls to a resource | resilience | `qb::bulkhead` (`resilience.h:403`) |
 | One request, many replies | streaming | `qb::ask_stream` + `qb::yield_answer` / `qb::end_stream` (`streaming.h:333,369,385`) |
 | Fan an event to many subscribers (per core) | pub/sub | `qb::PubSub<Topic>` (`pubsub.h:268`) |
 | Restart child actors on failure | supervision | `qb::Supervisor` + `qb::SupervisedActor` (`supervisor.h:147,88`); `qb::supervision::watch` also restarts a child that died without `stop()` (`:56`) |
@@ -1030,7 +1030,7 @@ qb::io::async::task<bool> onInit() override {
   actor-member access legal after a `co_await` (`qb/src/qb/core/Actor.h:1531-1533`). The
   long-lived resilience helpers (`CircuitBreaker`, `rate_limiter`, `bulkhead`) are held by
   `std::shared_ptr` and captured by value so they outlive the actor
-  (`resilience.h:116-119`, `:269-272`, `:361-363`).
+  (`resilience.h:116-119`, `:289-293`, `:392-394`).
 - **`batcher` is the exception:** hold it as an actor member and let `on_flush` reference the actor;
   the scope-bound timer guarantees no post-death flush (`aggregate.h:54-64`).
 - **Pub/sub is per core.** A publication reaches only subscribers on the bus's own `VirtualCore`; add

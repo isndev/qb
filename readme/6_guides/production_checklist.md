@@ -85,7 +85,7 @@ Verify with the configuration banner the build prints, or check that `QB_WITH_SS
 
 When `qb-io` builds the client `SSL_CTX` itself — the usual `connect()` / `n_connect()` / async-connector path — it is secure by default: it loads the system trust store, enables `SSL_VERIFY_PEER`, and checks the server certificate against the target hostname (or IP). The `_verify_peer` member starts `true`.
 
-<!-- src: qb/src/qb/io/tcp/ssl/socket.h:390 (_verify_peer = true), :1244-1263 (set_insecure / secure-by-default doc), :1269 (verify_peer) -->
+<!-- src: qb/src/qb/io/tcp/ssl/socket.h:418 (_verify_peer = true), :1312-1331 (set_insecure / secure-by-default doc), :1337 (verify_peer) -->
 
 The production hazard is the opt-out. `set_insecure()` clears verification (it is meant for self-signed certs in tests, externally-handled pinning, or trusted private channels) and removes protection against man-in-the-middle attacks. Audit your codebase before shipping:
 
@@ -96,19 +96,19 @@ grep -rn "set_insecure" your_service/ qbm/
 
 Adopting an externally-created `SSL` handle via `init(SSL*)` transfers ownership but does not freeze its verification policy. On a fresh qb socket, the later client setup still applies qb's secure default: `SSL_VERIFY_PEER` plus hostname verification. qb passes a null callback while setting that mode; by the OpenSSL `SSL_set_verify` contract, this retains any callback already installed on the handle. A socket already bound to a qb `Context` keeps that context's policy.
 
-<!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:748-762 (adoption), :821-839 (policy branches), :1206-1215 (connect-time application), :668-671 (null callback) -->
+<!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:799-813 (adoption), :872-890 (policy branches), :1259-1263 (connect-time application), :719-722 (null callback) -->
 
 ### Server contexts
 
 Server-side TLS is built explicitly. `qb::io::ssl::create_server_context(method, cert_path, key_path)` constructs a context from a certificate and key; for mutual TLS, `configure_mtls_server_context(ctx, client_ca_file_path)`, or `listener::configure_mtls(client_ca_file_path)`, requires a client certificate that this authority issued (since 3.4, Huly QB-1384: `verification_mode` defaults to `SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT`). `SSL_VERIFY_PEER` written as the mode makes the certificate optional: a client that presents none is served, and one that presents a certificate this authority did not issue is refused. On a `Context` the two are `VerifyMode::peer_require` and `VerifyMode::peer`.
 
-<!-- src: qb/src/qb/io/tcp/ssl/socket.h:85 (create_client_context), :97 (create_server_context), :156 (configure_mtls_server_context) -->
+<!-- src: qb/src/qb/io/tcp/ssl/socket.h:104 (create_client_context), :116 (create_server_context), :179 (configure_mtls_server_context) -->
 
 ### What a TLS connection's end tells (3.4)
 
 Since 3.4 a TLS connection's end is told with the error of the call that failed — never as the clean end it was not, never with a teardown call's error (see the SSL transport page). A server sees it first, at the ends a public TLS port meets every day, each told reason 0 and no error by 3.3.0: plain HTTP sent to the TLS port, `error_code` in "qb.ssl" ("http request"); a connect and a FIN with no octet — a load balancer's health check — and a client that leaves without `close_notify`, `qb::io::ssl::error::stream_truncated`; a client that resets, ECONNRESET; a client that ends the handshake with its `close_notify`, `handshake_not_completed`. Log them at the level that suits the port: a server has nothing to recover from a truncation — its peer left. Compare `error_code` with the named values, never its text: an alert's text differs by OpenSSL version. A client that connects through the async connector reads why a connect failed in the never-open socket its callback is handed (`tls_failure()`), or in its awaiter's `error()`; the thread's last error there is the connect's own.
 
-<!-- src: qb/src/qb/io/tcp/ssl/error.h:51-70 (error), qb/src/qb/io/tcp/ssl/socket.cpp:1929-1945 (handshake_failed_), qb/src/qb/io/async/tcp/connector.h:401 (deliver_failed), :1386 (error) -->
+<!-- src: qb/src/qb/io/tcp/ssl/error.h:51-70 (error), qb/src/qb/io/tcp/ssl/socket.cpp:1966-1983 (handshake_failed_), qb/src/qb/io/async/tcp/connector.h:423 (deliver_failed), :1441 (error) -->
 
 These functions take `std::filesystem::path` arguments (certificate, key, CA file, CA directory, DH parameters, client certificate). Each filesystem path is resolved through `qb::io::sys::resolve_resource()`: an absolute path is used unchanged, while a relative path is looked up first against the current working directory and then against the running executable's own directory. A binary shipped with its certificates next to it therefore finds them from any working directory, while an absolute deploy path is honoured verbatim. (URL/URI and wire paths are unaffected — those remain `std::string`.)
 
@@ -116,7 +116,7 @@ These functions take `std::filesystem::path` arguments (certificate, key, CA fil
 
 After a handshake completes you can introspect the live connection — `get_negotiated_tls_version()`, `get_negotiated_cipher_suite()`, `get_alpn_selected_protocol()`, `get_peer_certificate_chain()` — to log or assert the negotiated parameters.
 
-<!-- src: qb/src/qb/io/tcp/ssl/socket.h:1074 (cipher suite), :1080 (tls version), :1086 (alpn), :1162 (peer cert chain) -->
+<!-- src: qb/src/qb/io/tcp/ssl/socket.h:1138 (cipher suite), :1144 (tls version), :1150 (alpn), :1230 (peer cert chain) -->
 
 ### Windows server bind: exclusive, not reusable
 
@@ -140,7 +140,7 @@ qb caps inbound work per connection to resist oversized-message denial of servic
 
 Each protocol-driven I/O component starts with `_max_message_size` set to `QB_MAX_MESSAGE_SIZE` (**100 MiB** by default). A larger frame marks the protocol invalid and disconnects with reason `-2` ("message too large").
 
-<!-- src: qb/src/qb/io/config.h:174-176 (QB_MAX_MESSAGE_SIZE = 100 MiB), qb/src/qb/io/async/io.h:1998,2378,4580 (_max_message_size members), :3026-3029,:6112-6115 (reason -2, message too large) -->
+<!-- src: qb/src/qb/io/config.h:174-176 (QB_MAX_MESSAGE_SIZE = 100 MiB), qb/src/qb/io/async/io.h:2110,2490,4847 (_max_message_size members), :3153-3159,:6436-6442 (reason -2, message too large) -->
 
 100 MiB is generous for most services. Lower it per component to match the largest legitimate message you accept:
 
@@ -151,7 +151,7 @@ this->set_max_message_size(1 * 1024 * 1024);
 
 You can read the active limit back with `max_message_size()`. Setting it too low rejects legitimate traffic; too high re-opens the DoS surface — size it to the workload.
 
-<!-- src: qb/src/qb/io/async/io.h:2746-2749 (max_message_size), :2773-2774 (set_max_message_size); the second copy lives on the bidirectional base, :5584-5586, :5610-5611 -->
+<!-- src: qb/src/qb/io/async/io.h:2868-2871 (max_message_size), :2895-2896 (set_max_message_size); the second copy lives on the bidirectional base, :5902-5904, :5928-5929 -->
 
 The framework also defines input/output buffer ceilings in the same header for the same reason; see [config.h](../../src/qb/io/config.h) for `QB_MAX_MESSAGE_SIZE` and the buffer-limit macros, all overridable at compile time with `-D`.
 
@@ -161,7 +161,7 @@ The framework also defines input/output buffer ceilings in the same header for t
 
 `qb::io::event::Config` defines compile-time `constexpr` hints — a default poll timeout of 100 ms, a 64-event-per-poll batch, and a `MAX_CONNECTIONS` value of 10000 — but these are **not** wired into the event loop or the accept path; nothing in the framework reads them. The header itself describes `MAX_CONNECTIONS` as "a conceptual maximum ... a soft limit or a hint for sizing internal structures, rather than a hard enforced limit." The real per-handler connection cap is `QB_DEFAULT_MAX_SESSIONS` (default `0`, unlimited), settable at runtime with `set_max_sessions()`; beyond that, OS fd limits apply.
 
-<!-- src: qb/src/qb/io/system/ev_config.h:44-82 (unenforced constants), qb/src/qb/io/config.h:223-236 (QB_DEFAULT_MAX_SESSIONS), qb/src/qb/io/async/io_handler.h:907 (set_max_sessions) -->
+<!-- src: qb/src/qb/io/system/ev_config.h:44-82 (unenforced constants), qb/src/qb/io/config.h:223-236 (QB_DEFAULT_MAX_SESSIONS), qb/src/qb/io/async/io_handler.h:930 (set_max_sessions) -->
 
 ### Idle latency vs. CPU
 
@@ -347,7 +347,7 @@ qb does not bundle a metrics exporter; instrument these signals from your applic
 | Shutdown latency | Time from signal to `join()` return | A drain that exceeds the orchestrator grace period gets SIGKILLed; tune `setLatency`. |
 | Log volume / level | The log file and roll behavior | `DEBUG`/`VERBOSE` left on in production inflates I/O and obscures real `WARN`/`CRIT` events. |
 
-<!-- src: qb/src/qb/core/Main.cpp:926-928 (QB_LOG_CRIT/stderr on init failure), :932-935 (hasError), qb/src/qb/io/async/io.h:3026-3029,6112-6115 (disconnect reason -2), qb/src/qb/io/tcp/ssl/socket.h:1048,1093,1068 (introspection + get_last_ssl_error_string), qb/src/qb/io/async/io_handler.h:907 (set_max_sessions), qb/src/qb/io/system/ev_config.h:82 (MAX_CONNECTIONS hint) -->
+<!-- src: qb/src/qb/core/Main.cpp:926-928 (QB_LOG_CRIT/stderr on init failure), :932-935 (hasError), qb/src/qb/io/async/io.h:3153-3159,6436-6442 (disconnect reason -2), qb/src/qb/io/tcp/ssl/socket.h:1112,1158,1132 (introspection + get_last_ssl_error_string), qb/src/qb/io/async/io_handler.h:930 (set_max_sessions), qb/src/qb/io/system/ev_config.h:82 (MAX_CONNECTIONS hint) -->
 
 **Checklist**
 

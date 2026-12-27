@@ -178,13 +178,13 @@ int main() {
 
 The manual `Job` may keep a field called `id`. A derived `qb::Event` may not: `Event::id`
 is a routing field, and the event-construction guard rejects an accessible shadow. The
-migrated payload uses `job_id` consistently. <!-- src: qb/src/qb/core/Event.h:1184-1191 -->
+migrated payload uses `job_id` consistently. <!-- src: qb/src/qb/core/Event.h:1209-1216 -->
 
 Notes on the translation:
 
 - `submit(Job)` became `push<JobEvent>(worker, …)`. The engine owns the queue; there is no `notify`.
 - `_total` lost its mutex. Only `WorkerActor::on(const JobEvent&)` reads or writes it, and that handler runs serially on one core, so the data race the lock prevented cannot occur.
-- `stop()` and the `_stop` flag became `push<qb::KillEvent>(worker)`. Every actor is auto-subscribed to `qb::KillEvent` at construction, and the default handler calls `kill()`. _(`qb/src/qb/core/VirtualCore.cpp:288-331; qb/src/qb/core/Actor.cpp:715-717`; [Getting started](./getting_started.md).)_
+- `stop()` and the `_stop` flag became `push<qb::KillEvent>(worker)`. Every actor is auto-subscribed to `qb::KillEvent` at construction, and the default handler calls `kill()`. _(`qb/src/qb/core/VirtualCore.cpp:292-335; qb/src/qb/core/Actor.cpp:715-717`; [Getting started](./getting_started.md).)_
 - `run()`, the loop, and `_cv.wait` are gone. The event loop inside the `VirtualCore` is the loop.
 - `std::thread` and `join()` became `engine.start()` and `engine.join()`.
 
@@ -202,12 +202,12 @@ Cross-core `push` is delivered over a lock-free queue; the code above is unchang
 ### Pitfalls
 
 - **Do not block inside a handler.** A handler holds its core's event-loop thread until it returns; blocking stalls every actor on that core.
-  The `callback` overloads invoke inline or schedule on the current thread's loop; neither offloads a blocking call. _(`qb/src/qb/io/async/io.h:1813-1849`)_
+  The `callback` overloads invoke inline or schedule on the current thread's loop; neither offloads a blocking call. _(`qb/src/qb/io/async/io.h:1925-1961`)_
   Use a non-blocking API, `co_await ctx.offload(fn, copied_values...)` from an actor coroutine, or a worker actor explicitly placed on another core that returns a result event. See [Asynchronous operations inside actors](../5_core_io_integration/async_in_actors.md). _(`qb/src/qb/core/Actor.h:2449-2479`.)_
 - **Do not share an actor's state with other threads.** The no-lock guarantee holds only because one core touches the state. Reintroducing a raw pointer, a `std::shared_ptr` to mutable data, or a global shared with non-actor code reintroduces the data race. Communicate by sending events.
-- **`addActor` can fail — and *how* depends on the path.** The pre-start `Main::addActor<T>(coreId, …)` overload does **not** run `onInit()`; it returns `qb::ActorId::NotFound` (the default-constructed, invalid ID) only when the pre-start ordinary ID reservation reaches its limit or a duplicate service `Tag` is registered. An `onInit()` that returns `false` for a pre-start actor is detected at startup: the engine flags that core `VirtualCore::Error::BadActorInit`, the core fails to start, and you observe it via `hasError()` after the run — not through the returned ID. The runtime `addRefActor` / `addActor(…)` path starts `onInit()` at add time: a synchronous `false` gives an invalid result; a suspended init first yields a valid ID or handle, then can fail asynchronously (`ready_async()` returns false and `get()` becomes null). Since 3.3 a core with no actor slot left refuses construction before `onInit()`. Guard every returned ID with `is_valid()`, and gate startup with `hasError()`. _(`qb/src/qb/core/Main.h:1193-1232`, `qb/src/qb/core/Main.h:1244-1250`; `qb/src/qb/core/Main.cpp:710-744`; `qb/src/qb/core/VirtualCore.h:136`; `qb/src/qb/core/VirtualCore.cpp:1341-1375`; `qb/src/qb/core/VirtualCore.h:1530-1534`; `qb/src/qb/core/ActorId.h:435,536-537`; [Error handling](./error_handling.md).)_
+- **`addActor` can fail — and *how* depends on the path.** The pre-start `Main::addActor<T>(coreId, …)` overload does **not** run `onInit()`; it returns `qb::ActorId::NotFound` (the default-constructed, invalid ID) only when the pre-start ordinary ID reservation reaches its limit or a duplicate service `Tag` is registered. An `onInit()` that returns `false` for a pre-start actor is detected at startup: the engine flags that core `VirtualCore::Error::BadActorInit`, the core fails to start, and you observe it via `hasError()` after the run — not through the returned ID. The runtime `addRefActor` / `addActor(…)` path starts `onInit()` at add time: a synchronous `false` gives an invalid result; a suspended init first yields a valid ID or handle, then can fail asynchronously (`ready_async()` returns false and `get()` becomes null). Since 3.3 a core with no actor slot left refuses construction before `onInit()`. Guard every returned ID with `is_valid()`, and gate startup with `hasError()`. _(`qb/src/qb/core/Main.h:1193-1232`, `qb/src/qb/core/Main.h:1244-1250`; `qb/src/qb/core/Main.cpp:710-744`; `qb/src/qb/core/VirtualCore.h:136`; `qb/src/qb/core/VirtualCore.cpp:1341-1375`; `qb/src/qb/core/VirtualCore.h:1531-1535`; `qb/src/qb/core/ActorId.h:435,536-537`; [Error handling](./error_handling.md).)_
 - **Add every actor before `start()`.** Actors are constructed on their worker thread when the engine starts; `addActor` must be called beforehand.
-- **A periodic task is not a `sleep` loop.** Replace a polling thread with `qb::ICallback` (`on(qb::LoopEvent const&)` runs once per loop iteration), or schedule a one-shot callback with a **positive** `qb::duration`. Both execute on the owning core; their bodies must return quickly and never block. `callback(fn)` without a delay calls `fn` inline instead of scheduling it. _(`qb/src/qb/core/ICallback.h:170` is the `on(qb::LoopEvent const&)` hook, `:94` says it runs on every loop iteration, `:16-19` is the non-blocking contract; `qb/src/qb/io/async/io.h:1813-1834,1837-1849` distinguishes the callback overloads.)_
+- **A periodic task is not a `sleep` loop.** Replace a polling thread with `qb::ICallback` (`on(qb::LoopEvent const&)` runs once per loop iteration), or schedule a one-shot callback with a **positive** `qb::duration`. Both execute on the owning core; their bodies must return quickly and never block. `callback(fn)` without a delay calls `fn` inline instead of scheduling it. _(`qb/src/qb/core/ICallback.h:170` is the `on(qb::LoopEvent const&)` hook, `:94` says it runs on every loop iteration, `:16-19` is the non-blocking contract; `qb/src/qb/io/async/io.h:1925-1946,1949-1961` distinguishes the callback overloads.)_
 
 ## Part 2 — From the pre-2.0 time types to the chrono model
 
@@ -575,7 +575,7 @@ t_tpp.cpp:1:10: fatal error: 'qb/core/Actor.tpp' file not found
 ```
 
 Template bodies moved to the tail of the `.h` that declares them — except `qb::Actor`'s, which moved
-to the tail of **`VirtualCore.h`** (`qb/src/qb/core/VirtualCore.h:1498-1503`). Most of those bodies name
+to the tail of **`VirtualCore.h`** (`qb/src/qb/core/VirtualCore.h:1499-1504`). Most of those bodies name
 `VirtualCore::` in a nested-name-specifier and need a complete `qb::VirtualCore`, and `VirtualCore.h`
 already includes `Actor.h` — so `Actor.h` can never host them. The body has to go where the include
 cycle *closes*, which is a position, not a file you get to choose.
@@ -863,8 +863,10 @@ Callbacks given by name are copied in the three modules, where some calls kept a
 - These connection strings are refused, where 3.3 read them: a text after the `]` that is not `?name=value&...` with `channel_binding`, `require_auth` or `ssl_verify` as names; a `?` before the `]`; an `=` in the host or in the database; no `[database]`, or no `]`; an IPv6 address in brackets, to be written `tcp://user:password@::1:5432[database]`. `error()` says what is wrong. The form is in `readme/connection.md` of the module.
 - `connect()` given a string or options, on a connection that is ready, answers `true` only if the session was made under the same options, the alias aside. Under others it answers `false` and keeps the session, where 3.3 answered `true`: `disconnect()` first.
 - A server that offers `SCRAM-SHA-256-PLUS` on a connection without TLS is refused, as `libpq` refuses it: most often a proxy that ends TLS itself. 3.3 logged in with `SCRAM-SHA-256`. Connect over TLS up to the server.
+- The start-up is judged as `libpq` judges it: a `NegotiateProtocolVersion` that names something the program did not ask for, or a message out of its place, fails the attempt, where 3.3 went on. An option you set with `set_startup_option()` and a `_pq_.` name may be declined: the session goes on without it, and the log warns.
 - `error::field_type_mismatch` is an `error::client_error`, where it was a `db_error` alone: put its `catch` before the one of `client_error`.
 - A structured binding of `connection_options` or of `stats()` names the new members at its end.
+- `qb::pg::detail::message_tag` is an `int` with every compiler, where g++ and clang had made it an `unsigned int`: write `static_cast<unsigned>(msg.tag())` in place of `unsigned{msg.tag()}`.
 - `result()` of a temporary reply is the value itself: a non-const reference bound to it no longer compiles. Name the reply first.
 - A binary column is read as the types that hold its values, else `error::field_type_mismatch`. Write `sum(n)::bigint` where you read a `sum(bigint)` as an `int64_t`.
 - A number read from a text column is the whole text, blanks around it aside: `12.75` read as an `int`, or a street address, throws `error::client_error`, where it gave the number the text began with. Every column of `execute(sql)` with no argument comes as text. Convert in the SQL: `trunc(price)::int`.
@@ -905,6 +907,7 @@ Callbacks given by name are copied in the three modules, where some calls kept a
 - `qbm::llhttp` is no longer installed: the parser is inside qbm-http. A program that declares `http_execute()` itself includes `<qbm/http/vendor/llhttp.h>` instead.
 - An HTTP/1.1 or HTTP/2 server session of yours that declares an `inactivity_timer_t` no longer compiles: rename it.
 - The functions that ask for memory, the non-const `Body::raw()` and `Body::try_as()` among them, are no longer `noexcept`: drop the word from an assertion or a function pointer of yours that names one.
+- With `QB_STDOUT_LOGGING` and no `QB_WITH_LOGGING`, a `LOG_HTTP_*` macro is a statement, no longer an expression: put it on a line of its own.
 
 **qbm-http, a client**
 

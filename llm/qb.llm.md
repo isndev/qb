@@ -125,7 +125,7 @@ Source: `src/qb/core/ActorId.h` (`ActorId`), `src/qb/core/Main.h` (`CoreInitiali
 `src/qb/core/VirtualCore.cpp` (`__install_id_pool__`, `__prepare_actor_slot__`, `__receive_events__`,
 `removeActor`, `ActorIdPool::reserve_ordinary`, `ActorIdPool::release`).
 
-<!-- src: src/qb/core/ActorId.h:414-420,435-478,479-542,704-710; src/qb/core/detail/actor_id_pool.h:41-90; src/qb/core/VirtualCore.cpp:2660-2676 -->
+<!-- src: src/qb/core/ActorId.h:414-420,435-478,479-542,704-710; src/qb/core/detail/actor_id_pool.h:41-90; src/qb/core/VirtualCore.cpp:2652-2668 -->
 
 ## Core APIs (verified signatures)
 
@@ -371,7 +371,7 @@ auto h = co_await ctx.offload([](std::uint64_t x) { return x * 63641362238467930
   its coroutine form run `getaddrinfo` before the first `connect` syscall, then try the addresses in order,
   each within its share of the deadline (`tcp::connect_attempt_budget`); a TLS failure on an address that
   answered is final. For a name whose lookup may be slow, resolve on the pool and connect over the list —
-  `host` is the name TLS presents and verifies. _(tcp/connector.h:162-201, :1431; tcp/socket.cpp:115-134)_
+  `host` is the name TLS presents and verifies. _(tcp/connector.h:163-202, :1486; tcp/socket.cpp:115-134)_
 - **`qb::io::uri` retains scheme case, but default ports do not depend on it.** `hTtP://host/`
   and `HtTpS://host/` resolve to 80 and 443 when no port is written; a written port wins, and an
   unregistered scheme has no implicit port (`u_port() == 0`). A `uri` may have static storage: the table
@@ -392,12 +392,12 @@ auto s = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::move
   (`tcp::connect`, `connect_with_socket`, `starttls_connect`), `select`'s and `when_all` / `when_any`'s are
   neither copyable nor movable: each destructor deactivates, or reclaims through, a state a copy shared, so the
   copy destroyed first left the live awaiter never resuming (Huly QB-302). Await the prvalue, or name it once
-  (`auto op = tcp::connect(u); co_await op;`). _(tcp/connector.h:1314; combinators.h:196; channel.h:1881)_
+  (`auto op = tcp::connect(u); co_await op;`). _(tcp/connector.h:1369; combinators.h:196; channel.h:1881)_
 - **A pending TLS handshake is watched in ONE direction (3.3).** As before, the connector steps the socket type it is
   given through that type's `handshake_status()` and arms what its `handshake_wants_write()` reports -- write when OpenSSL's output did not fit, read otherwise;
   a hand-driven handshake does the same, never both: a connected socket is always writable, so a write watch
   on a handshake that waits to read spins a level-triggered loop until the peer answers (Huly QB-301).
-  _(ssl/socket.h:775; tcp/connector.h:511)_
+  _(ssl/socket.h:828; tcp/connector.h:535)_
 - **A TLS read that must write first, a TLS write that waits for the peer: the io objects wait for what OpenSSL waits
   for (3.4, Huly QB-1270).** A handshake met mid-connection -- a renegotiation (a TLS 1.2 client answering its
   server's HelloRequest, a server answering a client's ClientHello its context allows), a client certificate asked for
@@ -424,13 +424,13 @@ auto s = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::move
   readability: the peer, waiting for that message, sent nothing more and the connection stalled until a timeout (an
   `ENOBUFS` there ended it); a write waiting for the peer kept writability watched and the loop dispatched it on every
   pass. A TLS 1.3 KeyUpdate the peer requests is answered by the next `write()`, never by a read.
-  _(ssl/socket.h:794-813, :816-827, :829-843; ssl/socket.cpp:1473-1537, :1558-1616, :896-926, :1314-1323; io.h:6564-6565, :4760-4768, :5035-5060, :5457-5458, :6671-6676, :4833-4839, :5272-5273, :5299-5305)_
+  _(ssl/socket.h:847-866, :869-880, :882-896; ssl/socket.cpp:1482-1547, :1568-1627, :958-988, :1323-1332; io.h:6943-6944, :5064-5072, :5339-5364, :5775-5776, :7055-7060, :5137-5143, :5590-5591, :5617-5623)_
 
 ### What a parked coroutine waits on — `dump()` (3.3)
 
 A coroutine that never resumes says nothing by itself. `CoroutineScheduler::dump()` lists the coroutines
 parked on THIS thread — the roots it owns, by the name given at spawn, and, with suspension tracking on,
-what each one waits on, for how long, and the coroutine it awaits — longest waits first. _(scheduler.h:1013)_
+what each one waits on, for how long, and the coroutine it awaits — longest waits first. _(scheduler.h:1030)_
 
 ```cpp
 // on the thread that runs the coroutines (a VirtualCore thread: inside a handler, onInit, a coroutine)
@@ -443,11 +443,11 @@ sched.dump(std::cerr); // "fetch-price" 0x… task 2.1 s -> 0x… ask 2.1 s
 - **Off costs one branch.** Every awaiter of qb and of the modules records in `await_suspend` — first, or, a
   task's and a generator's, last, just before the transfer: while no thread tracks, names or not, it is one load of
   a process-wide count and one branch — no thread-local access, no clock, nothing in the frame. On, a suspension
-  records its kind and the CPU counter. _(scheduler.h:999)_
+  records its kind and the CPU counter. _(scheduler.h:1016)_
 - **A name is given at spawn** — `spawn("name", fn)`, `spawn_detached("name", fn)`, the scheduler's
   `spawn(name, task)` — and lives as long as the frame; an unnamed spawn stores nothing. While a named coroutine
   lives, every frame destruction on its thread pays one name lookup and on another thread one thread-local read;
-  suspensions pay nothing for names. _(Actor.h:1561, scheduler.h:977)_
+  suspensions pay nothing for names. _(Actor.h:1561, scheduler.h:994)_
 - **An awaitable of your own labels itself**: `qb::io::async::track_suspension(h, "my queue")` first in its
   `await_suspend`. One that does not leaves the coroutine with the record of its PREVIOUS wait, ageing.
   `scripts/check-awaiter-tracking.py` holds every awaiter of qb and of the modules to it. _(tracking.h:209)_
@@ -468,7 +468,7 @@ sched.dump(std::cerr); // "fetch-price" 0x… task 2.1 s -> 0x… ask 2.1 s
   name. `scripts/check-awaiter-copy.py` holds every awaiter of qb and of the modules to it. _(channel.h:332)_
 - A `parked_coroutine` gives `frame`, `name`, `kind` (`"sleep"`, `"io"`, `"ask"`, `"mutex"`, `"task"`, … —
   `"watcher"` for a coroutine parked on a loop watcher with no record), `age`, `waits_on` (the awaited
-  coroutine, for `"task"` and `"generator next"`) and `root`. Call `dump()` on the scheduler's thread; it allocates. _(scheduler.h:562)_
+  coroutine, for `"task"` and `"generator next"`) and `root`. Call `dump()` on the scheduler's thread; it allocates. _(scheduler.h:579)_
 
 ### Network actors via `qb::io::use<>`
 
@@ -576,13 +576,13 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   3.4).
 - QUIC/HTTP3: `qb::io::use<T>::quic::{client,server,io_handler}` (needs `QB_HAS_QUIC`).
 - A server-associated TCP session's `ip()` returns an owned `std::string` from its socket's lazy peer-IP cache. Failed/non-IP lookups are not cached; socket moves transfer the cache, while close, raw release and low-level connection attempts invalidate it. After a raw-handle/static-helper peer mutation, call `transport().invalidate_peer_ip()`. Custom transports without a compatible `peer_ip()` retain their endpoint fallback. _(src/qb/io/async/tcp/client.h:239-253; src/qb/io/system/sys__socket.h:1316-1327)_
-- QUIC `smoothed_rtt(connection_id)` is an optional per-peer duration, not the server's aggregate statistic. `set_accepting_connections(false)` asks a live listener to refuse new handshakes while known CIDs continue; check its boolean result. `peer_endpoint(connection_id)` (since 3.4) tells the peer's address, the last one it has proven: key a per-client limit on it, never on what a request says. Custom backends inherit `nullopt` / `false` defaults, so callers must choose an explicit fallback rather than assume these capabilities exist. Neither endpoint call creates a missing backend. _(src/qb/io/quic/backend.h:109-113; src/qb/io/async/quic/endpoint.h:1820-1828; src/qb/io/quic.cpp:1092-1113,3646-3654)_
-- QUIC `extend_stream_credit` updates the backend immediately. The endpoint flushes it synchronously outside event dispatch and batches it until the current handlers unwind inside dispatch; direct native callers explicitly drain packets after granting credit. _(src/qb/io/async/quic/endpoint.h:2052-2087; src/qb/io/quic.cpp:873-906)_
-- Native QUIC `wants_write()` exposes the due writer attempt; readiness can produce an empty packet vector. Queued data the transport refused -- stream or connection credit, congestion window, pacing -- does not make an attempt due: a read, a credit grant or the SDK timer does, so an endpoint never keeps EV_WRITE armed on refused data. _(src/qb/io/quic.cpp:605-612)_
-- A stream ngtcp2 refuses for lack of its OWN credit is parked (`park_credit_blocked_stream`) until the peer's MAX_STREAM_DATA reaches `extend_max_stream_data_cb`; the writer goes on with the next stream, the DATAGRAMs and the control frames. With the connection's credit spent (`conn_get_max_data_left`), DATAGRAMs (never flow controlled) and control frames still go out. _(src/qb/io/quic.cpp:1964-1972,1982-1988,2434-2439)_
-- QUIC `max_streams_bidi` / `max_streams_uni` are concurrent peer-stream quotas. For a peer-initiated bidi or uni stream that reached `stream_open_cb`, the native backend returns one same-direction slot on close; ngtcp2 renews implicitly opened streams itself. _(src/qb/io/quic.cpp:1711-1712,2441-2494)_
-- QUIC's limit on the streams THIS side opens is cumulative and raised by MAX_STREAMS as streams end: before an open that may go past it, read `bidirectional_streams_left()` / `unidirectional_streams_left()` (since 3.4) -- a `std::optional`: 0 when the credit is spent AND when the connection is not up, one value for both; no value when the backend does not tell its credit (no raise will come) -- and at 0 wait for `event::stream_limit_raised`, told for the initial limit after `connected`, then per raising MAX_STREAMS. An `open_bidirectional_stream()` past the limit throws `std::runtime_error` and opens nothing. _(src/qb/io/async/quic/endpoint.h:2675-2708; src/qb/io/async/quic/events.h:131-139)_
-- The event loop's kill of a QUIC endpoint's watcher -- `fd_kill()`, for a socket the loop's backend cannot watch or finds closed -- fails the endpoint's transport (since 3.4, Huly QB-1284; 3.3.0 read the kill as readiness, and the watcher was not started again). The endpoint tests it first in its I/O handler (`killed_by_its_loop()`), then `fail_on_the_loops_kill()`: the close is told with `transport_error`, the `system` code space, the socket's error -- EBADF for a socket gone, else ENOMEM (WSAENOTSOCK, WSAENOBUFS on Windows) -- and the phrase "the QUIC endpoint's UDP socket was refused by its event loop". A client's transport fails as a failed read fails it; a server tells each connected peer's close in the order of their ids, then connection 0's, each once. The watcher is not started again there: a `listen()` or `connect()` starts the next transport. _(src/qb/io/async/quic/endpoint.h:2557-2559,3081-3106; src/qb/io/async/listener.h:2624-2635,2646-2649)_
+- QUIC `smoothed_rtt(connection_id)` is an optional per-peer duration, not the server's aggregate statistic. `set_accepting_connections(false)` asks a live listener to refuse new handshakes while known CIDs continue; check its boolean result. `peer_endpoint(connection_id)` (since 3.4) tells the peer's address, the last one it has proven: key a per-client limit on it, never on what a request says. Custom backends inherit `nullopt` / `false` defaults, so callers must choose an explicit fallback rather than assume these capabilities exist. Neither endpoint call creates a missing backend. _(src/qb/io/quic/backend.h:109-113; src/qb/io/async/quic/endpoint.h:1845-1853; src/qb/io/quic.cpp:1106-1127,3697-3705)_
+- QUIC `extend_stream_credit` updates the backend immediately. The endpoint flushes it synchronously outside event dispatch and batches it until the current handlers unwind inside dispatch; direct native callers explicitly drain packets after granting credit. _(src/qb/io/async/quic/endpoint.h:2075-2112; src/qb/io/quic.cpp:879-912)_
+- Native QUIC `wants_write()` exposes the due writer attempt; readiness can produce an empty packet vector. Queued data the transport refused -- stream or connection credit, congestion window, pacing -- does not make an attempt due: a read, a credit grant or the SDK timer does, so an endpoint never keeps EV_WRITE armed on refused data. _(src/qb/io/quic.cpp:609-616)_
+- A stream ngtcp2 refuses for lack of its OWN credit is parked (`park_credit_blocked_stream`) until the peer's MAX_STREAM_DATA reaches `extend_max_stream_data_cb`; the writer goes on with the next stream, the DATAGRAMs and the control frames. With the connection's credit spent (`conn_get_max_data_left`), DATAGRAMs (never flow controlled) and control frames still go out. _(src/qb/io/quic.cpp:1978-1986,1996-2002,2448-2453)_
+- QUIC `max_streams_bidi` / `max_streams_uni` are concurrent peer-stream quotas. For a peer-initiated bidi or uni stream that reached `stream_open_cb`, the native backend returns one same-direction slot on close; ngtcp2 renews implicitly opened streams itself. _(src/qb/io/quic.cpp:1725-1726,2455-2508)_
+- QUIC's limit on the streams THIS side opens is cumulative and raised by MAX_STREAMS as streams end: before an open that may go past it, read `bidirectional_streams_left()` / `unidirectional_streams_left()` (since 3.4) -- a `std::optional`: 0 when the credit is spent AND when the connection is not up, one value for both; no value when the backend does not tell its credit (no raise will come) -- and at 0 wait for `event::stream_limit_raised`, told for the initial limit after `connected`, then per raising MAX_STREAMS. An `open_bidirectional_stream()` past the limit throws `std::runtime_error` and opens nothing. _(src/qb/io/async/quic/endpoint.h:2722-2755; src/qb/io/async/quic/events.h:131-139)_
+- The event loop's kill of a QUIC endpoint's watcher -- `fd_kill()`, for a socket the loop's backend cannot watch or finds closed -- fails the endpoint's transport (since 3.4, Huly QB-1284; 3.3.0 read the kill as readiness, and the watcher was not started again). The endpoint tests it first in its I/O handler (`killed_by_its_loop()`), then `fail_on_the_loops_kill()`: the close is told with `transport_error`, the `system` code space, the socket's error -- EBADF for a socket gone, else ENOMEM (WSAENOTSOCK, WSAENOBUFS on Windows) -- and the phrase "the QUIC endpoint's UDP socket was refused by its event loop". A client's transport fails as a failed read fails it; a server tells each connected peer's close in the order of their ids, then connection 0's, each once. The watcher is not started again there: a `listen()` or `connect()` starts the next transport. _(src/qb/io/async/quic/endpoint.h:2598-2600,3128-3153; src/qb/io/async/listener.h:2644-2655,2666-2669)_
 
 ### A client that keeps its connection — `<qb/io/reconnect.h>` (3.3)
 
@@ -681,8 +681,8 @@ task does not keep that core alive, and its loop exits when its last actor dies.
 on that core alive until the task reports completion (or complete the work before shutdown). It cannot be used
 with `qb::ask` or any patterns-library helper, all of which require a `ScopedCoroContext`; passing a
 `CoroContext` there is a compile error, not a runtime risk. _(Actor.h:1456-1514;
-VirtualCore.h:1779-1790; coroutine-detached.cpp:878-938)_
-The core loop breaks when `__reap__()` reports the last actor gone. _(VirtualCore.cpp:1163-1165)_
+VirtualCore.h:1780-1791; coroutine-detached.cpp:878-938)_
+The core loop breaks when `__reap__()` reports the last actor gone. _(VirtualCore.cpp:1167-1169)_
 
 ```cpp
 void on(const AuditEvent &) {
@@ -786,7 +786,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   every coroutine discovery on that actor hangs until its timeout. (Exactly `resolve_ask`'s rule.)
   There is **no `status` field**: presence *is* the status — a dead actor never replies. Prefer
   `co_await qb::require<Target>(context(), timeout)`, which correlates the replies for you.
-  _(Event.h:915-928)_
+  _(Event.h:940-953)_
 - **Death watch (3.3)** — `registerEvent<qb::DownEvent>(*this); watch(id);` from any actor, of an actor on any core: one
   `DownEvent{watched, reason}` per watch. Target-down answers follow the destructor; `unknown` and `core_stopped` need no target destructor. `unwatch(id)` is final (no answer after it, even one
   in flight). Instance generations distinguish replacements; logical service watch tickets distinguish
@@ -803,7 +803,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
 - **Blocking work** — `callback(fn)` calls `fn` inline; `callback(fn, delay > 0)` runs it later on
   the **same** core. Neither makes a blocking call non-blocking. Prefer a non-blocking API or
   `co_await ctx.offload(fn, copied_values...)` inside an actor coroutine; a worker actor is another
-  option only when placed on a different core and returning the result by event. _(io.h:1813-1849;
+  option only when placed on a different core and returning the result by event. _(io.h:1925-1961;
   Actor.h:2449-2479; offload.h:313)_
 
 ## Invariants & gotchas (cite-backed; violating these = UB, terminate, or miscompile)
@@ -840,7 +840,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   failure removes the actor; a pre-start id is only a reservation. Gate use on readiness, not id validity.
   No scheduler is bound for that first resume: a `sleep(0)` or an inline callback that queues during
   it binds the loop's own on a cold path, so it lands on the loop's ready drain.
-  _(Actor.cpp:668-683; VirtualCore.cpp:777-789, :942-954, :1316-1338; coroutine/scheduler.h:1262-1266)_
+  _(Actor.cpp:668-683; VirtualCore.cpp:775-787, :948-960, :1316-1338; coroutine/scheduler.h:1279-1283)_
 - **An `offload` callable runs on a pool thread, not on the loop.** Capturing `this`, an actor member,
   a qb-io object or a reference into the loop's state is a data race with the loop that owns it; hand
   the call values and take its result back by `co_await`. A running call cannot be interrupted, and a
@@ -910,7 +910,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   your pushes to that destination). _(VirtualCore.cpp `push_reply`, `push_forward`)_
   Raw `send(Event const&)` uses `_self_pipe` directly only when the destination's logical core
   equals the current core; cross-core fallback still selects the destination pipe and clears
-  `alive` in the copied header. _(VirtualCore.cpp:1583-1598, :2483-2487)_
+  `alive` in the copied header. _(VirtualCore.cpp:1583-1598, :2474-2479)_
 - **`addRefActor<T>()` returns a phase-aware `qb::ActorHandle<T>` (alias `RefActorHandle<T>`);**
   check `valid()` before sending, because terminal core teardown returns an empty handle without constructing
   a child. `get()` revalidates the ID without writing through a const handle and returns `nullptr` while Activating, after failed init or after death;
@@ -925,7 +925,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   target and drops to a dead one) rather than read its state, and re-check `is_active()` yourself
   before a direct call that must not land mid-init or post-kill. `findActor`, every `ActorHandle` accessor and `is_actor_alive`
   require `is_active()`. The registry check `is_actor_alive_or_activating` keeps an actor from its
-  constructor on, unless it is killed or its activation failed. _(VirtualCore.h:1278-1300;
+  constructor on, unless it is killed or its activation failed. _(VirtualCore.h:1279-1301;
   the inventory table Actor.h:881-925)_
 - **A service tag registers before the cores, or not while they live.** Its 16-bit tag is
   process-stable, while every actual service incarnation has a nonzero-generation ActorId.
@@ -939,13 +939,13 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   it can finish afterwards only while another actor keeps the same VirtualCore running);
   both must be called from the actor's own worker thread. An exception escaping either body (other than
   `cancelled_error`) is caught by the wrapper and REPORTED on `std::cerr`; it reaches no caller, so catch it in the
-  body and answer through an event. _(`spawn_detached` Actor.h:1514 / VirtualCore.h:1725-1737; `spawn` Actor.h:1551 /
-  VirtualCore.h:1749-1762)_ The core loop breaks when `__reap__()` reports no actors. _(VirtualCore.cpp:1163-1165)_
+  body and answer through an event. _(`spawn_detached` Actor.h:1514 / VirtualCore.h:1726-1738; `spawn` Actor.h:1551 /
+  VirtualCore.h:1750-1763)_ The core loop breaks when `__reap__()` reports no actors. _(VirtualCore.cpp:1167-1169)_
 - **A by-value parameter that the coroutine never assigns to: `qb::io::async::pin_frame_copy(param)` first** — clang
   older than 22 on x86-64 Linux / Intel macOS folds the copy into the caller's `byval` slot and spills it into the frame
   at alignment 8 while reading it at 64 (LLVM issue 159571): a layout-dependent crash at `-O2`/`-O3` that `-O0` and the
   sanitizers never show. The call emits no instruction and is a no-op on GCC, MSVC and clang-cl; every `qb::ask*` pattern
-  coroutine opens with it (`qb::ask` itself is an awaitable, not a coroutine). _(coroutine/utils.h:404; request.h:286, resilience.h:469)_
+  coroutine opens with it (`qb::ask` itself is an awaitable, not a coroutine). _(coroutine/utils.h:404; request.h:286, resilience.h:500)_
 - **Handle memory refusal at creation and suspension.** A new system block for a task or async generator reserves
   room for its wake on every scheduler on that thread. A refused reserve throws `std::bad_alloc` from creation or
   from construction of a later scheduler. For a program's own promise, the first qb wait that can queue the frame
@@ -977,7 +977,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   deadline, a `Supervisor`'s restart window, a `qb::deadline` (`deadline_in`, `deadline_at`, `remaining`, `ask_by`) and the clock
   `ask_guarded` / `rate_limiter::acquire(ctx)` hand their breaker and limiter are on `qb::mono_now()`, like the request deadlines. For a
   continuously-updating value use `qb::wall_now()` /
-  `qb::unix_nanos(qb::wall_now())`. _(Actor.h:811-828; VirtualCore.h:1089-1101; VirtualCore.cpp:1751-1758)_
+  `qb::unix_nanos(qb::wall_now())`. _(Actor.h:811-828; VirtualCore.h:1090-1102; VirtualCore.cpp:1735-1742)_
 - **`getCoreStats()` reads the CALLER's own core; a view across cores is asked for, never read.** It returns a copy of
   `qb::CoreStats` — cumulative counters the core's thread writes and never resets: passes, events received, events
   published into another core's mailbox, publishes that met a full mailbox, `EventQOS0` drops, io callbacks.
@@ -1026,25 +1026,25 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   when that core stops is answered `core_stopped`, whatever ended the target meanwhile -- a test that expects the
   target's own reason must hold the target until the watch is registered (Huly QB-1072). Nothing follows `unwatch()`.
   A `DownEvent` whose type the watcher did not register is an `unhandled` dead letter; internal watch events never are.
-  _(VirtualCore.cpp:1483-1511, :1952-1967, :2114-2158, :2193-2209)_
+  _(VirtualCore.cpp:1483-1511, :1936-1951, :2098-2142, :2177-2193)_
 - **One listener per thread; never share I/O objects across threads.** Construct and destroy an async
-  object on the same thread whose `listener::current` it bound to. _(async/listener.h:237-249; async/io.h:373-378, :393-394, :402-406)_
+  object on the same thread whose `listener::current` it bound to. _(async/listener.h:237-249; async/io.h:448-453, :468-469, :477-481)_
 - **Don't call `async::run`/`run_once`/`run_until`/`run_sync`/`run_for` from inside a coroutine or actor
   handler** already under the scheduler — throws `std::logic_error` (asserts in debug). Inside an actor,
-  drive coroutines via `spawn()` (or `spawn_detached()`), never `run_sync`. _(listener.h:2474-2488; mixin.h:63-71)_
+  drive coroutines via `spawn()` (or `spawn_detached()`), never `run_sync`. _(listener.h:2489-2503; mixin.h:63-71)_
 - **The standalone drivers park, they do not sleep.** `run_until`, `run_sync` and `run_for` park a pass that
   did nothing in the loop's own backend: io readiness or a timer ends the park at poll latency, and the 1 ms
   cap only bounds a wait nothing ends (they used to sleep blind — 50 µs, 1 ms, 1 ms — and a sub-millisecond
   sleep is served at the millisecond on Windows, so a reply sat unread for 1–2.5 ms). The `status` of
   `run_until` is read unsynchronised: flip it on the loop thread, from a handler, a callback or a coroutine
-  the loop runs — never from another thread. _(listener.h:2563; coroutine/utils.h:233, :307)_
+  the loop runs — never from another thread. _(listener.h:2582; coroutine/utils.h:233, :307)_
 - **`async::init()` is a no-op** (the listener is a self-initializing `thread_local`). Do **not**
   `listener::current.clear()` to "re-init" — it destroys live objects' kernel watchers and dangles
-  them. _(listener.h:2454-2466)_
-- **`callback(fn)` and `callback(fn, delay<=0)` run `fn` inline immediately,** not next iteration — despite the name they do NOT defer. To break re-entrancy (run after the current handler unwinds) use **`qb::io::async::defer(fn)`**, never a bare `callback` or a magic tiny-delay timer. _(io.h:1818-1858)_ _(listener.h:2529)_
+  them. _(listener.h:2469-2481)_
+- **`callback(fn)` and `callback(fn, delay<=0)` run `fn` inline immediately,** not next iteration — despite the name they do NOT defer. To break re-entrancy (run after the current handler unwinds) use **`qb::io::async::defer(fn)`**, never a bare `callback` or a magic tiny-delay timer. _(io.h:1930-1970)_ _(listener.h:2547)_
 - **Coroutine lambdas with reference/loop-variable captures dangle after the first suspension.** Store
   the lambda in a variable, pass loop vars by value, and pass `spawn_detached`/`spawn` the callable
-  without trailing `()` so its closure is moved into an owning frame. _(scheduler.h:934-970)_
+  without trailing `()` so its closure is moved into an owning frame. _(scheduler.h:951-987)_
 - **A coroutine scheduler destroys the coroutines it owns when it is destroyed** (sixteen passes at most), and
   abandons them -- destroying nothing, one WARNING line that names the order, the count in
   `abandoned_coroutine_frames_total()` -- only after its thread's `listener::current`, on another thread than its own,
@@ -1079,13 +1079,13 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   message at 100 MB (`QB_MAX_MESSAGE_SIZE`); exceeding them marks the protocol `not_ok()` and closes the
   connection (a datagram object drops the datagram, 3.4, Huly QB-1381). A protocol signals unrecoverable framing errors via `not_ok()` -- from `getMessageSize()` as from
   `onMessage()`, the connection closes on the event that carried the bad bytes, after a reply already queued
-  (3.3, Huly QB-293). _(config.h:251, :265, :175; protocol/base.h:641)_ A TCP or TLS session sets its own caps:
+  (3.3, Huly QB-293). _(config.h:251, :265, :175; protocol/base.h:659)_ A TCP or TLS session sets its own caps:
   `set_max_read_buffer_size(n)` and `set_max_write_buffer_size(n)` are public on `async::tcp::client` (3.4, Huly
   QB-86). The read cap is exact: a read takes at most the room left under it -- a cap below the 64 KiB read bucket
   still reads -- and the session is disconnected with `buffer_overflow` only by a read that finds its input buffer
   already at the cap, whether more octets or the peer's end of stream brings that read. Size it to the largest
   message the protocol frames, not to a multiple of 64 KiB; 0 reads nothing more, and ends a lingering close at the
-  peer's next octet. _(src/qb/io/async/tcp/client.h:93-97; src/qb/io/stream.h:237-242)_
+  peer's next octet. _(src/qb/io/async/tcp/client.h:93-97; src/qb/io/stream.h:249-254)_
 - **TLS is secure-by-default; prefer the value-semantic `qb::io::ssl::Context`.** `Context::client()` /
   `Context::server(cert,key).alpn({...})` — copy = share one `SSL_CTX`, **no user `SSL_CTX_free`**,
   fail-closed (`ok()`/`error()`). Hand it to `ssl::socket{ctx}` / `ssl::listener{ctx}` (or `connect()`
@@ -1094,11 +1094,11 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   yours alone is `Context::adopt(SSL_CTX_new(TLS_client_method()))` with `min_version()`, `trust(file)` and
   `verify(VerifyMode::peer)`. `set_insecure()`
   (before connect) disables MITM protection. Raw `create_client_context`/`create_server_context` (caller-owned,
-  free with `SSL_CTX_free`) stay as an advanced escape hatch. _(ssl/context.h:157; ssl/socket.h:586-620, :85, :97)_
-  `socket::set_insecure()` is declared at `ssl/socket.h:1263`.
+  free with `SSL_CTX_free`) stay as an advanced escape hatch. _(ssl/context.h:157; ssl/socket.h:633-667, :104, :116)_
+  `socket::set_insecure()` is declared at `ssl/socket.h:1331`.
   A certificate file is a CHAIN -- the leaf, then the intermediates a peer needs: since 3.3 every loader
   (`Context::server` / `identity`, `create_server_context`, `configure_client_certificate`) presents all it
-  holds (Huly QB-611). _(ssl/context.cpp:494)_
+  holds (Huly QB-611). _(ssl/context.cpp:498)_
 - **A port is shared only by name (3.3): `listen(ep, qb::io::tcp::listen_options{.reuse_port = true})`.**
   _(tcp/listener.h:32-46)_ Every listener that asks shares the port and, on Linux, the kernel balances the accept
   across them -- one listener per core, each serving its own connections. Windows refuses the listen with
@@ -1124,16 +1124,16 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   paths and http static roots resolve through `qb::io::sys::resolve_resource` — a relative path is found from the cwd **or
   the running executable's own dir** (`self_path()`/`self_dir()`), so a binary shipped next to its assets/certs runs from any
   cwd; absolute paths pass through unchanged. URL/route paths, actor event path fields, and remote/wire paths (redis
-  module-load, pgsql server-side COPY) deliberately stay `std::string`. _(file.h:115, :140, :370; ssl/socket.h:97)_
+  module-load, pgsql server-side COPY) deliberately stay `std::string`. _(file.h:115, :140, :370; ssl/socket.h:116)_
 - **`file_watcher`/`directory_watcher` own their watched path string.** qev's `ev_stat` stores the path
   **pointer** without copying, so the watcher keeps a `std::string _watched_path` alive for its lifetime — never
-  hand `ev::stat` a temporary's `c_str()`. _(io.h:2082-2093; ev++.h:785)_
+  hand `ev::stat` a temporary's `c_str()`. _(io.h:2194-2205; ev++.h:785)_
 - **Reusing one io object for the next connection** (a client that is itself the io of every connection it
   opens): `disconnect()` defers `dispose()` to the watcher's next dispatch — a `start()` or `reset_io_state()`
   before it loses the disconnection, and so does a `start()` from inside `on(event::disconnected&&)` (debug
   assertions). A standalone client that needs the teardown done when it returns calls the protected
   `disconnect_now()`; `reset_for_reconnect()` clears both buffers and the protocols before the next transport is
-  installed; `start()` arms writing at once when `out()` already holds data. _(io.h:5235-5289, :4782-4791, :6021-6029, :6999-7011)_
+  installed; `start()` arms writing at once when `out()` already holds data. _(io.h:5542-5607, :5086-5095, :6340-6348, :7403-7415)_
 - **`clear_protocols()` from the read loop's dispatch** (a protocol's `onMessage()`, the handler it hands the message
   to, anything they call) detaches every protocol at once — `protocol()` is the `NoProtocol` sentinel, a protocol
   switched in afterwards is the active one — and destroys them once that dispatch has returned, not under the
@@ -1153,9 +1153,9 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   protocols end with the dispatch flag raised and no read pass on the stack: a destructor that
   calls `resume_reading()` there asks the loop for what the suspension retained, as from anywhere else, and a
   dispatch refused during the ending (the destructor ran the loop itself) is asked again once it is over.
-  _(protocol.h:709-769, :621-639, :657-663; io.h:5164-5170, :2480-2482; buffered_io.h:264-266)_
+  _(protocol.h:766-826, :678-696, :714-720; io.h:5469-5475, :2592-2594; buffered_io.h:266-268)_
   `reset_for_reconnect()`
-  stays out of handlers: it empties `in()` under the dispatch. _(io.h:5135-5143, :6602-6639, :6990-6991; protocol.h:504-580)_
+  stays out of handlers: it empties `in()` under the dispatch. _(io.h:5440-5448, :6981-7023, :7394-7395; protocol.h:561-637)_
 - **A standalone io's `dispose()` ends its transport** (Huly QB-1060, QB-1270): once the watcher is stopped, after
   `on(event::disconnected&&)` — which still sees it as the connection left it — and before `on(event::dispose&&)`.
   When the peer's EOF or a socket error ended the connection it is closed (`disconnect()` if any, then `close()`):
@@ -1169,7 +1169,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   socket. Closing the
   transport again in `on(event::dispose&&)` is harmless. Install the next connection's transport once `dispose()` has
   returned. In 3.3 the half-closed descriptor stayed in the object: a peer that kept writing blocked for ever.
-  _(io.h:6845-6849, :6923-6929; teardown.h:413-465, :273-279)_
+  _(io.h:7247-7251, :7327-7333; teardown.h:434-488, :273-279)_
 - **An io object is freed in `on(event::dispose&&)` -- or, derived from `destructible_in_handlers<T>`, in any of its
   handlers** (3.4, Huly QB-1284). Freed inside another handler -- `on(message)`, `on(event::disconnected&&)`,
   `on(event::eof&&)` ... --, the frame of qb that ran the handler reads it after it returns: a use-after-free. The
@@ -1201,7 +1201,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   it (the opt-in is per type): it costs the object a pointer, a dispatch one frame, a message one test, a notification
   handler the class declares one more, and where protocols end a test after each destructor. A QUIC endpoint destroyed
   under its own frames STOPS the process instead.
-  _(destructible.h:478-503, :254-298; io.h:517, :6504, :6840)_
+  _(destructible.h:478-503, :254-298; io.h:601, :6881, :7242)_
 - **A socket the loop is closing after its peer is that thread's** (Huly QB-1270): a blocking `async::run()` returns
   when the last one is gone — up to `linger()` later against a silent peer, at once when the peer closes or
   `linger()` is zero; an engine never waits (its cores stop, the sockets close with them). The bound runs on the
@@ -1211,7 +1211,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   the refused connection: its error is returned). A TLS socket detaches its `SSL` object from the
   descriptor it gives away: a `write()` on the transport afterwards fails. To let a peer that is STILL SENDING read
   your last bytes, a session calls `close_after_deliver()` (time-bounded only); `disconnect()` is the abort.
-  _(lingering_close.h:59, :68; lingering_close.cpp:46, :58; socket.cpp:1432-1439)_
+  _(lingering_close.h:63, :85; lingering_close.cpp:46, :58; socket.cpp:1441-1448)_
 - **A TLS failure is told in `event::disconnected`, never a clean end** (3.4, Huly QB-1284), with the error of the call
   that failed -- never a teardown call's: a handshake that failed (a certificate refused, an alert), a fatal alert the
   peer sent, a record refused, an `SSL_ERROR_SYSCALL` with no system error set -- `error_code` OpenSSL's first queued
@@ -1281,7 +1281,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   after `buffer_overflow` (a write) it reads once first, after `message_too_large` the rest of the oversized message
   is unread and the close resets whatever it does; and it is not destroyed while connected -- `disconnect()`, then a
   loop pass, which hands the descriptor to the loop, before the object dies.
-  _(teardown.h:292, :441-446, :342-346, :310-315; io.h:4632-4636, :6849; ssl/socket.cpp:1373-1412, :1417-1427)_
+  _(teardown.h:292, :463-469, :361-365, :329-334; io.h:4899-4903, :7251; ssl/socket.cpp:1382-1421, :1426-1436)_
 - **A handler that closes its object's transport ends the object** (since 3.4, Huly QB-1424). `close()` or
   `transport().close()` in `on(message)`, `on(pending_read)`, `on(eof)`, `on(pending_write)`, `on(eos)` or the
   `with_timeout` timer: `on(event::disconnected&&)` once as the handler returns, reason `user_initiated`, no error; what
@@ -1298,15 +1298,15 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   `disconnected(id)` override finds a handed-over session's transport closed: read the peer in `on(event::disconnected&&)`.
   That override calls the registry's own at its end; one that throws first is logged, and the registry takes the session
   that ended out itself (3.4, Huly QB-1352).
-  _(io.h:6885-6919)_
+  _(io.h:7287-7323)_
 - **A server's session closes after its peer** (Huly QB-1089): once its `close_after_deliver()` output is
-  delivered and `event::eos` reported, it shuts its sending side down (`begin_linger()`, io.h:4625-4650, from :4701-4703),
-  then reads and drops what the peer still sends (`linger_read()`, io.h:4717-4732, from :6717-6721) until the peer
+  delivered and `event::eos` reported, it shuts its sending side down (`begin_linger()`, io.h:4892-4917, from :4973-4975),
+  then reads and drops what the peer still sends (`linger_read()`, io.h:4989-5004, from :7110-7114) until the peer
   closes, the socket fails, or `linger()` elapses (2 s; `set_linger(qb::duration)`, zero closes at once); only then
   does `dispose()` run. A session whose read cap is 0 drains nothing: its linger ends at the peer's next octet. Closing at once reset a peer still sending — its send failed, and on Windows the reset
   dropped the answer it had not read. `lingering()` says a session is closing (never open work); `disconnect()`
   still aborts at once; a server's teardown destroys a lingering session without waiting; `extractSession()` takes
-  one out of it once its `on(event::extracted&&)` has returned (`cancel_linger()`, io_handler.h:221-222). Bounded in time alone: it is what lets a peer that
+  one out of it once its `on(event::extracted&&)` has returned (`cancel_linger()`, io_handler.h:245-246). Bounded in time alone: it is what lets a peer that
   is still sending read the answer.
 - **Suspend the reading instead of queueing what you cannot take yet (3.4, Huly QB-1270).** `pause_reading()` in the
   handler of a message makes it the last of its read pass -- consumed whole, the rest of what one read brought stays
@@ -1324,7 +1324,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   read, whatever the component writes. `async::io` and `async::input`, stream transports only: the calls do
   not compile on a datagram transport. A server is an `input<>` whose read accepts: suspended, it accepts nothing
   and the connections wait in the listen backlog. `stop()` is another thing -- it stops the watcher whole.
-  _(io.h:5354-5360, :5374-5381, :6149-6157, :6541-6558, :4967-5002, :4906-4923, :5297-5298, :6878-6881, :4871-4873)_
+  _(io.h:5672-5678, :5692-5699, :6508-6523, :6918-6937, :5271-5306, :5210-5227, :5615-5616, :7280-7283, :5175-5177)_
 - **An optional I/O handler the detection cannot see is never called — silently.** `disconnected`, `eos`,
   `pending_read`, `dispose`, ... are dispatched under `if constexpr (qb::has_on<D, Evt>)`: it probes an RVALUE, so
   take `on(Evt&&)` or `on(Evt const&)`, never `on(Evt&)`; and it is access-checked inside the `has_method_on` struct,
@@ -1359,8 +1359,8 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   stream), and the peer's next data stops it (`STOP_SENDING`). A server's `on(Session&)` hook that throws ends that
   session and `registerSession()` returns `nullptr`. A protocol you write: declare its `onMessage()`
   without `noexcept`, or a throw in it still terminates. A JSON handler's exception is no longer reported as a protocol
-  error. _(teardown.h:131-168, :218-253; io.h:2973-2990, :214-219, :517-563; protocol/accept.h:119-130;
-  event/disconnected.h:51-57; quic/endpoint.h:390-467; quic/io_handler.h:909-998)_
+  error. _(teardown.h:131-168, :218-253; io.h:3095-3112, :249-258, :601-653; protocol/accept.h:119-130;
+  event/disconnected.h:51-57; quic/endpoint.h:395-472; quic/io_handler.h:947-1036)_
 - **Server bind is exclusive on Windows.** `socket::pserve` sets `SO_EXCLUSIVEADDRUSE` on Windows (`#ifdef _WIN32`)
   so an in-use bind fails fast with `WSAEADDRINUSE` and no other process can hijack/shadow the port; POSIX keeps
   `SO_REUSEADDR` (TIME_WAIT rebind). _(sys__socket.cpp:510-531)_

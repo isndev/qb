@@ -41,7 +41,7 @@ The patterns also use two timing tools from `qb-io`:
   `scoped_callback` held as an actor member when you want a cancellable handle.
 - `Actor::time()` returns a per-iteration cached nanosecond timestamp — uniform within one handler.
   For a fresh reading use `qb::unix_nanos(qb::wall_now())` (`qb/system/time.h`).
-<!-- src: qb/src/qb/core/Actor.h:1551,2410-2412, qb/src/qb/core/Actor.h:876-879, qb/src/qb/core/Actor.cpp:822-842, qb/src/qb/io/async/io.h:1773-1781,1808 -->
+<!-- src: qb/src/qb/core/Actor.h:1551,2410-2412, qb/src/qb/core/Actor.h:876-879, qb/src/qb/core/Actor.cpp:822-842, qb/src/qb/io/async/io.h:1885-1893,1920 -->
 
 ## The patterns library (`<qb/core/patterns.h>`)
 
@@ -157,7 +157,7 @@ Two rules keep an actor FSM correct:
   actor's coroutine scope; if you want a timer handle instead, hold a `scoped_callback` as a member so
   the actor's own destructor cancels it. See [Error handling — the two guards](../6_guides/error_handling.md#fire-and-forget-callbacks-outlive-their-captures)
   and [Capture safety](../5_core_io_integration/async_in_actors.md#capture-safety-the-actor-may-be-gone).
-  <!-- src: qb/src/qb/core/Actor.h:876-879, qb/src/qb/core/Actor.cpp:822-842, qb/src/qb/core/VirtualCore.cpp:2549-2559,1487-1511 -->
+  <!-- src: qb/src/qb/core/Actor.h:876-879, qb/src/qb/core/Actor.cpp:822-842, qb/src/qb/core/VirtualCore.cpp:2541-2551,1487-1511 -->
 
 For a larger machine, a `std::map<State, std::map<Input, Handler>>` transition table makes the
 states and transitions explicit and keeps each handler small — see the full coffee-machine FSM in
@@ -719,7 +719,7 @@ specific: `spawn` increments the very counter this handler is polling
 member-owned `scoped_callback` gives the same lifetime binding without touching the count. A bare
 `qb::io::async::callback` would give neither — its timer is owned by the loop, so it can fire after
 the actor is gone, and the `is_alive()` guard above is only valid because the *handle* is a member.
-<!-- src: qb/src/qb/core/VirtualCore.h:1794-1806, qb/src/qb/io/async/io.h:1966-1974 -->
+<!-- src: qb/src/qb/core/VirtualCore.h:1795-1807, qb/src/qb/io/async/io.h:2078-2086 -->
 
 The full coroutine contract — the dangling-closure rule, the `task<void>` type, the scheduler, and
 the safety requirements — lives on the [Coroutines](../3_qb_io/coroutines.md) page. The footgun to
@@ -742,7 +742,7 @@ context.
   cancels the watcher. See
   [Error handling](../6_guides/error_handling.md#fire-and-forget-callbacks-outlive-their-captures) and
   [Capture safety](../5_core_io_integration/async_in_actors.md#capture-safety-the-actor-may-be-gone).
-  <!-- src: qb/src/qb/core/Actor.h:876-879, qb/src/qb/core/Actor.cpp:822-842, qb/src/qb/core/VirtualCore.cpp:2549-2559,1487-1511 -->
+  <!-- src: qb/src/qb/core/Actor.h:876-879, qb/src/qb/core/Actor.cpp:822-842, qb/src/qb/core/VirtualCore.cpp:2541-2551,1487-1511 -->
 - **Passing a bare number as a delay.** `qb::io::async::callback(func, delay)` requires a
   `std::chrono::duration` (`std::chrono::seconds(2)`, `100ms` with `using namespace
   std::chrono_literals`), not a raw `double`.
@@ -756,7 +756,7 @@ context.
 - **Treating `require<T>()` as a live registry.** It is a one-shot ping answered only by actors
   alive at that instant. Presence *is* the status — `qb::RequireEvent` carries only `type` and the
   inherited `correlation_id`, and there is **no status field** to test. Re-issue it to rediscover,
-  and call `watch(id)` for a `qb::DownEvent` when a peer dies. (`qb/src/qb/core/Event.h:919`)
+  and call `watch(id)` for a `qb::DownEvent` when a peer dies. (`qb/src/qb/core/Event.h:944`)
 - **Calling a `getService<T>()` pointer's mutating methods.** A direct call runs synchronously and
   bypasses the queue — a re-entrancy hazard. Send an event to the service's `id()` instead.
 

@@ -1138,12 +1138,13 @@ policy.
   `scripts/check-sanitizer-gtest-provenance.py`, `scripts/check-sanitizer-run.py` and
   `scripts/check-sanitizer-selftest.py`.
 
-- **A QUIC send costs about what it did in 3.3.0, and a `poll()` that tells one event costs more (Huly QB-1283,
-  QB-1310).** Over a backend that does nothing, a `send_stream_data()` made outside handlers costs 219 instructions
-  against 191, and a `poll()` that tells one event 608 against 442 (g++ 14, x86-64): a packet drain follows the batch
-  (next entry), then one more pass, and a handler may now throw, close the endpoint, restart it or end its session.
-  Destroying the endpoint there stops the process: hand it to `qb::io::async::defer()`. `after_dispatch_events()` is
-  still called as the outermost drain ends. `sizeof(endpoint)` is 864 bytes, was 560 (g++ 14, x86-64).
+- **A QUIC send and a `poll()` that tells one event cost more than in 3.3.0 (Huly QB-1283, QB-1310).** Over a backend
+  that does nothing, a `send_stream_data()` made outside handlers costs 219 instructions against 191, and a `poll()`
+  that tells one event 607 against 442 (g++ 14, x86-64): each call of the endpoint now has a scope of its own, a packet
+  drain follows the batch (next entry), then one more pass, and a handler may now throw, close the endpoint, restart it
+  or end its session. Destroying the endpoint there stops the process: hand it to `qb::io::async::defer()`.
+  `after_dispatch_events()` is still called as the outermost drain ends. `sizeof(endpoint)` is 864 bytes, was 560
+  (g++ 14, x86-64).
 
 - **A QUIC read tells its events before it writes, and one packet drain follows each batch (Huly QB-1284).** A handler
   of a read's events now normally runs before that read's own packets are written, its acknowledgements and the
@@ -2321,8 +2322,8 @@ policy.
   before any `listen()` of its own: the close of one peer no longer closes the server. A backend that nobody started
   receives nothing: `flush_stream_session()`, with something to send, and `finish_stream_session()` return `false`, and
   the session keeps its output. `backend::started()` (new) tells the two apart. A backend of your own overrides
-  `do_started(backend_hook)`; one that does not is reached, as in 3.3.0, until it refuses a start. Compile it again, for
-  the extended vtable. The `close()` of qb's native backend reports nothing before a start, where 3.3.0 reported a close.
+  `do_started(backend_hook)`; one that does not is reached, as in 3.3.0, until it refuses a start. Compile it again: the
+  vtable grew. The `close()` of qb's native backend reports nothing before a start, where 3.3.0 reported a close.
   A start whose backend's `configure()` throws leaves no socket bound.
 
 - **A native QUIC backend refuses a second start (Huly QB-1283).** This concerns a native backend that you attached,

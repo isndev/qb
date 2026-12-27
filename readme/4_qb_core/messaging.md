@@ -32,7 +32,7 @@ A logical `getServiceId<Tag>(core)` destination selects the service current when
 
 Nothing in that path looks an actor up by identity across a thread boundary. The sender resolves a **core**, appends bytes to a buffer it owns exclusively, and the destination core turns those bytes back into an event on its own thread. The one cross-thread structure is the mailbox ring: the flush writes it, and so do `send`, `reply` and `forward`, which try it at once.
 
-Both buffers store the same unit. A `qb::VirtualPipe` is `qb::allocator::segmented_pipe<EventBucket>` (`src/qb/core/Event.h:993`) — a FIFO of 256 KB segments drawn from the core's `segment_pool` (`src/qb/core/VirtualCore.h:390`; the pool carves them eight to a 2 MB slab from the process-wide `slab_cache`, [Buffers](../0_foundations/buffers.md#events)), which grows by linking a segment and never moves an event once queued — and an `EventBucket` is one cache line wide — `QB_LOCKFREE_EVENT_BUCKET_BYTES`, which is `QB_LOCKFREE_CACHELINE_BYTES`, 64 bytes on common targets (`src/qb/utility/prefix.h:66-68`, `:138-140`). An event occupies a whole number of contiguous buckets and records that count in its own 16-bit header. The destination side is a `SharedCoreCommunication::Mailbox`, one per core, reached through `getMailBox(CoreId)`; it derives from `qb::lockfree::mpsc::block_ringbuffer<EventBucket, MaxRingEvents>` — many producers, one consumer, no lock (`src/qb/core/Main.h:513`, `:725-726`, `:861`). Its idle-wait policy is a `qb::duration` set per core; [the engine page](./engine.md#latency-what-a-core-does-when-it-has-nothing-to-do) owns that.
+Both buffers store the same unit. A `qb::VirtualPipe` is `qb::allocator::segmented_pipe<EventBucket>` (`src/qb/core/Event.h:1018`) — a FIFO of 256 KB segments drawn from the core's `segment_pool` (`src/qb/core/VirtualCore.h:388`; the pool carves them eight to a 2 MB slab from the process-wide `slab_cache`, [Buffers](../0_foundations/buffers.md#events)), which grows by linking a segment and never moves an event once queued — and an `EventBucket` is one cache line wide — `QB_LOCKFREE_EVENT_BUCKET_BYTES`, which is `QB_LOCKFREE_CACHELINE_BYTES`, 64 bytes on common targets (`src/qb/utility/prefix.h:66-68`, `:138-140`). An event occupies a whole number of contiguous buckets and records that count in its own 16-bit header. The destination side is a `SharedCoreCommunication::Mailbox`, one per core, reached through `getMailBox(CoreId)`; it derives from `qb::lockfree::mpsc::block_ringbuffer<EventBucket, MaxRingEvents>` — many producers, one consumer, no lock (`src/qb/core/Main.h:513`, `:725-726`, `:861`). Its idle-wait policy is a `qb::duration` set per core; [the engine page](./engine.md#latency-what-a-core-does-when-it-has-nothing-to-do) owns that.
 
 That is also why the send API needs no handle to the runtime. `VirtualCore::_handler` is a `thread_local` pointer to "the core running on this thread" (`src/qb/core/VirtualCore.h:89`), and because actors are thread-affine it is always the right core — so `Actor::push` is one forward through it:
 
@@ -43,9 +43,9 @@ Actor::push(ActorId const &dest, _Args &&...args) const noexcept {
     return VirtualCore::_handler->template push<_Event>(dest, id(), std::forward<_Args>(args)...);
 }
 ```
-<!-- src: qb/src/qb/core/VirtualCore.h:1552-1556 -->
+<!-- src: qb/src/qb/core/VirtualCore.h:1553-1557 -->
 
-`Actor::send` is the same one-line shape (`src/qb/core/VirtualCore.h:1558-1562`), and so is `Actor::broadcast` (`src/qb/core/VirtualCore.h:1585-1589`). So are the non-template members: `getPipe` (`src/qb/core/Actor.h:1393-1400`, reading the thread's table of outbound pipes, `src/qb/core/Pipe.h:106`, bound with the core by `__bind_thread__`, `src/qb/core/VirtualCore.h:93-101`), `reply` and `forward` (`src/qb/core/Actor.cpp:860-877`), `time` (`src/qb/core/Actor.cpp:741-744`). No lock, no atomic, no fence appears anywhere on that path.
+`Actor::send` is the same one-line shape (`src/qb/core/VirtualCore.h:1559-1563`), and so is `Actor::broadcast` (`src/qb/core/VirtualCore.h:1586-1590`). So are the non-template members: `getPipe` (`src/qb/core/Actor.h:1393-1400`, reading the thread's table of outbound pipes, `src/qb/core/Pipe.h:106`, bound with the core by `__bind_thread__`, `src/qb/core/VirtualCore.h:93-101`), `reply` and `forward` (`src/qb/core/Actor.cpp:860-877`), `time` (`src/qb/core/Actor.cpp:741-744`). No lock, no atomic, no fence appears anywhere on that path.
 
 ### A `Pipe` is per destination **core**, not per destination actor
 
@@ -57,9 +57,9 @@ VirtualCore::getProxyPipe(ActorId const dest, ActorId const source) noexcept {
     return {__getPipe__(dest.index()), dest, source};
 }
 ```
-<!-- src: qb/src/qb/core/VirtualCore.h:1436-1439 -->
+<!-- src: qb/src/qb/core/VirtualCore.h:1437-1440 -->
 
-Two actors on the same core therefore share one outbound buffer. The core prepares `_pipe_of_core` from `CoreSet::resolve` at construction (`src/qb/core/VirtualCore.cpp:56-59`); the selector then reads the cached pipe pointer (`src/qb/core/VirtualCore.h:1427-1432`). `Actor::getPipe` and `Actor::to` construct their wrappers inline in `Actor.h`, with a private buffer-selection call. Retaining a `Pipe` or builder avoids repeating that selection, but the cost depends on the caller and compiler; `to(dest)` also provides a readable chain.
+Two actors on the same core therefore share one outbound buffer. The core prepares `_pipe_of_core` from `CoreSet::resolve` at construction (`src/qb/core/VirtualCore.cpp:56-59`); the selector then reads the cached pipe pointer (`src/qb/core/VirtualCore.h:1428-1433`). `Actor::getPipe` and `Actor::to` construct their wrappers inline in `Actor.h`, with a private buffer-selection call. Retaining a `Pipe` or builder avoids repeating that selection, but the cost depends on the caller and compiler; `to(dest)` also provides a readable chain.
 
 ## One event, core A to core B
 
@@ -68,27 +68,27 @@ The journey of a single `push` across a core boundary, in the order it happens.
 **On the sending core, inside the handler.**
 
 1. `Actor::push<E>(dest, args...)` forwards to `VirtualCore::push<E>(dest, id(), args...)`.
-2. `router::ensure_disposer<Event, E>()` registers a type-erased destructor for `E` if it is not trivially destructible. This runs at the *enqueue* funnel because that is the one place which statically knows the type; without it every drop path later would free bytes without running `~E()` (`src/qb/core/VirtualCore.h:1395`; `src/qb/system/event/router.h:1784-1803`).
+2. `router::ensure_disposer<Event, E>()` registers a type-erased destructor for `E` if it is not trivially destructible. This runs at the *enqueue* funnel because that is the one place which statically knows the type; without it every drop path later would free bytes without running `~E()` (`src/qb/core/VirtualCore.h:1396`; `src/qb/system/event/router.h:1764-1783`).
 3. `__getPipe__(dest.index())` selects the outbound buffer for the destination core.
 4. `pipe.allocate_back(BUCKET_SIZE)` reserves `ceil(sizeof(E) / sizeof(EventBucket))` buckets at the tail. `BUCKET_SIZE` is `allocator::getItemSize<E, EventBucket>()` (`src/qb/system/allocator/pipe.h:45-47`).
 5. `detail::prepare_event_storage` zeroes that whole bucket range **in debug builds only** — the relocation guard in step 9 scans the bytes after the routing header, and an event's range is never fully written by its payload (`src/qb/core/Event.h:306-311`).
-6. The event is placement-newed into the reservation, then `fill_event` stamps `id`, `dest`, `source` and `bucket_size` into the header (`src/qb/core/VirtualCore.h:1401-1407`, `:1327-1345`).
+6. The event is placement-newed into the reservation, then `fill_event` stamps `id`, `dest`, `source` and `bucket_size` into the header (`src/qb/core/VirtualCore.h:1402-1408`, `:1328-1346`).
 7. `push` returns a reference into the pipe. It stays valid until the handler that obtained it returns — see [below](#the-reference-push-returns-lives-until-your-handler-returns).
 
 **At the next flush, in `__flush_all__`.** For a push from a handler in the drain or from a tick, the first attempt comes on the next pass. An I/O callback or coroutine that runs before the flush can send in this pass. A full ring can delay delivery.
 
-8. The flush walks each non-empty outbound pipe one segment at a time — `front()` is the head segment's live range, and no event straddles two — stepping over whole events by their `bucket_size` (`src/qb/core/VirtualCore.cpp:592-618`).
-9. The flush groups whole events and calls `SharedCoreCommunication::send_run` with the producer core's resolved index. It takes as many whole events as fit. In debug builds the guard scans each payload after the three routing words. It ignores the source and destination IDs and rejects a word that points into the payload (`src/qb/core/VirtualCore.cpp:610-624`, `src/qb/core/Main.cpp:259-274`, `:424-452`).
+8. The flush walks each non-empty outbound pipe one segment at a time — `front()` is the head segment's live range, and no event straddles two — stepping over whole events by their `bucket_size` (`src/qb/core/VirtualCore.cpp:609-635`).
+9. The flush groups whole events and calls `SharedCoreCommunication::send_run` with the producer core's resolved index. It takes as many whole events as fit. In debug builds the guard scans each payload after the three routing words. It ignores the source and destination IDs and rejects a word that points into the payload (`src/qb/core/VirtualCore.cpp:627-641`, `src/qb/core/Main.cpp:259-274`, `:424-452`).
 10. The producer copies those buckets into its ring in the destination mailbox and calls `notify()` (`src/qb/core/Main.cpp:467-469`). The engine constructs the rings at startup. On Windows it commits the headers first and the slot pages as needed. A forwarded event keeps its original source ID, but the forwarding core writes its own ring.
 11. The pipe cursor advances by the number of buckets sent. The receiver owns the events and runs their destructors. If the first event does not fit, the core checks its size and QoS before it retries or drops it.
 
 **On the destination core, on its next pass.**
 
-12. `__receive__` calls `_mail_box.consume_all(fn, _event_buffer->data(), MaxRingEvents)`, which copies a contiguous batch out of *each* producer ring into the core's own `EventBuffer` — the third argument bounds one producer's batch, not the total, so every peer core is read on every pass (`src/qb/core/VirtualCore.cpp:474-483`).
-13. `__receive_events__` walks that batch bucket-by-bucket, `reinterpret_cast`ing each offset to an `Event *` and trusting `bucket_size` to find the next one (`src/qb/core/VirtualCore.cpp:362-373`). The core's own pipe is walked by the same function; there an event may be [wider than `bucket_size` can say](#wider-than-the-header-can-say).
+12. `__receive__` calls `_mail_box.consume_all(fn, _event_buffer->data(), MaxRingEvents)`, which copies a contiguous batch out of *each* producer ring into the core's own `EventBuffer` — the third argument bounds one producer's batch, not the total, so every peer core is read on every pass (`src/qb/core/VirtualCore.cpp:491-500`).
+13. `__receive_events__` walks that batch bucket-by-bucket, `reinterpret_cast`ing each offset to an `Event *` and trusting `bucket_size` to find the next one (`src/qb/core/VirtualCore.cpp:372-384`). The core's own pipe is walked by the same function; there an event may be [wider than `bucket_size` can say](#wider-than-the-header-can-say).
 14. A logical service destination is resolved to the current instance before activation/stashing; ordinary instance destinations are already complete. `_router.route(*event, onError)` then performs exact-instance dispatch. It does not reset event liveness: the transport copy already has `alive == 0`. Source: `src/qb/core/VirtualCore.cpp` (`__receive_events__`).
-15. The router resolves `event.getID()` to the per-type resolver. Actor destinations probe the ordinary bank first; a miss classifies service/broadcast destinations for the secondary path. Bounds, occupancy and the complete 64-bit key are checked before `dispatch_trampoline` recasts the stored pointer and calls `handler.on(event)` (`src/qb/system/event/router.h:872-975`).
-16. After the handler returns, or while its exception unwinds if it throws, the same call disposes the event -- a guard's destructor, not a catch block, which would stop MSVC from inlining `route()`: `~E()` runs exactly once, on the receiving core, at an address the event was never constructed at (`src/qb/system/event/router.h:900-910`).
+15. The router resolves `event.getID()` to the per-type resolver. Actor destinations probe the ordinary bank first; a miss classifies service/broadcast destinations for the secondary path. Bounds, occupancy and the complete 64-bit key are checked before `dispatch_trampoline` recasts the stored pointer and calls `handler.on(event)` (`src/qb/system/event/router.h:854-957`).
+16. After the handler returns, or while its exception unwinds if it throws, the same call disposes the event -- a guard's destructor, not a catch block, which would stop MSVC from inlining `route()`: `~E()` runs exactly once, on the receiving core, at an address the event was never constructed at (`src/qb/system/event/router.h:882-892`).
 
 Two things in that sequence are worth pinning down, because they are where the surprises live: step 11 (nobody destroys the source copy) and step 16 (somebody destroys the *relocated* copy).
 
@@ -103,13 +103,13 @@ if constexpr (qb::has_is_alive<_RawEvent>) {
         handler.on(event);
 }
 ```
-<!-- src: qb/src/qb/system/event/router.h:870-879 -->
+<!-- src: qb/src/qb/system/event/router.h:852-861 -->
 
 While a killed actor is still registered before its reap, dispatch checks `is_alive()` on the destination core: the event is copied, flushed, routed and disposed, but its handler is skipped. After reap removes its subscription, the missing-handler or missing-type path above handles the unicast as a dead letter and still disposes it.
 
 ### An event nobody subscribed to
 
-If no resolver for the event type was ever installed on the destination core, `memh::route` takes its `onError` branch. `VirtualCore` hands a unicast to `__dead_letter__` with reason `unhandled` when an actor lives under the destination id, or `not_found` when none does; it stays silent for a broadcast (`src/qb/core/VirtualCore.cpp:426-435`) -- unless the broadcast names a core the engine does not run, which `Event::__broadcast_here__` refuses -- one inline compare of the broadcast's core with the thread's (`Event::__core_scope__`, bound with `VirtualCore::_handler` by `VirtualCore::__bind_thread__`) -- and its cold half `Event::__broadcast_elsewhere__` reports as `not_found`: the question the router's broadcast branch and the default events' resolver ask before they fan one out (Huly QB-268): every id outside the core set lands on the first core, and such a broadcast is owed to none of its actors. The router disposes the event through the registry populated at enqueue (`src/qb/system/event/router.h:1598-1640`). A resolver persists after its last subscription is removed: in that case its per-handler lookup reports a missing destination through `Event::__undelivered__`, then disposes the event (`src/qb/system/event/router.h:956-976`, `:900-910`; `src/qb/core/VirtualCore.cpp:1898-1907`). Both paths are why `ensure_disposer` belongs at enqueue rather than `subscribe`: a type pushed but never subscribed still needs its payload destroyed.
+If no resolver for the event type was ever installed on the destination core, `memh::route` takes its `onError` branch. `VirtualCore` hands a unicast to `__dead_letter__` with reason `unhandled` when an actor lives under the destination id, or `not_found` when none does; it stays silent for a broadcast (`src/qb/core/VirtualCore.cpp:432-441`) -- unless the broadcast names a core the engine does not run, which `Event::__broadcast_here__` refuses -- one inline compare of the broadcast's core with the thread's (`Event::__core_scope__`, bound with `VirtualCore::_handler` by `VirtualCore::__bind_thread__`) -- and its cold half `Event::__broadcast_elsewhere__` reports as `not_found`: the question the router's broadcast branch and the default events' resolver ask before they fan one out (Huly QB-268): every id outside the core set lands on the first core, and such a broadcast is owed to none of its actors. The router disposes the event through the registry populated at enqueue (`src/qb/system/event/router.h:1578-1620`). A resolver persists after its last subscription is removed: in that case its per-handler lookup reports a missing destination through `Event::__undelivered__`, then disposes the event (`src/qb/system/event/router.h:938-958`, `:882-892`; `src/qb/core/VirtualCore.cpp:1882-1891`). Both paths are why `ensure_disposer` belongs at enqueue rather than `subscribe`: a type pushed but never subscribed still needs its payload destroyed.
 
 ## The primitives at a glance
 
@@ -120,7 +120,7 @@ Every one of these is a member of `qb::Actor`, `const` and `noexcept`, and calla
 | `push<E>(dest, …)` | FIFO per source → dest | new, at the pipe **tail** | no — the receiver runs `~E()` | — | one `ActorId`, or `BroadcastId(core)` |
 | `to(dest).push<E>(…)` | same as `push` | same | no | — | one `ActorId` |
 | `getPipe(dest).allocated_push<E>(n, …)` | same as `push` | same, plus an `n`-byte tail | no | — | one `ActorId` |
-| `send<E>(dest, …)` | **none** | new, at the pipe tail like `push`, handed to the peer's ring at once and retracted from the pipe when that succeeds (`src/qb/core/VirtualCore.h:1349-1376`) | **enforced for `EventQOS0`** — those may be dropped without disposal | — | one `ActorId` |
+| `send<E>(dest, …)` | **none** | new, at the pipe tail like `push`, handed to the peer's ring at once and retracted from the pipe when that succeeds (`src/qb/core/VirtualCore.h:1350-1377`) | **enforced for `EventQOS0`** — those may be dropped without disposal | — | one `ActorId` |
 | `broadcast<E>(…)` | **none** (one `send` per core) | one per core | same as `send`, on every remote core | — | every actor on every core |
 | `reply(event)` | none (goes through `send`) | **reuses** the received event | n/a | `on(E&)` non-const | back to `event.source` |
 | `forward(dest, event)` | none (goes through `send`) | **reuses** the received event | n/a | `on(E&)` non-const | new `ActorId`, `source` preserved |
@@ -139,7 +139,7 @@ When in doubt the answer is `push`.
 
 ### `to(dest)` — chaining over one pipe
 
-`to(dest)` returns an `Actor::EventBuilder`, which holds a `qb::Pipe` and whose `push` forwards to `Pipe::push` and returns the builder for chaining (`src/qb/core/Actor.h:713-752`; `src/qb/core/VirtualCore.h:1608-1613`):
+`to(dest)` returns an `Actor::EventBuilder`, which holds a `qb::Pipe` and whose `push` forwards to `Pipe::push` and returns the builder for chaining (`src/qb/core/Actor.h:713-752`; `src/qb/core/VirtualCore.h:1609-1614`):
 
 ```cpp
 // src: derived from qb/tests/core/system/messaging/messaging-api.cpp (EventBuilderPushActor)
@@ -158,7 +158,7 @@ The two primitives make the same tail reservation; they differ in what happens n
 // push
 auto *const raw = pipe.allocate_back(BUCKET_SIZE);
 ```
-<!-- src: qb/src/qb/core/VirtualCore.h:1401 -->
+<!-- src: qb/src/qb/core/VirtualCore.h:1402 -->
 
 ```cpp
 // send
@@ -173,7 +173,7 @@ if (dest.index() != _index) {
     }
 }
 ```
-<!-- src: qb/src/qb/core/VirtualCore.h:1349-1376 -->
+<!-- src: qb/src/qb/core/VirtualCore.h:1350-1377 -->
 
 `allocate_back` reserves at the tail of the head-most segment with room, or of a fresh one from the core's pool: the event joins the FIFO stream and is delivered by the next flush, in order with everything already queued to that core ([what the segmented pipe does on each push](../0_foundations/buffers.md#events)).
 
@@ -190,13 +190,13 @@ if constexpr (event_qos0_type<T>) {
     static_assert(std::is_trivially_destructible_v<T>, "EventQOS < 2 require to be trivially destructible");
 }
 ```
-<!-- src: qb/src/qb/core/VirtualCore.h:1335-1337 -->
+<!-- src: qb/src/qb/core/VirtualCore.h:1336-1338 -->
 
-It fires only for types deriving from `qb::EventQOS0`. A plain `qb::Event` subclass holding a `std::vector` compiles through `send` — and, on every path where it is actually *delivered*, is destroyed exactly once by the receiver, which `SendNonTrivialPayload.{SameCore,CrossCore}DestroysEveryPayloadExactlyOnce` pins to a zero live-object balance (`qb/tests/core/system/messaging/send-nontrivial-payload.cpp`). What the requirement protects is the **drop** path, and only `EventQOS0` events have one: a best-effort event that fails its single `try_send` during the flush is skipped without being disposed, on the strength of one `qos` test (`src/qb/core/VirtualCore.cpp:2292-2299`). Derive fire-and-forget events from `qb::EventQOS0` so the compiler holds you to it.
+It fires only for types deriving from `qb::EventQOS0`. A plain `qb::Event` subclass holding a `std::vector` compiles through `send` — and, on every path where it is actually *delivered*, is destroyed exactly once by the receiver, which `SendNonTrivialPayload.{SameCore,CrossCore}DestroysEveryPayloadExactlyOnce` pins to a zero live-object balance (`qb/tests/core/system/messaging/send-nontrivial-payload.cpp`). What the requirement protects is the **drop** path, and only `EventQOS0` events have one: a best-effort event that fails its single `try_send` during the flush is skipped without being disposed, on the strength of one `qos` test (`src/qb/core/VirtualCore.cpp:2275-2282`). Derive fire-and-forget events from `qb::EventQOS0` so the compiler holds you to it.
 
 That assertion is quoted above from `VirtualCore::fill_event`, which is where it lived alone until 3.0 — and `fill_event` is reached by `push` and `send` but **not** by `Pipe::push` / `Pipe::allocated_push`, which duplicate it. So `to(dest).push<E>()` and `getPipe(dest).allocated_push<E>()` accepted a QoS-0 event owning heap and leaked it on every backpressure drop: measured at 18977 live payloads out of 20000 enqueued, against a core too busy to drain. The same rule now also sits in `qb::detail::routing_safe_type_id<T>` (`src/qb/core/Event.h`), the one function all four spellings call — the same place, and for the same reason, as the routing-field shadow guard.
 
-> **QoS is a binary backpressure policy, not a priority order.** `qb::EventQOS2` and `qb::EventQOS1` are both `using … = Event` (`src/qb/core/Event.h:609`, `:619`); the base `Event` header encodes `qos = 2` and `EventQOS0`'s constructor sets it to `0` (`src/qb/core/Event.h:443`, `:626-630`). The only read of that field is the flush's `if (!event.state.bits.qos)` gate (`src/qb/core/VirtualCore.cpp:2292`). Events drain in FIFO order whatever their QoS.
+> **QoS is a binary backpressure policy, not a priority order.** `qb::EventQOS2` and `qb::EventQOS1` are both `using … = Event` (`src/qb/core/Event.h:600`, `:610`); the base `Event` header encodes `qos = 2` and `EventQOS0`'s constructor sets it to `0` (`src/qb/core/Event.h:443`, `:617-621`). The only read of that field is the flush's `if (!event.state.bits.qos)` gate (`src/qb/core/VirtualCore.cpp:2275`). Events drain in FIFO order whatever their QoS.
 
 **Prefer `push`.** `send` buys the possibility of skipping one flush cycle on a cross-core hop and costs the ordering guarantee outright. Reach for it when ordering is genuinely irrelevant *and* you have measured that it matters.
 
@@ -216,12 +216,12 @@ That reference **stays valid until the handler or callback that obtained it retu
 > The returned reference lives until the handler or callback that obtained it returns — not merely until the next event is queued, and not one instruction longer.
 > — the `@attention` on `Actor::push` (`src/qb/core/Actor.h:1121-1133`)
 
-The pipe is segmented (`qb::allocator::segmented_pipe`, `src/qb/system/allocator/segmented_pipe.h:377-378`). `allocate_back` has two branches, and neither moves anything already queued:
+The pipe is segmented (`qb::allocator::segmented_pipe`, `src/qb/system/allocator/segmented_pipe.h:379-380`). `allocate_back` has two branches, and neither moves anything already queued:
 
-- **Fast path** — the reservation fits in the tail segment: a compare and a cursor add (`src/qb/system/allocator/segmented_pipe.h:530-537`). Nothing moves.
-- **Growth** — the tail cannot hold the reservation, so a segment is taken from the core's pool (or carved from a slab, the first time) and linked behind it (`src/qb/system/allocator/segmented_pipe.h:473`). What the earlier segments hold is untouched; there is no reallocation and no compaction, so no earlier reference moves.
+- **Fast path** — the reservation fits in the tail segment: a compare and a cursor add (`src/qb/system/allocator/segmented_pipe.h:536-543`). Nothing moves.
+- **Growth** — the tail cannot hold the reservation, so a segment is taken from the core's pool (or carved from a slab, the first time) and linked behind it (`src/qb/system/allocator/segmented_pipe.h:479`). What the earlier segments hold is untouched; there is no reallocation and no compaction, so no earlier reference moves.
 
-What ends the reference is the engine **consuming** the event, and it only does that between handlers: the next receive pass for a same-core destination (`src/qb/core/VirtualCore.cpp:466-473`), the next flush for a remote one (`src/qb/core/VirtualCore.cpp:704`). So the reference is good for the rest of the handler that obtained it:
+What ends the reference is the engine **consuming** the event, and it only does that between handlers: the next receive pass for a same-core destination (`src/qb/core/VirtualCore.cpp:483-490`), the next flush for a remote one (`src/qb/core/VirtualCore.cpp:702`). So the reference is good for the rest of the handler that obtained it:
 
 ```cpp
 auto &evt = push<UpdateValue>(target_id, /*key=*/7, /*value=*/0.0);
@@ -253,10 +253,10 @@ The other standard containers are tied to their address in one library or anothe
 
 | Where | What moves it | Applies to a same-core `push`? |
 |---|---|---|
-| `reply` / `forward` | same-core paths compose a copy in the stable self pipe; remote replies fill their producer ring before publication, with a full-ring fallback into the outbound pipe (`src/qb/core/VirtualCore.cpp:1608-1740`; `src/qb/core/Main.cpp:345-421`) | **yes** |
+| `reply` / `forward` | same-core paths compose a copy in the stable self pipe; remote replies fill their producer ring before publication, with a full-ring fallback into the outbound pipe (`src/qb/core/VirtualCore.cpp:1608-1724`; `src/qb/core/Main.cpp:345-421`) | **yes** |
 | The cross-core hop | sender pipe → mailbox ring → receive buffer: two more `memcpy`s | no |
 
-For a destination on the current logical core, raw `send` reserves directly in that core's stable `_self_pipe`, avoiding a second destination lookup before updating the write cursor. It still copies and clears the transported `alive` flag; cross-core routing, fallback buffering and metrics retain their existing paths (`src/qb/core/VirtualCore.cpp:1583-1598`, `:2483-2487`).
+For a destination on the current logical core, raw `send` reserves directly in that core's stable `_self_pipe`, avoiding a second destination lookup before updating the write cursor. It still copies and clears the transported `alive` flag; cross-core routing, fallback buffering and metrics retain their existing paths (`src/qb/core/VirtualCore.cpp:1583-1598`, `:2474-2479`).
 
 Pipe growth used to be a third: until 3.2 the contiguous pipe `memcpy`d everything it held when it grew and `memmove`d it when it compacted. The segmented pipe does neither — but the two relocations above are enough to keep the rule, so nothing about what a payload may contain has changed.
 
@@ -286,28 +286,28 @@ It is also only sound because every construction site zeroes the bucket range fi
 `reply` exchanges the complete destination and source identities. Same-core delivery reserves stable
 self-pipe storage; a reply larger than one allocator bucket copies its whole bucket range first, then writes the
 swapped IDs and a cleared ownership bit into the copy. The original is marked consumed after its
-payload has been copied (`src/qb/core/VirtualCore.cpp:1608-1669`).
+payload has been copied (`src/qb/core/VirtualCore.cpp:1608-1673`).
 
 A remote reply reserves all required ring slots before copying. Its synchronous fill callback handles
 both contiguous runs at wrap, rewrites the original header, then publishes once with a release store.
 The receiving core may consume and destroy the payload immediately after publication. A full ring
 runs no fill callback and leaves the original unchanged until the normal buffered fallback takes it
 (`src/qb/core/Main.cpp:345-421`; `src/qb/system/lockfree/spsc.h:415-440`;
-`src/qb/core/VirtualCore.cpp:1672-1683`).
+`src/qb/core/VirtualCore.cpp:1676-1687`).
 
 `forward` changes the destination while **preserving the original source**, so a downstream reply
 returns to the original client. It has separate local-copy and remote-publication paths
-(`src/qb/core/VirtualCore.cpp:1686-1740`). Both operations preserve payload bytes and ownership rules.
+(`src/qb/core/VirtualCore.cpp:1690-1724`). Both operations preserve payload bytes and ownership rules.
 
 `detail::event_wire` rewrites complete 64-bit IDs, including their generations. Its occupied header is 24 bytes; the `header_bytes` constant is a 16-byte copy chunk, not the occupied header length. The copy includes the second chunk containing the source identity and preserves the payload in whole allocator buckets. Layout assertions pin destination at byte 8 and source at byte 16. This code does not promise the former single-vector header store or a performance gain. Source: `src/qb/core/Event.h` (`detail::event_wire::swap_dest_source`, `set_dest`, `copy`).
 
 ### `alive` is an ownership bit, and it is settled at the copy
 
-`Event::is_alive()` answers one question for the dispatcher: *did this event's bytes move on?* After the handler returns, the router runs `~E()` only if the bit is clear (`src/qb/system/event/router.h:634-637`). The contract since 3.2 is that **every delivered copy carries `alive == 0`** — `swap_dest_source` and `set_dest` clear the bit when rewriting the complete IDs, and `event_wire::copy` clears it in the copy — while `reply()`/`forward()` raise the ORIGINAL's flag only after the copy has been taken. Three consequences follow:
+`Event::is_alive()` answers one question for the dispatcher: *did this event's bytes move on?* After the handler returns, the router runs `~E()` only if the bit is clear (`src/qb/system/event/router.h:618-619`). The contract since 3.2 is that **every delivered copy carries `alive == 0`** — `swap_dest_source` and `set_dest` clear the bit when rewriting the complete IDs, and `event_wire::copy` clears it in the copy — while `reply()`/`forward()` raise the ORIGINAL's flag only after the copy has been taken. Three consequences follow:
 
 - **Receipt does not rewrite liveness.** A relocated event already has `alive == 0`. Logical service receipt may rewrite the destination once to capture its instance before activation/routing.
 - **A reply or forward consumes the event.** Do not reply and then forward the same object: both operations relocate its bytes without invoking a payload copy constructor, so repeating one can duplicate ownership held by a `unique_ptr` or fail to increment shared ownership. Construct distinct typed output events before the first transfer when one input must fan out.
-- **`send(Event const&)` refuses to relocate a raised flag.** Its cross-core fast path is the raw mailbox copy of the original bytes, which would carry the bit; an already-replied event handed back to it (`Actor::send(Event const&)` is module API) goes through the local pipe instead, whose copy clears it (`src/qb/core/VirtualCore.cpp:1583-1598`, `:2483-2487`). Before 3.2 the receive-side store masked exactly this case, and the shape it hid — forward cross-core after a reply — delivered an event the receiver never destroyed.
+- **`send(Event const&)` refuses to relocate a raised flag.** Its cross-core fast path is the raw mailbox copy of the original bytes, which would carry the bit; an already-replied event handed back to it (`Actor::send(Event const&)` is module API) goes through the local pipe instead, whose copy clears it (`src/qb/core/VirtualCore.cpp:1583-1598`, `:2474-2479`). Before 3.2 the receive-side store masked exactly this case, and the shape it hid — forward cross-core after a reply — delivered an event the receiver never destroyed.
 
 Three consequences:
 
@@ -322,7 +322,7 @@ slot. This private entry type uses `dispatch != nullptr` for occupancy: subscrip
 a non-null trampoline, and erase resets the entry. The table of the event types does the same with the resolver it
 owns for each. Every other key table keeps a separate occupancy bit, so a zero value or null pointer can still be present. The ordinary and service banks retain full-ID
 comparison; neither lookup nor erase allocates. Broadcast snapshots copy handler/dispatch pairs and
-restore their own range on nested dispatch (`src/qb/system/event/router.h:167-212`, `:838-863`,
+restore their own range on nested dispatch (`src/qb/system/event/router.h:167-212`, `:820-845`,
 `:983-1010`). On the measured x64 builds the heterogeneous slot is 24 bytes instead of 32; allocator
 rounding and cached-region adoption mean this is a slot-size reduction, not a promise about RSS.
 
@@ -332,11 +332,11 @@ rounding and cached-region adoption mean this is a slot-size reduction, not a pr
 for (const auto it : _engine._core_set.raw())
     send<T>(BroadcastId(it), source, init...);
 ```
-<!-- src: qb/src/qb/core/VirtualCore.h:1386-1387 -->
+<!-- src: qb/src/qb/core/VirtualCore.h:1387-1388 -->
 
-One `send` per registered core, addressed to `BroadcastId(core)`. Note `init...` rather than `std::forward<_Init>(init)...`: forwarding an rvalue would move it into the first core's event and leave every later core constructing from moved-from arguments — an empty string on every core but one (`src/qb/core/VirtualCore.h:1381-1385`).
+One `send` per registered core, addressed to `BroadcastId(core)`. Note `init...` rather than `std::forward<_Init>(init)...`: forwarding an rvalue would move it into the first core's event and leave every later core constructing from moved-from arguments — an empty string on every core but one (`src/qb/core/VirtualCore.h:1382-1386`).
 
-On the receiving side, a broadcast destination makes the router snapshot every subscribed handler for that type into a `thread_local` buffer and then dispatch from the snapshot, because a handler may subscribe or unsubscribe during the walk — a handler can register another actor for that event type, growing its dense bank (or rehashing the generic sparse table) under a live iterator (`src/qb/system/event/router.h:993-1022`).
+On the receiving side, a broadcast destination makes the router snapshot every subscribed handler for that type into a `thread_local` buffer and then dispatch from the snapshot, because a handler may subscribe or unsubscribe during the walk — a handler can register another actor for that event type, growing its dense bank (or rehashing the generic sparse table) under a live iterator (`src/qb/system/event/router.h:975-1004`).
 
 To reach every actor on **one** core, push to a `qb::BroadcastId` instead. That keeps `push`'s ordering, because it goes through the ordinary tail allocation:
 
@@ -363,7 +363,7 @@ The ring enqueue is all-or-nothing, so an event wider than 1023 buckets is not *
 if (unlikely(event.bucket_size == 0 || event.bucket_size > kMaxDeliverableBuckets)) { // 0: wider than it can say
     cur += __drop_oversize__(event);
 ```
-<!-- src: qb/src/qb/core/VirtualCore.cpp:668-676 -->
+<!-- src: qb/src/qb/core/VirtualCore.cpp:674-676 -->
 
 `__drop_oversize__` disposes the event (its destructor *does* run), the pipe advances past it, and the next pass goes on with the rest of the pipe (until 3.4 the same pass did, Huly QB-1375). **The message is lost and nothing at the call site says so** — the traces are a `LOG_CRIT` naming source, destination and bucket count, and an `oversize` dead letter on the sending core (counted in `CoreStats`, handed to its `DeadLetterHandler`). Pinned by `OversizeEvent.OversizedEventDoesNotWedgeTheEngine` in `qb/tests/core/system/messaging/oversize-event-probe.cpp`.
 
@@ -381,7 +381,7 @@ Until 3.4 the field held the low 16 bits of the width (Huly QB-1387). 65 536 buc
 size += sizeof(T);
 size = size / sizeof(EventBucket) + static_cast<bool>(size % sizeof(EventBucket));
 ```
-<!-- src: qb/src/qb/core/Pipe.h:337-338 -->
+<!-- src: qb/src/qb/core/Pipe.h:337-340 -->
 
 The `size` argument is the **extra bytes after the event object**; `sizeof(_Event)` is added internally and the sum is rounded up to whole buckets. So `allocated_push<E>(0)` reserves exactly one event's worth — the event is never under-allocated — and a non-zero `size` is correct only when you intend to write raw bytes into the region immediately following the event, the way `AllocatedPipePushActor` does with `allocated_push<TestEvent>(32)` plus a 32-byte tail (`qb/tests/core/system/messaging/messaging-api.cpp:145-148`).
 
@@ -440,8 +440,8 @@ What it does **not** cover:
 Three details are load-bearing:
 
 - **The bit-fields live in a named struct, never as bare union members.** In a union every member sits at offset 0 and each bit-field declarator is its own member, so `alive`, `qos` and `factor` would all alias one another *and* `prot[0]`: writing `alive` would rewrite `qos`, and `reply()` would mutate the `'q'` of the magic on every call. Inside a struct the `: 16, : 8` padding declarators do their job and place `alive` at bit 24 — `prot[3]`, the one byte the default initialiser encodes.
-- **`id_type` is `EventId` (a `uint16_t`) in every build mode.** It used to be `const char *` under `!NDEBUG`, which moved `dest` from offset 8 to offset 16. Cross-core events are memcpy-relocated and `libqb-core` is installable, so a consumer built with the other `NDEBUG` read `dest` at the wrong offset and routed to a garbage `ActorId`, silently. The human-readable name moved to a side registry — `qb::event_type_name(id)`, diagnostics only (`src/qb/core/Event.h:377-390`, `:596-599`).
-- **`bucket_size` is 16 bits**, which is what keeps the whole header inside one cache line, and it is 0 for an event [wider than that](#wider-than-the-header-can-say). `getSize()` multiplies it back out by the bucket size (`src/qb/core/Event.h:515-518`).
+- **`id_type` is `EventId` (a `uint16_t`) in every build mode.** It used to be `const char *` under `!NDEBUG`, which moved `dest` from offset 8 to offset 16. Cross-core events are memcpy-relocated and `libqb-core` is installable, so a consumer built with the other `NDEBUG` read `dest` at the wrong offset and routed to a garbage `ActorId`, silently. The human-readable name moved to a side registry — `qb::event_type_name(id)`, diagnostics only (`src/qb/core/Event.h:377-390`, `:587-590`).
+- **`bucket_size` is 16 bits**, which is what keeps the whole header inside one cache line, and it is 0 for an event [wider than that](#wider-than-the-header-can-say). `getSize()` multiplies it back out by the bucket size (`src/qb/core/Event.h:506-509`).
 
 Type ids are dense and assigned once per type on first use, cached in a per-type block-scope static (a relaxed atomic read on every enqueue, no guard), and recorded in a process-wide registry keyed by `typeid(T).name()` so that a second image whose own static failed to coalesce recovers the id `T` already has instead of minting a colliding one (`src/qb/core/Event.h:251-268`). A `type_id<T>()` value is stable for the life of the process and **not** stable across runs; do not persist it.
 

@@ -34,7 +34,7 @@ Both are from the vendored `ska_hash` library and both are drop-in for their `st
 | Locality | one indirection per lookup | none |
 | Use when | you hold a reference, pointer or `&map[k]` across an insertion | you only ever look up and copy out |
 
-`qb::unordered_map` gives the same stability contract `std::unordered_map` does: **a rehash invalidates iterators but not references or pointers to elements** (`qb/src/qb/system/container/unordered_map.h:74-81`). That guarantee matters when a caller retains an element across insertions; the engine's current registries are different examples. `CoreInitializer::_registered_services` is a membership set (`src/qb/core/Main.h:220`), and the actor-facing event router's `_registered_events` is an `internal::key_table` (`src/qb/system/event/router.h:1552`). Since 3.2, `VirtualCore::ActorMap` has been a dense vector of `std::unique_ptr<Actor>` in two banks. The ordinary bank uses the slot of the actor id. The service bank uses the service tag. Each bank is a `qb::allocator::region_vector`, whose storage from 64 KiB is a region the next engine rebuilds it in ([Buffers](./buffers.md#what-an-engine-leaves-to-the-next-one)) (`src/qb/core/VirtualCore.h:189`); the actor lives behind its `unique_ptr` when the slot moves, and the old node map cost a `malloc`/`free` and two hashed probes per actor lifetime.
+`qb::unordered_map` gives the same stability contract `std::unordered_map` does: **a rehash invalidates iterators but not references or pointers to elements** (`qb/src/qb/system/container/unordered_map.h:74-81`). That guarantee matters when a caller retains an element across insertions; the engine's current registries are different examples. `CoreInitializer::_registered_services` is a membership set (`src/qb/core/Main.h:220`), and the actor-facing event router's `_registered_events` is an `internal::key_table` (`src/qb/system/event/router.h:1532`). Since 3.2, `VirtualCore::ActorMap` has been a dense vector of `std::unique_ptr<Actor>` in two banks. The ordinary bank uses the slot of the actor id. The service bank uses the service tag. Each bank is a `qb::allocator::region_vector`, whose storage from 64 KiB is a region the next engine rebuilds it in ([Buffers](./buffers.md#what-an-engine-leaves-to-the-next-one)) (`src/qb/core/VirtualCore.h:189`); the actor lives behind its `unique_ptr` when the slot moves, and the old node map cost a `malloc`/`free` and two hashed probes per actor lifetime.
 
 Measured on this checkout: a reference taken from a `qb::unordered_map<std::string, int>` before 10 000 further insertions — many rehashes — still reads the right value afterwards.
 
@@ -71,7 +71,7 @@ Upstream `ska_hash` predates C++20 and is no longer maintained. qb's copy is a d
 
 Upstream's third table, `bytell_hash_map.hpp`, is no longer shipped. qb never used it, and it placed over-aligned value types in storage aligned only for `unsigned char`.
 
-<!-- src: qb/src/qb/vendor/ska_hash/unordered_map.hpp:186-216, :241-283, :509-536, :784-830, :1655-1683, :1710-1718, :1760-1772 -->
+<!-- src: qb/src/qb/vendor/ska_hash/unordered_map.hpp:186-216, :241-283, :509-536, :784-830, :1701-1729, :1756-1764, :1806-1818 -->
 <!-- src: qb/src/qb/vendor/ska_hash/flat_hash_map.hpp:502-529, :549-580, :947-962, :2823-2845, :2872-2886, :2924-2944 -->
 
 ### Custom keys

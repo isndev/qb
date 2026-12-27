@@ -206,7 +206,7 @@ route on the event's runtime type rather than storing a raw `getID()` value acro
 
 Quality-of-service variants are `EventQOS2`/`EventQOS1` (both plain aliases of `Event`, which carries
 `qos == 2`) and `EventQOS0`, a distinct type carrying `qos == 0`. QoS is **not** a dispatch priority:
-events always drain FIFO, and `qos` is read in exactly one place — the cross-core flush, as a binary
+events always drain FIFO, and the cross-core flush alone reads `qos` to act on it, as a binary
 `!= 0` gate deciding *guaranteed retry* vs *drop on backpressure*. System events include `KillEvent`,
 `SignalEvent`, `PingEvent`, `RequireEvent`, and `UnregisterCallbackEvent`. For payloads, prefer
 [`qb::string<N>`](#strings-and-containers) for inline strings and a smart pointer for large or

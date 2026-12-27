@@ -53,7 +53,7 @@ event handled in an ordinary `on()`.** Use a bare `callback` only for work that 
 outlive its actor. See [the `async::callback` lifetime rules](./error_handling.md) and
 [Capture safety](../5_core_io_integration/async_in_actors.md#capture-safety-the-actor-may-be-gone) for
 the full contract.
-<!-- src: qb/src/qb/core/Actor.h:1551,2410-2412, qb/src/qb/core/Actor.h:876-879, qb/src/qb/core/Actor.cpp:822-843, qb/src/qb/io/async/io.h:1773-1781,1808 -->
+<!-- src: qb/src/qb/core/Actor.h:1551,2410-2412, qb/src/qb/core/Actor.h:876-879, qb/src/qb/core/Actor.cpp:822-843, qb/src/qb/io/async/io.h:1885-1893,1920 -->
 
 ## Recipe: one-shot timer
 
