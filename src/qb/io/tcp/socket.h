@@ -69,8 +69,14 @@ class QB_API socket : protected qb::io::socket {
     int n_connect_in(int af, std::string const &host, uint16_t port) noexcept;
 
 public:
+    /// `qb::io::socket::close()`. A member of this class, not the base's named again: what ends a connection reads its type
+    /// (`detail::ends_as_a_socket`), and MSVC 19.44 refuses that of a member a protected base gives (Huly QB-1360).
+    void
+    close(int const shut_how = QB_SD_BOTH) {
+        qb::io::socket::close(shut_how);
+    }
+
     // Methods inherited from the base socket (made public via using-declarations)
-    using qb::io::socket::close;
     using qb::io::socket::get_optval;
     using qb::io::socket::invalidate_peer_ip;
     using qb::io::socket::is_open;

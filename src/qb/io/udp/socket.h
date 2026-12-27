@@ -87,8 +87,13 @@ public:
      */
     constexpr static const std::size_t MaxReceivedDatagramSize = 65527;
 
+    /// `qb::io::socket::close()`, a member of this class as `tcp::socket::close()` is (Huly QB-1360).
+    void
+    close(int const shut_how = QB_SD_BOTH) {
+        qb::io::socket::close(shut_how);
+    }
+
     // Methods inherited from the base socket (made public via using-declarations)
-    using qb::io::socket::close;
     using qb::io::socket::get_optval;
     using qb::io::socket::is_open;
     using qb::io::socket::local_endpoint;
