@@ -41,6 +41,8 @@
 
 #if !defined(_WIN32)
 #include <dlfcn.h>
+#include <filesystem>
+#include <iterator>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -58,10 +60,12 @@ struct planned_accepts {
     planned_accepts(planned_accepts const &)            = delete;
     planned_accepts &operator=(planned_accepts const &) = delete;
     ~planned_accepts();
-    int  error = 0;     ///< the error an accept is answered; 0: the system's answer
-    bool taken = false; ///< the connection has left the backlog when the error is told: it was that connection's
-    int  told  = 0;     ///< how many accepts were answered that error
-    int  asked = 0;     ///< how many accepts were made
+    int    error   = 0;     ///< the error an accept is answered; 0: the system's answer
+    bool   taken   = false; ///< the connection has left the backlog when the error is told: it was that connection's
+    int    told    = 0;     ///< how many accepts were answered that error
+    double told_at = 0.;    ///< when the last of them was, on the loop's clock
+    int    asked   = 0;     ///< how many accepts were made
+    int    systems = 0;     ///< the last error the system itself answered one with; an empty backlog is none
 };
 constinit thread_local planned_accepts *plan = nullptr;
 planned_accepts::planned_accepts() {
@@ -78,8 +82,13 @@ answered(System const &system) {
     if (plan == nullptr)
         return system();
     ++plan->asked;
-    if (plan->error == 0)
-        return system();
+    if (plan->error == 0) {
+        socket_type const connection = system();
+        if (connection == qb::io::invalid_socket)
+            if (int const error = qb::io::socket::get_last_errno(); !qb::io::socket_no_error(error))
+                plan->systems = error;
+        return connection;
+    }
     if (plan->taken) {
         socket_type const connection = system();
         if (connection == qb::io::invalid_socket)
@@ -87,6 +96,7 @@ answered(System const &system) {
         QB_CLOSESOCKET(connection);
     }
     ++plan->told;
+    plan->told_at = ::ev_clock_now();
     qb::io::socket::set_last_errno(plan->error);
     return qb::io::invalid_socket;
 }
@@ -314,8 +324,10 @@ TYPED_TEST(AcceptGoesOn, APeerThatResetsBeforeTheAcceptIsNotTheServersEnd) {
         linger const reset{1, 0};
         ASSERT_EQ(gone.set_optval(SOL_SOCKET, SO_LINGER, reset), 0);
     } // closed: a reset
-    ASSERT_TRUE(pump_until([&] { return planned.asked != 0; })) << "no accept was made";
-    EXPECT_EQ(server->session_count(), 0u) << "the system gave the dead connection: nothing here is a proof";
+    ASSERT_TRUE(pump_until([&] { return planned.systems != 0 || server->session_count() != 0; }))
+        << "the system never told the reset: " << planned.asked << " accepts found an empty backlog, and nothing here is a proof";
+    ASSERT_EQ(server->session_count(), 0u) << "the system gave the dead connection: nothing here is a proof";
+    ASSERT_EQ(planned.systems, WSAECONNRESET) << std::system_category().message(planned.systems);
     EXPECT_EQ(server->ended, 0) << "the server ended, with " << server->error.message();
     if (server->ended != 0)
         return;
@@ -334,6 +346,25 @@ TYPED_TEST(AcceptGoesOn, APeerThatResetsBeforeTheAcceptIsNotTheServersEnd) {
 /// What the loop does with a connection that waits and that no accept can take: `passes` of it.
 constexpr int passes = 2000;
 
+/// How long an acceptor rests, as acceptor.h and the CHANGELOG say it, in the loop's seconds; and what the conversion to them
+/// may round.
+constexpr double rest = 0.1, rounding = 1e-6;
+
+/**
+ * @brief The rest that follows a refusal, read off the loop: the deadline of its timer, the one timer of these cases.
+ * @details It was armed between the last refusal and now, for `rest`: its deadline is no earlier than the one plus `rest`, no
+ *          later than the other plus `rest`. Nothing is timed: a thread that the host stops widens the two bounds.
+ */
+void
+rests_as_long_as_it_says(planned_accepts const &planned) {
+    struct ev_loop *const loop = qb::io::async::listener::current.loop();
+    ASSERT_TRUE(pump_until([&] { return planned.told != 0 && *::ev_timer_count_addr(loop) != 0; })) << "it does not rest";
+    ASSERT_EQ(*::ev_timer_count_addr(loop), 1);
+    double const due = ::ev_timer_next(loop);
+    EXPECT_GE(due - planned.told_at, rest - rounding) << "it rests less than it says";
+    EXPECT_LE(due - ::ev_clock_now(), rest + rounding) << "it rests longer than it says";
+}
+
 /**
  * @test Refused a descriptor or memory, the server neither ends nor asks at each pass, and serves the connection that waited
  */
@@ -351,6 +382,7 @@ TYPED_TEST(AcceptGoesOn, AWantOfDescriptorsOrMemoryIsWaitedOut) {
         EXPECT_EQ(server->ended, 0) << "the server ended, with " << server->error.message();
         if (server->ended != 0)
             continue;
+        ASSERT_NO_FATAL_FAILURE(rests_as_long_as_it_says(planned));
         int const before = planned.told;
         EXPECT_TRUE(pump_until([&] { return planned.told > before; })) << "it asked no more";
         planned.error = 0; // there is room again, and no other connection comes
@@ -360,6 +392,46 @@ TYPED_TEST(AcceptGoesOn, AWantOfDescriptorsOrMemoryIsWaitedOut) {
 }
 
 #if defined(__linux__)
+/// The descriptors this process holds, the one that lists them included.
+std::ptrdiff_t
+descriptors() {
+    return std::distance(std::filesystem::directory_iterator("/proc/self/fd"), std::filesystem::directory_iterator{});
+}
+
+/// A descriptor table with no room, for as long as one lives: the limit is its last number taken, whatever ends the case.
+class full_table {
+    rlimit           _before{};
+    std::vector<int> _taken;
+
+public:
+    bool full = false; ///< it could be made so
+    full_table() {
+        if (::getrlimit(RLIMIT_NOFILE, &_before) != 0)
+            return;
+        _taken.reserve(64);
+        while (_taken.size() < 64) {
+            int const fd = ::dup(0);
+            if (fd < 0)
+                break;
+            _taken.push_back(fd);
+        }
+        if (_taken.empty())
+            return;
+        rlimit none   = _before;
+        none.rlim_cur = static_cast<rlim_t>(_taken.back() + 1); // the lowest numbers were taken first: none is free below
+        full          = ::setrlimit(RLIMIT_NOFILE, &none) == 0;
+    }
+    full_table(full_table const &)            = delete;
+    full_table &operator=(full_table const &) = delete;
+    ~full_table() {
+        if (full) {
+            EXPECT_EQ(::setrlimit(RLIMIT_NOFILE, &_before), 0);
+        }
+        for (int const fd : _taken)
+            ::close(fd);
+    }
+};
+
 /**
  * @test The system's own answer: a descriptor table that is full, then has room
  */
@@ -374,27 +446,22 @@ TYPED_TEST(AcceptGoesOn, AFullDescriptorTableIsWaitedOut) {
     planned.error = 0; // the system's answers from here on, counted
     planned.asked = 0;
 
-    rlimit before{};
-    ASSERT_EQ(::getrlimit(RLIMIT_NOFILE, &before), 0);
-    std::vector<int> hogs;
-    for (int fd = ::dup(0); fd >= 0 && hogs.size() < 64; fd = ::dup(0))
-        hogs.push_back(fd);
-    ASSERT_FALSE(hogs.empty());
-    rlimit full   = before;
-    full.rlim_cur = static_cast<rlim_t>(hogs.back() + 1); // the lowest numbers were taken first: none is free below
-    ASSERT_EQ(::setrlimit(RLIMIT_NOFILE, &full), 0);
-    int const probe = ::dup(0);
-    int const why   = errno;
-
-    static_cast<void>(pump_until([&] { return planned.asked != 0; })); // the rest under way ends: judged below, with room again
-    for (int pass = 0; pass < passes; ++pass)
-        qb::io::async::run(EVRUN_NOWAIT);
-    int const asked = planned.asked;
-    int const ended = server->ended;
-
-    ASSERT_EQ(::setrlimit(RLIMIT_NOFILE, &before), 0);
-    for (int const fd : hogs)
-        ::close(fd);
+    auto const held  = descriptors();
+    int        probe = 0, why = 0, asked = 0, ended = 0;
+    {
+        full_table const table;
+        ASSERT_TRUE(table.full);
+        probe = ::dup(0);
+        why   = errno;
+        if (probe >= 0)
+            ::close(probe);
+        static_cast<void>(pump_until([&] { return planned.asked != 0; })); // the rest under way ends: judged below, with room again
+        for (int pass = 0; pass < passes; ++pass)
+            qb::io::async::run(EVRUN_NOWAIT);
+        asked = planned.asked;
+        ended = server->ended;
+    }
+    EXPECT_EQ(descriptors(), held) << "a descriptor of this case's is left to the next";
     ASSERT_EQ(probe, -1) << "the table was not full: nothing here is a proof";
     ASSERT_EQ(why, EMFILE);
     EXPECT_GT(asked, 0) << "no accept was made";
