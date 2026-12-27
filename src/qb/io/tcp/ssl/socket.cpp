@@ -588,6 +588,44 @@ ssl_library_reason() noexcept {
     return reason;
 }
 
+/// Why OpenSSL refused a step of a client's set-up: ssl_library_reason()'s rule -- the first entry the SSL library
+/// raised, else the first -- over what the step queued alone, above the mark of @p step, the scope it runs under (the
+/// whole queue where the scope found it empty, and set none); 0 when it queued nothing (Huly QB-1395). The scope removes
+/// these entries at its end, so they may be taken off here: from the newest down to the mark, the one way OpenSSL gives
+/// to reach the first, since 3.3 (ERR_pop()). OpenSSL 3.0 to 3.2 are read in their thread state, which their header
+/// shows; built without what 3.0 deprecated, they show none, and the newest entry is told.
+QB_NOINLINE QB_COLD unsigned long
+refusal_reason([[maybe_unused]] qb::detail::openssl_error_scope const &step) noexcept {
+    unsigned long first = 0, first_ssl = 0;
+    const auto    older = [&first, &first_ssl](unsigned long const code) noexcept { // the last one given is the first queued
+        if (code == 0)
+            return;
+        first = code;
+        if (!ERR_SYSTEM_ERROR(code) && ERR_GET_LIB(code) == ERR_LIB_SSL)
+            first_ssl = code;
+    };
+#if OPENSSL_VERSION_NUMBER >= 0x30300000L
+    for (;;) {
+        const unsigned long newest = ERR_peek_last_error(); // before the count: it drops what OpenSSL left to be cleared later
+        if (ERR_count_to_mark() == 0)
+            break;
+        older(newest);
+        ERR_pop();
+    }
+#elif !defined(OPENSSL_NO_DEPRECATED_3_0)
+    DISABLE_WARNING_PUSH
+    DISABLE_WARNING_DEPRECATED
+    if (const ERR_STATE *const queue = ERR_get_state())
+        for (int at = queue->top; at != queue->bottom && queue->err_marks[at] == 0; at = at > 0 ? at - 1 : ERR_NUM_ERRORS - 1)
+            if ((queue->err_flags[at] & ERR_FLAG_CLEAR) == 0)
+                older(queue->err_buffer[at]);
+    DISABLE_WARNING_POP
+#else
+    older(step.code());
+#endif
+    return first_ssl != 0 ? first_ssl : first;
+}
+
 bool
 apply_sni_hostname(SSL *ssl_handle, const std::string &hostname) noexcept {
     return hostname.empty() || SSL_set_tlsext_host_name(ssl_handle, hostname.c_str()) == 1;
@@ -856,6 +894,17 @@ empty_error_queue() noexcept {
         ERR_clear_error();
 }
 
+/// ssl::attach_socket() for a call that tells a refusal by the thread's error (not_attached_()): what OpenSSL queued for
+/// it goes, the program's entries stay (Huly QB-1395). A session already attached -- at every step after its first --
+/// has nothing made for it, and pays no scope.
+bool
+attached(SSL *const ssl, ::socket_type const descriptor) noexcept {
+    if (SSL_get_wbio(ssl) != nullptr && SSL_get_wfd(ssl) == static_cast<int>(descriptor))
+        return qb::io::ssl::attach_socket(ssl, descriptor);
+    const qb::detail::openssl_error_scope queued;
+    return qb::io::ssl::attach_socket(ssl, descriptor);
+}
+
 /// Whether a handshake step refused with ENOTCONN or EPIPE, nothing exchanged before it, met a TCP connect still under
 /// way, which Linux answers with a would-block and Windows with ENOTCONN (so does macOS, where OpenSSL takes it for a
 /// would-block by itself): the system gave the socket its local address, and holds no error for it. The connect's end is
@@ -887,7 +936,7 @@ socket::handCheck() noexcept {
         return fail_with_(ENOTCONN);
     SSL *const ssl = _ssl_handle.get();
     // A read() or a write() that begins the handshake of a connection n_connect() opened: OpenSSL holds no descriptor yet.
-    if (_read_wants_write == write_first::first_step && !SSL_get_wbio(ssl) && !qb::io::ssl::attach_socket(ssl, native_handle()))
+    if (_read_wants_write == write_first::first_step && !SSL_get_wbio(ssl) && !attached(ssl, native_handle()))
         return not_attached_();
     // OpenSSL requires an EMPTY thread error queue before an SSL I/O call for SSL_get_error() to be reliable: a stale
     // entry left by an unrelated op on this VirtualCore thread (many TLS sessions share one thread) can turn a benign
@@ -1014,7 +1063,7 @@ socket::finish_client_connect_(int ret, int err, const std::string &hostname) no
         return ret;
     if (setup_client_ssl(hostname) != 0) // mints the SSL + applies SNI/ALPN/session/verify; records a refusal
         return SocketStatus::Error;      // the marker, the record, the socket shut down as a failed handshake leaves it
-    if (!qb::io::ssl::attach_socket(ssl_handle(), native_handle()))
+    if (!attached(ssl_handle(), native_handle()))
         return not_attached_(); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     if (ret != 0 && connect_in_progress(err)) {
         // The connect is under way: its own error, set again -- the setup above can leave another in the thread's (a
@@ -1130,11 +1179,6 @@ socket::n_connect_in(int af, std::string const &host, uint16_t port) noexcept {
 }
 
 namespace {
-// What a set-up judged above a mark tells setup_refused_() of the refusal: the newest entry the set-up queued, read
-// where the thread's queue also holds the program's entries. Written by setup_client_ssl() right before it calls
-// setup_refused_(), read by it; null: the queue holds the set-up's entries alone, and is read as a handshake's is.
-thread_local const unsigned long *setup_reason_above_mark = nullptr;
-
 /// Another session object for the next connection, with what `last` carries -- the settings, the program's own among them,
 /// and the TLS session to resume --, null where OpenSSL refuses it; for a session whose connection ended with a
 /// renegotiation unfinished. OpenSSL clears a session object at the first step of another handshake, that alone excepted:
@@ -1169,96 +1213,48 @@ without_its_renegotiation(SSL *const last) noexcept {
 
 int
 socket::setup_client_ssl(std::string const &hostname) noexcept {
-    // The set-up leaves the thread's OpenSSL error queue as it found it, the program's entries and their marks where
-    // they were; refused, the refusing call's entries stay above them for the program to read back (Huly QB-1284).
-    // 3.3.0 kept the program's entries through the set-up too, and emptied the queue at the connection's first
-    // handshake step, as this file still does; a socket that makes its own verifying context loses them here, in the
-    // store OpenSSL loads, which empties the queue itself.
-    //
-    // The steps, the state last. SSL_set_connect_state() returns nothing: an allocation refused inside it is told by
-    // the queue alone, and leaves a session whose next use reads a null pointer inside libssl. `judged`: the call runs
-    // under a scope of its own, and `state_queued` is what it queued -- above ITS mark, whatever a step served before
-    // it left, the same code included; the refusal's entry stays.
-    const auto steps = [this, &hostname](bool const judged, unsigned long &state_queued, setup_refusal &how) noexcept {
-        if (!ensure_client_ssl_()) {
-            how = _ctx.native() != nullptr && !_ctx.ok() ? setup_context_not_ok : setup_session_refused;
-            return false;
-        }
+    // The set-up leaves the thread's OpenSSL error queue as it found it, served or refused: the program's entries and
+    // their marks where they were, none of its own above them (Huly QB-1284). Each step runs under a scope of its own,
+    // which takes off what the step queued; a refusal's reason is read there first, and told by tls_failure(): the
+    // refused step's, whatever the program or a step served before it left in the queue, the same entry included (Huly
+    // QB-1395). 3.3.0 kept the program's entries through the set-up too, and emptied the queue at the connection's
+    // first handshake step, as this file still does; a socket that makes its own verifying context loses them here, in
+    // the store OpenSSL loads, which empties the queue itself.
+    using qb::detail::openssl_error_scope;
+    {
+        const openssl_error_scope queued;
+        if (!ensure_client_ssl_())
+            return setup_refused_(_ctx.native() != nullptr && !_ctx.ok() ? setup_context_not_ok : setup_session_refused,
+                                  refusal_reason(queued));
         // A socket BIO is one connection's (its end of stream, its kernel TLS state). A reconnect that kept this SSL
         // object may get the descriptor just closed, which attach_socket() takes for attached (Huly QB-1004): a new
         // BIO at its attach.
         SSL_set_bio(ssl_handle(), nullptr, nullptr);
         if (SSL_renegotiate_pending(ssl_handle())) [[unlikely]] {
             SSL *const next = without_its_renegotiation(ssl_handle());
-            if (!next) {
-                how = setup_session_refused;
-                return false;
-            }
+            if (!next)
+                return setup_refused_(setup_session_refused, refusal_reason(queued));
             _ssl_handle.reset(next);
         }
-        const auto h_ssl  = ssl_handle();
-        _connected        = false;                   // another connection: no handshake of it yet -- a close() alone left it set (QB-1284)
-        _read_wants_write = write_first::first_step; // which this side begins
-        _stream_cut       = false;                   // another connection, another stream
-        _failure_kind     = failure_none;            // and its own failure
-        if ((!hostname.empty() && !keep_setting(_pending_sni_hostname, hostname)) || !apply_pending_client_settings()) {
-            how = setup_setting_refused;
-            return false;
-        }
+    }
+    _connected        = false;                   // another connection: no handshake of it yet -- a close() alone left it set (QB-1284)
+    _read_wants_write = write_first::first_step; // which this side begins
+    _stream_cut       = false;                   // another connection, another stream
+    _failure_kind     = failure_none;            // and its own failure
+    {
+        const openssl_error_scope queued;
+        if ((!hostname.empty() && !keep_setting(_pending_sni_hostname, hostname)) || !apply_pending_client_settings())
+            return setup_refused_(setup_setting_refused, refusal_reason(queued));
         // Secure-by-default certificate-chain + hostname verification. For the auto-created context this
         // socket owns the policy; for a bound ssl::Context it respects the context's verify mode. A prior
         // set_insecure() disables verification either way.
         apply_client_verification_(_pending_sni_hostname);
-        if (!judged) {
-            SSL_set_connect_state(h_ssl);
-            return true;
-        }
-        const qb::detail::openssl_error_scope state;
-        SSL_set_connect_state(h_ssl);
-        state_queued = state.code();
-        if (state_queued != 0)
-            state.keep();
-        return true;
-    };
-    unsigned long state_queued = 0;
-    setup_refusal how          = setup_session_refused;
-    // The ordinary thread's queue is empty: ERR_set_mark() answers 0 there and sets nothing, and nothing is there to
-    // keep. The short way is taken then, and only where making the session a second time loses nothing: there is no
-    // session yet -- one the program gave (init()), or one it configured through ssl_handle(), is its own and is not
-    // made again --, and none of the settings that are applied once and forgotten is waiting (resumption forbidden, a
-    // session to resume, OCSP asked for: apply_pending_client_settings()). Everything else is judged below, where
-    // nothing is done twice.
-    const bool marked = ERR_set_mark() == 1;
-    if (!marked && !_ssl_handle && !_pending_disable_resumption && !_pending_session && !_pending_request_ocsp) {
-        // What the queue holds after the steps is this set-up's: one call more, after the state.
-        if (!steps(false, state_queued, how))
-            return setup_refused_(how); // the refusing step's entries are the queue's: read, and left for the program
-        if (ERR_peek_last_error() == 0)
-            return 0;
-        // Every step answered and OpenSSL queued something: the state's refusal, or an entry a step left while it was
-        // served (an allocation it was refused and did without), which may say the same. The session, made here from
-        // the socket's context alone, is let go of, the queue emptied -- it was empty --, and the set-up made again
-        // below: never the state asked twice of one session.
-        ERR_clear_error();
-        _ssl_handle.reset(nullptr);
     }
-    if (marked)
-        ERR_clear_last_mark(); // the question set a mark: the scope below sets its own
-    // Judged above a mark (crypto.h), over the program's entries as over an empty queue. Served, what the steps queued
-    // goes with the scope. Refused, it stays above what the scope found, the mark alone removed, and the reason told
-    // is the newest entry the set-up queued.
-    const qb::detail::openssl_error_scope errors;
-    const bool                            made = steps(true, state_queued, how);
-    if (made && state_queued == 0)
-        return 0;
-    const unsigned long reason = state_queued != 0 ? state_queued : errors.code();
-    errors.keep();
-    if (made)
-        how = setup_session_refused; // the state OpenSSL could not set
-    setup_reason_above_mark = &reason;
-    const int answer        = setup_refused_(how);
-    setup_reason_above_mark = nullptr;
-    return answer;
+    // The state last. SSL_set_connect_state() returns nothing: an allocation refused inside it is told by the queue
+    // alone, and leaves a session whose next use reads a null pointer inside libssl.
+    const openssl_error_scope queued;
+    SSL_set_connect_state(ssl_handle());
+    return queued.code() == 0 ? 0 : setup_refused_(setup_session_refused, refusal_reason(queued));
 }
 
 int
@@ -1297,7 +1293,7 @@ socket::connected() noexcept {
     if (!set_up_())
         return fail_with_(ENOTCONN); // no TLS session to complete
     const auto h_ssl = ssl_handle();
-    if (!qb::io::ssl::attach_socket(h_ssl, native_handle()))
+    if (!attached(h_ssl, native_handle()))
         return not_attached_();
     return handCheck() < 0 ? -1 : 0;
 }
@@ -1307,7 +1303,7 @@ socket::handshake_status() noexcept {
     if (!set_up_())
         return fail_with_(ENOTCONN); // no TLS session to step
     const auto h_ssl = ssl_handle();
-    if (!qb::io::ssl::attach_socket(h_ssl, native_handle()))
+    if (!attached(h_ssl, native_handle()))
         return not_attached_();
     return handCheck();
 }
@@ -1692,7 +1688,9 @@ socket::get_last_ssl_error_string() const {
     }
     if (OPENSSL_init_crypto(0, nullptr) != 1) // its strings gone, its queue with them (Huly QB-1284): nothing to read
         return "OpenSSL is torn down: no error string";
-    unsigned long err_code = ERR_peek_last_error();
+    // A refused set-up leaves nothing in the queue: its reason is the record's (Huly QB-1395).
+    const bool    refused  = _read_wants_write == write_first::not_set_up && _failure_kind == failure_openssl;
+    unsigned long err_code = refused ? static_cast<unsigned int>(_failure_value) : ERR_peek_last_error();
     if (err_code == 0) {
         return "No SSL error in queue";
     }
@@ -2086,16 +2084,11 @@ socket::begin_connect_() noexcept {
 }
 
 int
-socket::setup_refused_(setup_refusal const how) noexcept {
+socket::setup_refused_(setup_refusal const how, unsigned long const reason) noexcept {
     if (_failure_kind == failure_none) { // the first failure is the cause
-        // A refused session object or setting: OpenSSL's reason when it queued one -- the entry a handshake's record
-        // names, kept in "qb.ssl" whatever its library --, the queue left as the refusing call left it.
-        // Judged above a mark, the set-up read its reason itself: the queue holds the program's entries under it.
-        const unsigned long *const judged = setup_reason_above_mark;
-        const unsigned long        raised = how == setup_context_not_ok ? 0 : judged != nullptr ? *judged : ssl_library_reason();
-        const unsigned long        queued = (raised != 0 || how == setup_context_not_ok || judged != nullptr) ? raised : ERR_peek_error();
-        _failure_kind                     = queued != 0 ? failure_openssl : failure_stream;
-        _failure_value = queued != 0 ? static_cast<int>(static_cast<unsigned int>(queued)) : static_cast<int>(qb::io::ssl::error::setup_failed);
+        // OpenSSL's reason when the refused step queued one, kept in "qb.ssl" whatever its library.
+        _failure_kind  = reason != 0 ? failure_openssl : failure_stream;
+        _failure_value = reason != 0 ? static_cast<int>(static_cast<unsigned int>(reason)) : static_cast<int>(qb::io::ssl::error::setup_failed);
         _failure_detail = how;
     }
     _read_wants_write = write_first::not_set_up;                 // the session waits for the next set-up

@@ -1237,15 +1237,15 @@ public:
  * @brief The thread's OpenSSL error queue around a call paid once a connection or once a context: what the call
  *        queued is told apart from what it found by a mark (Huly QB-1284).
  *
- * `qb::io::ssl::Context`'s configuration calls (context.cpp) and the session of a connection a TLS listener accepts
- * (listener.cpp) open one. `code()` and `reason()` read the NEWEST entry queued since the scope began -- the entry
- * 3.3.0's `Context` named --, never one the scope found, not even one that says the same from the same line of
- * OpenSSL: what stands above the scope's mark is the call's. The end of the scope removes what was queued since it
- * began, whether the call was served or refused, leaving the entries the scope found, and their marks, as they were.
- * OpenSSL may drop those itself: its ring keeps 15 entries and drops the oldest past them, and some of its calls empty
- * the queue whole -- the chain loader `Context::identity()` calls, before it reads (and so `Context::server()`), and
- * the store loader `Context::trust_system()` calls, once it loaded (and so `Context::client()`); what the queue holds
- * is then the call's.
+ * `qb::io::ssl::Context`'s configuration calls (context.cpp), the session of a connection a TLS listener accepts
+ * (listener.cpp) and a TLS client's set-up (socket.cpp, a scope for each step) open one. `code()` and `reason()` read
+ * the NEWEST entry queued since the scope began -- the entry 3.3.0's `Context` named --, never one the scope found, not
+ * even one that says the same from the same line of OpenSSL: what stands above the scope's mark is the call's. The end
+ * of the scope removes what was queued since it began, whether the call was served or refused, leaving the entries the
+ * scope found, and their marks, as they were. OpenSSL may drop those itself: its ring keeps 15 entries and drops the
+ * oldest past them, and some of its calls empty the queue whole -- the chain loader `Context::identity()` calls, before
+ * it reads (and so `Context::server()`), and the store loader `Context::trust_system()` calls, once it loaded (and so
+ * `Context::client()`); what the queue holds is then the call's.
  *
  * OpenSSL counts the entries above a mark from 3.2 (`ERR_count_to_mark()`). 3.0 and 3.1 tell an entry of the call's
  * from the one found by what it says and where OpenSSL keeps it -- each entry holds its own copy --, and ask for the
@@ -1266,12 +1266,6 @@ public:
     /// OpenSSL's text for code() ("error:0A0000B9:SSL routines::no cipher match"), or its text for no error
     /// ("error:00000000:lib(0)::reason(0)") when none was queued since the scope began.
     [[nodiscard]] std::string reason() const;
-    /// What was queued since the scope began stays in the queue at its end, above what the scope found: the mark alone
-    /// is removed. For a refusal whose entries the program reads back -- a TLS client's set-up.
-    void
-    keep() const noexcept {
-        _kept = true;
-    }
 
 private:
     // The newest entry the scope found, as OpenSSL holds it: read by OpenSSL 3.0 and 3.1 alone, which have no count.
@@ -1284,7 +1278,6 @@ private:
     // The queue held an entry when the scope began: the newest carries the scope's mark. Cleared by code() when the
     // mark is found gone on OpenSSL 3.0 and 3.1.
     mutable bool _marked = false;
-    mutable bool _kept   = false; // keep() was called
 };
 
 } // namespace detail

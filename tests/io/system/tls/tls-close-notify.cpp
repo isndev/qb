@@ -6335,16 +6335,16 @@ TEST_F(TlsCloseNotify, ATlsSetupASettingRefusesIsRecordedWithItsReason) {
         raw.close();
 }
 
-// A setup OpenSSL refuses is read as a handshake's failure is -- the SSL library's first entry of what the refusing
-// call queued --, and OpenSSL's queue is left as that call left it, for the application to read back after the -1:
-// an SNI name past its bound, under a blocking and a non-blocking connect (Huly QB-1284). The refusal recorded the
-// queue's last entry, of any library, and emptied the queue: the application read nothing back, and
-// `get_last_ssl_error_string()` said "No SSL error in queue". The case sets the queue itself, whatever the case before
-// it left there: empty, then one entry of the program's, which the refused setup leaves first, its own above it.
-TEST_F(TlsCloseNotify, ATlsSetupOpenSslRefusesLeavesTheQueueAsTheRefusingCallLeftIt) {
+// A setup OpenSSL refuses is told by its socket, as a handshake's failure is -- the SSL library's first entry of what
+// the refusing call queued --, and leaves the queue as it found it: an SNI name past its bound, under a blocking and a
+// non-blocking connect (Huly QB-1284, QB-1395). `get_last_ssl_error_string()`, by which a program of 3.3.0 read the
+// reason after the -1, names it all the same. The case sets the queue itself, whatever the case before it left there:
+// empty, then one entry of the program's, which alone stays.
+TEST_F(TlsCloseNotify, ATlsSetupOpenSslRefusesTellsItsReasonAndLeavesTheQueueAsItWas) {
     ASSERT_EQ(listener.set_nonblocking(true), 0); // the backlog is drained after each row
     const std::string   name(300, 'a');           // past TLSEXT_MAXLEN_host_name (255): OpenSSL refuses it
     const unsigned long the_programs = ERR_PACK(ERR_LIB_USER, 0, 77);
+    std::error_code     told_first;
     for (const int row : {0, 1, 2, 3}) {
         const bool blocking = row < 2, planted = row % 2 == 1;
         SCOPED_TRACE(std::string(blocking ? "connect()" : "n_connect()")
@@ -6363,26 +6363,22 @@ TEST_F(TlsCloseNotify, ATlsSetupOpenSslRefusesLeavesTheQueueAsTheRefusingCallLef
         std::vector<unsigned long> queue;
         for (unsigned long e = ERR_get_error(); e != 0; e = ERR_get_error())
             queue.push_back(e);
-        if (planted) {
-            ASSERT_FALSE(queue.empty());
-            EXPECT_EQ(queue.front(), the_programs) << "the program's entry is not the queue's first after the refused setup";
-            queue.erase(queue.begin());
-        }
+        EXPECT_EQ(queue, planted ? std::vector<unsigned long>{the_programs} : std::vector<unsigned long>{})
+            << "the queue is not what the refused setup found";
         std::string read_back;
         for (const unsigned long e : queue)
             read_back += (read_back.empty() ? "" : " -> ") + std::to_string(ERR_GET_LIB(e)) + "/" + std::to_string(ERR_GET_REASON(e));
         std::cout << "[  SETUP   ] an SNI name of 300 octets, " << (blocking ? "connect()" : "n_connect()")
                   << (planted ? ", over an entry of the program's: " : ", over an empty queue: ") << recorded(client)
-                  << "; the setup's entries read back (lib/reason): " << (read_back.empty() ? "none" : read_back)
-                  << "; get_last_ssl_error_string(): \"" << said << "\"\n";
+                  << "; the queue read back (lib/reason): " << (read_back.empty() ? "empty" : read_back) << "; get_last_ssl_error_string(): \""
+                  << said << "\"\n";
         EXPECT_EQ(ERR_GET_LIB(told), ERR_LIB_SSL) << recorded(client);
-        EXPECT_NE(said, "No SSL error in queue") << "the refused setup's entries are gone from the queue";
+        if (row == 0)
+            told_first = client.tls_failure();
+        EXPECT_EQ(client.tls_failure(), told_first) << recorded(client);
         const char *const reason = ERR_reason_error_string(told);
         ASSERT_NE(reason, nullptr) << recorded(client);
         EXPECT_NE(said.find(reason), std::string::npos) << "get_last_ssl_error_string() names another error than the one told";
-        const auto first_ssl = std::find_if(queue.begin(), queue.end(), [](unsigned long e) { return ERR_GET_LIB(e) == ERR_LIB_SSL; });
-        ASSERT_NE(first_ssl, queue.end()) << "the refused setup's entries are gone from the queue";
-        EXPECT_EQ(*first_ssl, told) << "the code told is not the SSL library's first entry of the queue the refusal left";
         client.close();
         qb::io::tcp::socket raw;
         while (listener.accept(raw) == qb::io::SocketStatus::Done)

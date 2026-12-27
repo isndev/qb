@@ -1231,6 +1231,12 @@ policy.
   own whose end is a sentinel without a size calls `reset()` when that buffer is emptied. The instructions of a TCP
   message read and dispatched are no more than in 3.3.0 (g++ 14 and clang 19, x86-64).
 
+- **A TLS client's set-up that OpenSSL refuses tells the reason of the call that failed, whatever the thread's OpenSSL
+  error queue held, and leaves no entry there (Huly QB-1395).** `tls_failure()` tells the first error the SSL library
+  raised in that call. 3.3.0 recorded no reason and left OpenSSL's entries: a program that read them after a refused
+  connect reads `tls_failure()`, or `get_last_ssl_error_string()`, which names the reason as before. A call that answers
+  only a `bool` or a null pointer, such as a listener's setting, still leaves OpenSSL's entry.
+
 - **On Windows a certificate, a key or an authority is loaded whatever alphabet its name is written in (Huly QB-1393).** A
   name the code page lacks threw `std::system_error` out of `ssl::Context`, of the raw `qb::io::ssl` helpers, which answer
   `false` or `nullptr`, and of a QUIC server's start; 3.3.0 does the same. OpenSSL is now given each name in UTF-8, as a
@@ -1918,9 +1924,9 @@ policy.
   accepted left an entry in the thread's queue, which another TLS session there could read as its failure. The queue is
   now left as it was; over a full one, 15 entries, OpenSSL drops the oldest. When `SSL_set_accept_state()` or
   `SSL_set_connect_state()` lacked memory, the session's next use killed the process. The accept now aborts that
-  connection (`ECONNABORTED`). The client's set-up is refused and told (`tls_failure()`), its reason left in the queue;
-  the socket keeps its session for the next set-up, and a step made before answers `ENOTCONN`. A socket that makes its
-  own verifying context still loses the queue at its set-up: give it a `Context` to keep it.
+  connection (`ECONNABORTED`). The client's set-up is refused and told (`tls_failure()`); the socket keeps its session
+  for the next set-up, and a step made before answers `ENOTCONN`. A socket that makes its own verifying context still
+  loses the queue at its set-up: give it a `Context` to keep it.
 
 - **A connect to a name that resolves to no address tells an error of its own (Huly QB-1284).** In 3.3.0 the async
   connector set no error there: its completion read whatever the thread's last error held by then. The connector now

@@ -162,6 +162,15 @@ the process.
 The raw `qb::io::ssl::` free functions and `socket::init(SSL*)` / `listener::init(SSL_CTX*)` remain
 available as an advanced escape hatch for fully hand-built configurations.
 
+**Where a refusal's reason is.** A call that answers only a `bool` or a null pointer — these free
+functions, the settings of a listener or of a socket — leaves OpenSSL's entry in the thread's error
+queue when OpenSSL refuses it: read it with `ERR_get_error()`, as after OpenSSL's own call. A call
+that tells its reason leaves none: a `Context` in `error()`, a connect whose TLS set-up is refused in
+`tls_failure()` (3.4, Huly QB-1395; `get_last_ssl_error_string()` names it too), an accept in the
+log. What your program had left in the queue changes neither the reason nor the entries it finds
+afterwards. A handshake step, a read and a write differ: each empties the queue before its call, as
+OpenSSL asks, and one that fails leaves what OpenSSL queued.
+
 #### OCSP stapling
 
 A server staples the OCSP response for its certificate to the handshake, so its clients learn the

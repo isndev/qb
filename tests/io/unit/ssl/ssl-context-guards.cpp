@@ -22,7 +22,10 @@
  *     error queue -- the very entry its own refusal queues included --, and a configuration, refused or
  *     served, leaves that queue as it found it -- but where OpenSSL empties it itself: identity() and
  *     Context::server() (its chain loader, before it reads), trust_system() and Context::client() (its
- *     store loader, once it loaded).
+ *     store loader, once it loaded);
+ *   - a call with no place of its own for the reason -- the functions of `qb::io::ssl` that take an `SSL_CTX *`, the
+ *     settings of a listener and of a socket -- leaves OpenSSL's entry when OpenSSL refuses it, and none when it is
+ *     served or when qb refuses its argument (Huly QB-1395).
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -46,6 +49,7 @@
 
 #include <qb/io/crypto.h>
 #include <qb/io/tcp/ssl/context.h>
+#include <qb/io/tcp/ssl/listener.h>
 #include <qb/io/tcp/ssl/socket.h>
 
 #include "../../shared/ssl_fixtures.h"
@@ -254,6 +258,131 @@ TEST(SslContextGuards, AServedConfigurationLeavesTheQueueAsItFoundIt) {
         EXPECT_EQ(ERR_GET_REASON(ERR_get_error()), 41) << "the application's entry is gone from the queue";
         EXPECT_EQ(ERR_peek_error(), 0ul);
         ERR_clear_error();
+    }
+}
+
+/// What a call left in the thread's queue above one entry of the application's, under its mark. Empties the queue.
+enum class left { nothing, openssls_entry, the_queue_empty, something_else };
+
+const char *
+said(left const what) {
+    return what == left::nothing           ? "nothing"
+           : what == left::openssls_entry  ? "OpenSSL's entry above the application's"
+           : what == left::the_queue_empty ? "an empty queue"
+                                           : "something else";
+}
+
+left
+left_by(std::function<void()> const &call) {
+    ERR_clear_error();
+    ERR_raise(ERR_LIB_USER, 41);
+    if (ERR_set_mark() != 1)
+        return left::something_else;
+    call();
+    const unsigned long newest = ERR_peek_last_error();
+    const bool          marked = ERR_pop_to_mark() == 1;
+    const bool          kept   = ERR_GET_LIB(ERR_peek_error()) == ERR_LIB_USER && ERR_GET_REASON(ERR_get_error()) == 41;
+    const bool          alone  = ERR_peek_error() == 0;
+    ERR_clear_error();
+    if (newest == 0)
+        return left::the_queue_empty;
+    if (ERR_GET_LIB(newest) != ERR_LIB_USER) // the application's under it, or gone with the queue OpenSSL emptied before it read
+        return !marked || (kept && alone) ? left::openssls_entry : left::something_else;
+    return marked && kept && alone ? left::nothing : left::something_else;
+}
+
+// A call that answers a bool or a null pointer alone leaves OpenSSL's reason in the queue, where its caller reads it as
+// after OpenSSL's own call; served, it leaves nothing, and an argument qb refuses itself queues nothing. The functions
+// of qb::io::ssl, the settings of a listener, which are they on its context, and those of a socket that has its session.
+// `empties`: OpenSSL's chain loader, which empties the queue before it reads. `mute`: OpenSSL refuses it without a word.
+TEST(SslContextGuards, ACallWithNoPlaceForItsReasonLeavesOpenSslsEntryWhenRefusedAndNoneWhenServed) {
+    ASSERT_TRUE(require_ssl_files()) << "shipped SSL cert/key not found at " << ssl_resource_path("cert.pem");
+    using namespace qb::io::ssl;
+    const std::filesystem::path cert = ssl_resource_path("cert.pem"), key = ssl_resource_path("key.pem"), missing = "does-not-exist.pem";
+    const file_of_this_run      group("ssl-context-guards-ffdhe2048-raw.pem", ffdhe2048);
+    const Context               context = Context::server(cert, key);
+    ASSERT_TRUE(context.ok()) << context.error();
+    SSL_CTX *const             ctx = context.native();
+    qb::io::tcp::ssl::listener listener{Context::server(cert, key)};
+    qb::io::tcp::ssl::socket   socket;
+    socket.init(SSL_new(ctx));
+    ASSERT_NE(socket.ssl_handle(), nullptr);
+    const auto made = [](SSL_CTX *const what) {
+        SSL_CTX_free(what);
+        return what != nullptr;
+    };
+    struct row {
+        const char           *what;
+        std::function<bool()> refused, served, by_qb; ///< by_qb: refused by qb, for its argument; empty: there is none
+        bool                  empties = false, mute = false;
+    };
+    const row rows[] = {
+        {"create_server_context()", [&] { return made(create_server_context(TLS_server_method(), missing, key)); },
+         [&] { return made(create_server_context(TLS_server_method(), cert, key)); },
+         [&] { return made(create_server_context(nullptr, cert, key)); }, true},
+        {"create_client_context()",
+         {},
+         [&] { return made(create_client_context(TLS_client_method())); },
+         [&] { return made(create_client_context(nullptr)); }},
+        {"load_ca_certificates()", [&] { return load_ca_certificates(ctx, missing); }, [&] { return load_ca_certificates(ctx, cert); },
+         [&] { return load_ca_certificates(ctx, ""); }},
+        {"load_ca_directory()", {}, [&] { return load_ca_directory(ctx, cert.parent_path()); }, [&] { return load_ca_directory(ctx, ""); }},
+        {"set_cipher_list()", [&] { return set_cipher_list(ctx, "not-a-real-cipher"); }, [&] { return set_cipher_list(ctx, "HIGH"); },
+         [&] { return set_cipher_list(nullptr, "HIGH"); }},
+        {"set_ciphersuites_tls13()", [&] { return set_ciphersuites_tls13(ctx, "TLS_NOT_A_SUITE"); },
+         [&] { return set_ciphersuites_tls13(ctx, "TLS_AES_128_GCM_SHA256"); }, [&] { return set_ciphersuites_tls13(ctx, ""); }},
+        {"set_tls_protocol_versions()", [&] { return set_tls_protocol_versions(ctx, 0x0999, 0); },
+         [&] { return set_tls_protocol_versions(ctx, TLS1_2_VERSION, TLS1_3_VERSION); },
+         [&] { return set_tls_protocol_versions(nullptr, TLS1_2_VERSION, 0); }, false, true},
+        {"configure_mtls_server_context()", [&] { return configure_mtls_server_context(ctx, missing); },
+         [&] { return configure_mtls_server_context(ctx, cert); }, [&] { return configure_mtls_server_context(nullptr, cert); }},
+        {"configure_client_certificate()", [&] { return configure_client_certificate(ctx, missing, key); },
+         [&] { return configure_client_certificate(ctx, cert, key); }, [&] { return configure_client_certificate(ctx, "", key); }, true},
+        {"set_alpn_protos_client()", {}, [&] { return set_alpn_protos_client(ctx, {"h2"}); }, [&] { return set_alpn_protos_client(ctx, {}); }},
+        {"set_alpn_protos_server()", {}, [&] { return set_alpn_protos_server(ctx, {"h2"}); }, [&] { return set_alpn_protos_server(ctx, {}); }},
+        {"configure_dh_parameters_server()", [&] { return configure_dh_parameters_server(ctx, missing); },
+         [&] { return configure_dh_parameters_server(ctx, group.path); }, [&] { return configure_dh_parameters_server(ctx, ""); }},
+        {"configure_dh_parameters_server(), a file that holds none", [&] { return configure_dh_parameters_server(ctx, key); }, {}, {}},
+        {"configure_ecdh_curves_server()", [&] { return configure_ecdh_curves_server(ctx, "not-a-curve"); },
+         [&] { return configure_ecdh_curves_server(ctx, "X25519:P-256"); }, [&] { return configure_ecdh_curves_server(nullptr, "P-256"); },
+         false, true},
+        {"attach_socket()", {}, {}, [&] { return attach_socket(nullptr, 1); }},
+        {"listener::load_ca_certificates_for_client_auth()", [&] { return listener.load_ca_certificates_for_client_auth(missing); },
+         [&] { return listener.load_ca_certificates_for_client_auth(cert); },
+         [&] { return listener.load_ca_certificates_for_client_auth(""); }},
+        {"listener::set_cipher_list()", [&] { return listener.set_cipher_list("not-a-real-cipher"); },
+         [&] { return listener.set_cipher_list("HIGH"); }, [&] { return listener.set_cipher_list(""); }},
+        {"listener::set_ciphersuites_tls13()", [&] { return listener.set_ciphersuites_tls13("TLS_NOT_A_SUITE"); },
+         [&] { return listener.set_ciphersuites_tls13("TLS_AES_128_GCM_SHA256"); }, [&] { return listener.set_ciphersuites_tls13(""); }},
+        {"listener::configure_mtls()", [&] { return listener.configure_mtls(missing); }, [&] { return listener.configure_mtls(cert); },
+         [&] { return qb::io::tcp::ssl::listener().configure_mtls(cert); }},
+        {"listener::configure_dh_parameters()", [&] { return listener.configure_dh_parameters(missing); },
+         [&] { return listener.configure_dh_parameters(group.path); }, [&] { return listener.configure_dh_parameters(""); }},
+        {"socket::set_sni_hostname()", [&] { return socket.set_sni_hostname(std::string(300, 'a')); },
+         [&] { return socket.set_sni_hostname("localhost"); }, [&] { return socket.set_sni_hostname(""); }},
+        {"socket::set_alpn_protocols()", {}, [&] { return socket.set_alpn_protocols({"h2"}); }, [&] { return socket.set_alpn_protocols({}); }},
+    };
+    for (auto const &r : rows) {
+        SCOPED_TRACE(r.what);
+        bool answer = false;
+        if (r.refused) {
+            const left what = left_by([&] { answer = r.refused(); });
+            std::cout << "[  QUEUE   ] " << r.what << " refused by OpenSSL leaves " << said(what) << '\n';
+            EXPECT_FALSE(answer) << "the call was not refused: the case proves nothing";
+            if (!r.mute || what != left::nothing) {
+                EXPECT_EQ(what, left::openssls_entry) << said(what);
+            }
+        }
+        if (r.served) {
+            const left what = left_by([&] { answer = r.served(); });
+            EXPECT_TRUE(answer) << "the call was refused: the case proves nothing";
+            EXPECT_EQ(what, r.empties ? left::the_queue_empty : left::nothing) << "served, it leaves " << said(what);
+        }
+        if (r.by_qb) {
+            const left what = left_by([&] { answer = r.by_qb(); });
+            EXPECT_FALSE(answer) << "the argument was not refused: the case proves nothing";
+            EXPECT_EQ(what, left::nothing) << "refused by qb, it leaves " << said(what);
+        }
     }
 }
 

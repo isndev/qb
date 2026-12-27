@@ -8,13 +8,13 @@
  * socket's own context with `set_insecure()`, `init_client()` -- is called over one entry, over one entry under a mark
  * and over a full ring, served and refused:
  *   - served, the queue is read back as it was planted, the mark where it was;
- *   - refused by OpenSSL (a server name past its bound), the program's entries and its mark are read back under the
- *     entries the refusing call left for the program to read;
+ *   - refused by OpenSSL (a server name past its bound), the same: the reason is the socket's to tell, and nothing of
+ *     the refused call stays in the queue (Huly QB-1395); 3.3.0 left its entries above the program's;
  *   - refused by qb (a `Context` that is not ok), OpenSSL queued nothing and the queue is as it was planted.
  * One door loses them, in 3.3.0 as now: a socket that makes its own verifying context loads the system's authorities,
  * and OpenSSL's loader empties the queue itself.
  *
- * The file calls nothing 3.3.0 does not have: its cases are run on 3.3.0 too.
+ * The file calls nothing 3.3.0 does not have: its cases are run on 3.3.0 too, which the refused one alone fails.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -77,10 +77,9 @@ plant(left const what) {
 
 /// The queue after the call, read back and emptied.
 struct after {
-    std::vector<int> programs;        ///< the reasons of the program's entries, oldest first
-    int              above    = 0;    ///< the entries of OpenSSL's own that stood above them
-    bool             in_order = true; ///< no entry of the program's stood above one of OpenSSL's
-    bool             mark     = true; ///< the program's mark was where it had set it (one entry under a mark)
+    std::vector<int> programs;     ///< the reasons of the program's entries, oldest first
+    int              above = 0;    ///< the entries of OpenSSL's own
+    bool             mark  = true; ///< the program's mark was where it had set it (one entry under a mark)
 };
 
 after
@@ -93,15 +92,11 @@ read_back(left const what) {
             queue.above = 1; // one at least
         queue.mark = ERR_pop_to_mark() == 1;
     }
-    bool openssls_seen = false;
     for (unsigned long code = ERR_get_error(); code != 0; code = ERR_get_error()) {
-        if (ERR_GET_LIB(code) == ERR_LIB_USER) {
+        if (ERR_GET_LIB(code) == ERR_LIB_USER)
             queue.programs.push_back(ERR_GET_REASON(code));
-            queue.in_order = queue.in_order && !openssls_seen;
-        } else {
-            openssls_seen = true;
+        else
             ++queue.above;
-        }
     }
     return queue;
 }
@@ -111,7 +106,7 @@ shown(after const &queue) {
     std::string text = std::to_string(queue.programs.size()) + " of the program's";
     if (!queue.programs.empty())
         text += " (" + std::to_string(queue.programs.front()) + " to " + std::to_string(queue.programs.back()) + ")";
-    return text + ", " + std::to_string(queue.above) + " of OpenSSL's above";
+    return text + ", " + std::to_string(queue.above) + " of OpenSSL's";
 }
 
 /// A door of the set-up: what it is called on, and whether it was served.
@@ -119,12 +114,11 @@ struct door {
     const char                   *name;
     std::function<bool(client &)> served;  ///< the call; true when the set-up was served
     bool                          context; ///< the session is a Context's (else the socket's own, set_insecure())
-    bool                          tells;   ///< its answer tells a refused set-up from a served one in 3.3.0 too
 };
 
 /// A connect that is in progress was set up: only a refused set-up answers an error that is none of a connect's own.
 /// (3.3.0 left the connect's own error in place when it refused the set-up after it: there the answer of a
-/// non-blocking connect does not tell the refusal, and the refusing call's entry in the queue does.)
+/// non-blocking connect does not tell the refusal.)
 bool
 set_up(int const answer) {
     return answer == 0 || qb::io::socket_no_error(qb::io::socket::get_last_errno());
@@ -152,19 +146,19 @@ protected:
     doors(std::string const &name) {
         const auto at = port;
         return {
-            {"n_connect_v4(), a Context's session", [at](client &c) { return set_up(c.n_connect_v4("127.0.0.1", at)); }, true, false},
+            {"n_connect_v4(), a Context's session", [at](client &c) { return set_up(c.n_connect_v4("127.0.0.1", at)); }, true},
             {"n_connect(), a Context's session, the server's name given",
              [at, name = name](client &c) {
                  return set_up(c.n_connect(qb::io::endpoint("127.0.0.1", at), name.empty() ? std::string("localhost") : name));
              },
-             true, false},
+             true},
             {"n_connect(), the socket's own context, set_insecure()",
              [at, name = name](client &c) {
                  return set_up(c.n_connect(qb::io::endpoint("127.0.0.1", at), name.empty() ? std::string("localhost") : name));
              },
-             false, false},
+             false},
             {"init_client(), a Context's session",
-             [name = name](client &c) { return c.init_client(name.empty() ? std::string("localhost") : name) == 0; }, true, true},
+             [name = name](client &c) { return c.init_client(name.empty() ? std::string("localhost") : name) == 0; }, true},
         };
     }
 
@@ -205,8 +199,8 @@ TEST_F(TlsClientSetupQueue, AServedSetUpLeavesTheProgramsEntriesAndItsMark) {
 }
 
 // Refused by OpenSSL -- a server name of 300 octets, past its bound: the program's entries and its mark are read back,
-// under what the refusing call left for the program to read.
-TEST_F(TlsClientSetupQueue, ASetUpOpenSslRefusesLeavesTheProgramsEntriesUnderItsOwn) {
+// and nothing of the refused call.
+TEST_F(TlsClientSetupQueue, ASetUpOpenSslRefusesLeavesTheProgramsEntriesAlone) {
     const Context context = Context::client();
     ASSERT_TRUE(context.ok()) << context.error();
     const std::vector<door> all = doors(std::string(300, 'a'));
@@ -222,11 +216,8 @@ TEST_F(TlsClientSetupQueue, ASetUpOpenSslRefusesLeavesTheProgramsEntriesUnderIts
             const after queue  = read_back(what);
             std::cout << "[  QUEUE   ] " << d.name << ", a server name of 300 octets, over " << said(what) << ": served " << served << "; "
                       << shown(queue) << '\n';
-            if (d.tells) {
-                EXPECT_FALSE(served);
-            }
-            EXPECT_GE(queue.above, 1) << "the refusing call's entries are not there for the program to read";
-            EXPECT_TRUE(queue.in_order) << "an entry of the program's stood above the refusing call's";
+            EXPECT_FALSE(served);
+            EXPECT_EQ(queue.above, 0) << "the refused set-up left an entry";
             EXPECT_TRUE(queue.mark) << "the program's mark is gone";
             // A full ring drops its oldest entry for each one OpenSSL queues: what it kept is read back in order.
             const std::vector<int> whole = planted(what);

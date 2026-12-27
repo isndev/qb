@@ -35,6 +35,24 @@
 #include "context.h"
 #include "error.h"
 
+/**
+ * @brief TLS on OpenSSL: functions that name OpenSSL's own objects, and the `Context` over them.
+ *
+ * What a refusal leaves in the thread's OpenSSL error queue (Huly QB-1395):
+ *   - a call with no place of its own for the reason leaves it there, for its caller to read (`ERR_get_error()`): the
+ *     functions below, and the settings of a `tcp::ssl::listener` or of a `tcp::ssl::socket`, which answer a `bool`, a
+ *     null pointer or nothing. OpenSSL's entries stand above the program's. An argument qb refuses itself queues none,
+ *     nor does what OpenSSL refuses without a word (an unknown group, a protocol version it does not know);
+ *   - a call that tells the reason leaves no entry: a `Context` (`error()`), a client's set-up refused in its connect
+ *     (`tls_failure()`), an accept (logged), the start of a QUIC session;
+ *   - a call that is served leaves none.
+ * The program's own entries stay, but where OpenSSL empties the queue itself: before it reads a certificate chain, and
+ * once it loaded the system's authorities.
+ *
+ * A step of a session -- the handshake, a read, a write -- is judged by an empty queue, as OpenSSL asks: it empties the
+ * queue first, the program's entries included, and one that fails, told by `tls_failure()` too, leaves what OpenSSL
+ * queued until the next step.
+ */
 namespace qb::io::ssl {
 
 /**
@@ -1106,8 +1124,9 @@ public:
 
     /**
      * @brief Get the last OpenSSL error string for the current SSL handle.
-     * @return A string describing the last error on the OpenSSL error queue for this SSL connection.
-     *         Returns an empty string if there is no error or the SSL handle is invalid.
+     * @return OpenSSL's text for the reason a refused set-up recorded, which its queue does not keep (Huly QB-1395); else
+     *         for the newest entry of the thread's OpenSSL error queue, "No SSL error in queue" when it holds none;
+     *         "No SSL handle" on a socket that has none.
      */
     std::string get_last_ssl_error_string() const;
 
@@ -1128,8 +1147,11 @@ public:
      *          layer failure") --; the queue's first when the SSL library raised none; past the 15 entries OpenSSL
      *          keeps, the first SSL-library entry of those left. OpenSSL's queue is left as the call left it, entry by
      *          entry -- an application reads back what its callback raised --, but for its marks, and for a datum that
-     *          is no string (no `ERR_TXT_STRING`), put back without it. Kept after `close()`, carried by a move (the
-     *          moved-from socket answers none); cleared where a connect begins, STARTTLS's in the async connector.
+     *          is no string (no `ERR_TXT_STRING`), put back without it. A set-up refused before any handshake is told by
+     *          the same rule over what the refused call queued, whatever the program had left there, and leaves none of
+     *          it (Huly QB-1395); `qb::io::ssl::error::setup_failed` when it queued nothing. Kept after `close()`,
+     *          carried by a move (the moved-from socket answers none); cleared where a connect begins, STARTTLS's in the
+     *          async connector.
      */
     [[nodiscard]] std::error_code tls_failure() const noexcept;
 
@@ -1339,11 +1361,11 @@ private:
     /// Which part of the TLS setup was refused: the record's detail for `ssl::error::setup_failed`.
     enum setup_refusal : int { setup_context_not_ok = 1, setup_session_refused = 2, setup_setting_refused = 3 };
 
-    /// The TLS setup refused before any handshake (`how`), recorded -- OpenSSL's reason when it queued one, the entry
-    /// a handshake's failure names, in "qb.ssl" whatever its library, the queue left as the refusing call left it; else
-    /// `ssl::error::setup_failed` --; the socket ended as a failed handshake ends it (shut down, its descriptor kept),
-    /// THEN the thread's error set to the marker: the teardown's answer is never what the caller reads. Returns -1.
-    int setup_refused_(setup_refusal how) noexcept;
+    /// The TLS setup refused before any handshake (`how`), recorded -- OpenSSL's `reason` when the refused step queued
+    /// one, in "qb.ssl" whatever its library, else `ssl::error::setup_failed` --; the socket ended as a failed handshake
+    /// ends it (shut down, its descriptor kept), THEN the thread's error set to the marker: the teardown's answer is
+    /// never what the caller reads. Returns -1.
+    int setup_refused_(setup_refusal how, unsigned long reason) noexcept;
 
     /// -1 with `error` as the thread's last error: a public call that fails with no call of its own failing tells a value
     /// of qb's -- ENOTCONN with no TLS session, EADDRNOTAVAIL with no address, EAFNOSUPPORT, ENOMEM.
