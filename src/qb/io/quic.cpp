@@ -1876,7 +1876,7 @@ private:
     }
 
     void
-    drain_transport() {
+    drain_transport() try {
         // Consume the due attempt even when the connection has stopped or the
         // SDK emits zero. Keeping it until positive output would spin EV_WRITE.
         _transport_pending = false;
@@ -1888,18 +1888,6 @@ private:
 #ifdef QB_IO_QUIC_TEST_HOOKS
         ++_write_attempts; // the cases count the attempts a connection is given (Huly QB-1284)
 #endif
-        // What throws below -- an allocation, before or between the packets -- leaves the attempt due again, as the
-        // sends' catch does: consumed, a failure before the first packet left wants_write() false, and nothing but a
-        // datagram or ngtcp2's expiry -- the idle one on an idle connection -- tried again (Huly
-        // QB-1283).
-        struct due_again_on_failure {
-            native_backend &self;
-            int             unwinding = std::uncaught_exceptions();
-            ~due_again_on_failure() noexcept {
-                if (std::uncaught_exceptions() > unwinding)
-                    self._transport_pending = self._started && !self._closing;
-            }
-        } const due{*this};
         // Set once the connection's own credit is spent: stream data waits for MAX_DATA, which only a
         // read can bring, while DATAGRAMs (never flow controlled) and control frames still go out.
         bool connection_credit_spent = false;
@@ -2040,6 +2028,14 @@ private:
             _stats.bytes_sent += static_cast<std::uint64_t>(written);
         }
         update_stats();
+    } catch (...) {
+        // What throws above -- an allocation, before or between the packets -- leaves the attempt due again, as the
+        // sends' catch does: consumed, a failure before the first packet left wants_write() false, and nothing but a
+        // datagram or ngtcp2's expiry -- the idle one on an idle connection -- tried again (Huly QB-1283). Nothing
+        // throws before the mark, so the whole body is under this handler, and a drain that ends well reads no count
+        // of the exceptions in flight (Huly QB-1322).
+        _transport_pending = _started && !_closing;
+        throw;
     }
 
     void

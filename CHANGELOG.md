@@ -962,7 +962,11 @@ policy.
   the outermost drain ends. `sizeof(endpoint)` is 736 bytes against 520. A `reset_stream()` costs 648 instructions
   against 600 on a client and 711 against 641 on a server, a `stop_stream()` 507 against 500 and 585 against 536 (g++
   14, x86-64): the library is asked whether the stream is still open before its close is told, a stream reset here is
-  marked so that its close is told once, and a server keeps the connection's work and its deadline right.
+  marked so that its close is told once, and a server keeps the connection's work and its deadline right. A client's
+  first drain of its packets costs 1 367 against 1 360: a write that throws leaves its attempt due through a handler,
+  which costs nothing when nothing is thrown. `open_bidirectional_stream_session()` costs 1 880 against 1 710 over a
+  backend that does nothing: a session is refused past the cap, for a stream that ended and while the registry ends, and
+  it is looked for again after its creation hook, which may have removed it (Huly QB-1322).
 
 - **A QUIC read tells its events before it writes, and one packet drain follows each batch (Huly QB-1284).** A handler
   of a read's events now normally runs before that read's own packets are written, its acknowledgements and the
