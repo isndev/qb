@@ -143,7 +143,7 @@ A message ends at a known byte or byte sequence. Defined in `qb/io/protocol/base
 | `text::string_view<IO_>` | `'\0'`-terminated | `std::string_view text` (zero-copy) |
 | `text::command_view<IO_>` | `'\n'`-terminated | `std::string_view text` (zero-copy) |
 
-`byte_terminated` exposes `static constexpr char end` (the delimiter) and `static constexpr std::size_t delimiter_size = 1`. `bytes_terminated` takes a trait such as `struct CRLF { static constexpr char _EndBytes[] = "\r\n"; };` and rejects an empty delimiter at compile time. Both keep a resumable scan offset, so re-invocation after a partial read does not rescan from the start of the buffer.
+`byte_terminated` exposes `static constexpr char end` (the delimiter) and `static constexpr std::size_t delimiter_size = 1`. `bytes_terminated` takes a trait such as `struct CRLF { static constexpr char _EndBytes[] = "\r\n"; };` and rejects an empty delimiter at compile time. Both keep a resumable scan offset, so re-invocation after a partial read does not rescan from the start of the buffer. When you empty the input yourself, for instance in `on(event::pending_read&&)` to refuse a message that grows too long, call `protocol()->reset()` too: the search then starts over with the next octets. Without it, it starts over only when fewer octets are there than it had read (Huly QB-1407).
 
 The `text::*` aliases build a `message` whose fields are the payload **without** the delimiter:
 

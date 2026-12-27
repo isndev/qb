@@ -1087,7 +1087,7 @@ public:
      * This is the primary and recommended method for sending events. Events sent using `push()`
      * to the same destination actor from the same source actor are guaranteed to be received
      * in the order they were pushed.
-     * The event is queued and sent by the `VirtualCore` at an appropriate time (usually at the end of the current processing loop).
+     * The event is queued. Its `VirtualCore` delivers it, or hands it to the destination's core, once the handler has returned.
      * Supports events with non-trivially destructible members (`std::vector`, smart pointers,
      * `qb::string<N>`): the framework runs the event's destructor exactly once, after the handler.
      * @warning **The member must be trivially RELOCATABLE — it must not hold a pointer into
@@ -1746,7 +1746,7 @@ public:
      * @tparam Args Event constructor arguments
      * @param args Arguments to forward to event constructor
      * @return A mutable reference to the constructed `_Event`, exactly as `Actor::push` returns
-     *         it: valid until the end of the current loop pass, for filling fields in place.
+     *         it, for filling fields in place: valid until the coroutine next suspends or ends.
      */
     template <typename _Event, typename... Args>
     _Event &push(Args &&...args) const;

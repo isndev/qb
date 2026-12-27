@@ -534,8 +534,8 @@ constexpr std::uint32_t kFlushSpinAttempts  = 64;  // `spin_loop_pause` phase.
 constexpr std::uint32_t kFlushYieldAttempts = 512; // total budget per event.
 static_assert(kFlushSpinAttempts < kFlushYieldAttempts, "spin phase must precede yield phase");
 // The longest the yield phase lasts (Huly QB-1370); the clock is read after each yield whose retry fails. On a quiet host the
-// attempts end it first: the 448 yields take ~0.1 ms, on Windows as on Linux. With every CPU taken a yield can cost this core a
-// whole time slice: the phase ends there, after the one yield that a peer sharing this CPU needs, not 448 slices later.
+// attempts end it first: the 449 yields take ~0.1 ms, on Windows as on Linux. With every CPU taken a yield can cost this core a
+// whole time slice: the phase ends there, after the one yield that a peer sharing this CPU needs, not 449 slices later.
 constexpr qb::duration kFlushYieldTime = std::chrono::milliseconds{1};
 // Longest run of whole events `__flush_all__` publishes with ONE ring write (buckets, i.e.
 // cache lines). The run is what amortises the per-publish costs — the release store of the
@@ -2312,7 +2312,7 @@ VirtualCore::__refused__(Event &event, std::size_t const pipe_idx) noexcept {
     //     waiting on (the mutual-full-rings scenario at the top of this block is
     //     resolved by this very drain), and it is throughput this core would otherwise
     //     burn in the backoff: savina/barber at two cores spent its barber's passes
-    //     here -- up to 64 pauses and 448 yields per pass -- while its factory held the
+    //     here -- up to 63 pauses and 449 yields per pass -- while its factory held the
     //     peer core in one handler for the whole production (94 285 blocked attempts
     //     per run, benchmarks/savina/barber.md), and the second core bought 5 % of the
     //     one-core time.

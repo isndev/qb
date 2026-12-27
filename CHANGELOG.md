@@ -1180,7 +1180,7 @@ policy.
   queued for a stopped core whose mailbox is full is now discarded, as `peer_stopped` dead letters. It stayed queued
   until the sender's core shut down: its memory grew with each event sent there, and each pass spent its whole wait on
   that mailbox. A `DeadLetterHandler` may therefore be told `peer_stopped` while its core runs. The wait for the full
-  mailbox of a running core, 64 pauses then up to 448 yields, now also ends once its yields have lasted 1 ms. With every
+  mailbox of a running core, 63 pauses then up to 449 yields, now also ends once its yields have lasted 1 ms. With every
   CPU taken a yield can cost a whole time slice, and one pass could hold the core's timers and messages for seconds.
   Nothing is lost there: the events stay queued, in order, for the next pass.
 
