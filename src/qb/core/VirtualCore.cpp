@@ -147,7 +147,10 @@ VirtualCore::~VirtualCore() noexcept {
     // Pipes contain placement-constructed events. Freeing their segments alone
     // loses non-trivial payloads (including a self-push from failed onInit).
     // What an exception left there is not sent, but for the withdrawals of a watch: the
-    // target's core would keep the registration of a watcher that is gone.
+    // target's core would keep the registration of a watcher that is gone. A run of the self
+    // pipe it interrupted is still at the head: the events it was done with go first, unread.
+    if (unlikely(_rx_done != 0 && _rx_len == 0))
+        _self_pipe.consume_front(_rx_done);
     for (std::size_t to = 0; to < _pipes.size(); ++to) {
         auto &pipe = _pipes[to];
         for (auto segment = pipe.front(); !segment.empty(); segment = pipe.front()) {
@@ -166,21 +169,17 @@ VirtualCore::~VirtualCore() noexcept {
     }
 
     // A handler threw while a mailbox batch was being routed: its events still sit in `_event_buffer`.
-    // Every event the batch already got rid of -- routed and disposed, replied or forwarded, stashed --
-    // carries `alive` (router::internal::mark_disposed); the rest are destroyed here, once. The self
-    // pipe needs nothing of the kind: an interrupted run is never popped, so the walk above saw it.
+    // Those behind the thrower's are destroyed here. No other is read: the batch got rid of it already
+    // -- routed and disposed, replied or forwarded, stashed.
     if (unlikely(_rx_len != 0)) {
-        auto       *cur  = _event_buffer->data();
-        auto *const last = cur + _rx_len;
+        auto       *cur  = _event_buffer->data() + _rx_done;
+        auto *const last = _event_buffer->data() + _rx_len;
         while (cur < last) {
             auto      &event = *reinterpret_cast<Event *>(cur);
             const auto width = event.bucket_size;
-            if (unlikely(width == 0))
-                break;
             _router.dispose(event);
             cur += width;
         }
-        _rx_len = 0;
     }
 
     // What the teardown above left on this loop goes with the core (under start(false) the thread outlives the engine): a coroutine a
@@ -359,79 +358,102 @@ VirtualCore::__rollback_failed_admission__(ActorId const id) noexcept {
 
 void
 VirtualCore::__receive_events__(std::span<EventBucket> events) {
-    auto       *cur = events.data();
-    auto *const end = cur + events.size();
-    while (cur < end) {
-        // Safe reinterpret_cast: `events` is a contiguous view over EventBucket
-        // storage, and Event objects are placement-constructed within it.
-        auto event = reinterpret_cast<Event *>(cur);
+    auto       *cur   = events.data();
+    auto *const end   = cur + events.size();
+    std::size_t width = 0;
+    // A handler's exception leaves the rest of the run to `~VirtualCore`, which must not look for it through the events ahead: they
+    // are destroyed, the one whose handler threw as well (Huly QB-1387). The catch says how far the run went, out of what the loop
+    // holds in registers: an event that is delivered pays nothing. The MSVC ABI would hold it in memory instead, at 3 to 7 % an
+    // event (cl 19.51): there the loop counts, one addition an event.
+#if !defined(_MSC_VER)
+    try
+#endif
+    {
+        while (cur < end) {
+            // Safe reinterpret_cast: `events` is a contiguous view over EventBucket
+            // storage, and Event objects are placement-constructed within it.
+            auto event = reinterpret_cast<Event *>(cur);
 
-        // Read the width ONCE, before the handler runs. A handler's reply is a byte copy of
-        // this very event into the outbound pipe; re-reading `bucket_size` after the call is
-        // a load trailing that store by a few instructions, and when the two pipes' segments
-        // share their low twelve address bits (carved on a fixed stride out of aligned slabs,
-        // they all did) it lands on the 4 KB offset the reply was just written to and memory
-        // disambiguation stalls it behind the store (4K aliasing): 12% of savina/big at one
-        // core, measured. `segment_pool` staggers its segments too; this removes the reload.
-        const std::size_t width = detail::event_wire::buckets(*event);
-        // Bind a logical service once. An activation stash retains this captured incarnation.
-        if (unlikely(event->dest.is_service_address()))
-            event->dest = __resolve_destination__(event->dest);
-        // Activation gate: while the destination actor is still Activating (an
-        // `onInit()` performed a `co_await`), defer its inbound *unicast business*
-        // events into the actor's FIFO stash — replayed in order once it becomes
-        // active. Broadcasts (incl. Kill/Signal) pass straight through so a kill during
-        // init still unwinds the coroutine. The empty() fast-path keeps the common case
-        // (nothing activating) free.
-        if (unlikely(!_activating.empty())) {
-            const ActorId dest = event->getDestination();
-            // A `KillEvent` always passes the gate so an Activating actor stays killable
-            // (its `on(KillEvent)` → `kill()` cancels the scope and unwinds the in-flight
-            // onInit). Everything else unicast to an Activating actor is either delivered
-            // (if it is the reply to an `ask` this actor issued from inside `onInit` — that
-            // must NOT be stashed or its init would deadlock on its own reply) or stashed
-            // and replayed FIFO once the actor becomes active.
-            if (!dest.is_broadcast() && __is_activating__(dest) && event->getID() != qb::Event::type_to_id<qb::KillEvent>()) {
-                if (qb::detail::ask_try_deliver_reply(*event, dest)) {
-                    // Consumed by a live operation or discarded as obsolete — the END of that event's
-                    // life, so it must be disposed exactly like every other terminal path
-                    // (route() disposes after the handler; the stash disposes on overflow and
-                    // on a failed init; the replay routes and disposes). A live awaiter took what
-                    // it needed BY VALUE — `ask` moves the event into its `result`, `ask_stream`
-                    // moves it into the chunk deque, `ping`/`require` copy two scalars — so
-                    // nothing references these bytes afterwards. Skipping the destructor leaked
-                    // whatever the thunk did not move out: the whole payload for a thunk that
-                    // moves nothing (`ask_stream`'s end-of-stream marker, discovery replies),
-                    // and the original's heap for any exchange event whose move degrades to a
-                    // copy (a const member, or a user-declared copy ctor suppressing the move).
-                    _router.dispose(*event);
-                } else {
-                    // Stash for FIFO replay on activation. If the cap overflowed the event is
-                    // dropped here, so dispose its payload (the byte-copy never happened) to
-                    // avoid leaking a non-trivial std::string/std::vector member.
-                    if (!__stash_event__(dest, event))
+            // Read the width ONCE, before the handler runs. A handler's reply is a byte copy of
+            // this very event into the outbound pipe; re-reading `bucket_size` after the call is
+            // a load trailing that store by a few instructions, and when the two pipes' segments
+            // share their low twelve address bits (carved on a fixed stride out of aligned slabs,
+            // they all did) it lands on the 4 KB offset the reply was just written to and memory
+            // disambiguation stalls it behind the store (4K aliasing): 12% of savina/big at one
+            // core, measured. `segment_pool` staggers its segments too; this removes the reload.
+            width = detail::event_wire::buckets(*event);
+#if defined(_MSC_VER)
+            _rx_done += static_cast<std::uint32_t>(width);
+#endif
+            // Bind a logical service once. An activation stash retains this captured incarnation.
+            if (unlikely(event->dest.is_service_address()))
+                event->dest = __resolve_destination__(event->dest);
+            // Activation gate: while the destination actor is still Activating (an
+            // `onInit()` performed a `co_await`), defer its inbound *unicast business*
+            // events into the actor's FIFO stash — replayed in order once it becomes
+            // active. Broadcasts (incl. Kill/Signal) pass straight through so a kill during
+            // init still unwinds the coroutine. The empty() fast-path keeps the common case
+            // (nothing activating) free.
+            if (unlikely(!_activating.empty())) {
+                const ActorId dest = event->getDestination();
+                // A `KillEvent` always passes the gate so an Activating actor stays killable
+                // (its `on(KillEvent)` → `kill()` cancels the scope and unwinds the in-flight
+                // onInit). Everything else unicast to an Activating actor is either delivered
+                // (if it is the reply to an `ask` this actor issued from inside `onInit` — that
+                // must NOT be stashed or its init would deadlock on its own reply) or stashed
+                // and replayed FIFO once the actor becomes active.
+                if (!dest.is_broadcast() && __is_activating__(dest) && event->getID() != qb::Event::type_to_id<qb::KillEvent>()) {
+                    if (qb::detail::ask_try_deliver_reply(*event, dest)) {
+                        // Consumed by a live operation or discarded as obsolete — the END of that event's
+                        // life, so it must be disposed exactly like every other terminal path
+                        // (route() disposes after the handler; the stash disposes on overflow and
+                        // on a failed init; the replay routes and disposes). A live awaiter took what
+                        // it needed BY VALUE — `ask` moves the event into its `result`, `ask_stream`
+                        // moves it into the chunk deque, `ping`/`require` copy two scalars — so
+                        // nothing references these bytes afterwards. Skipping the destructor leaked
+                        // whatever the thunk did not move out: the whole payload for a thunk that
+                        // moves nothing (`ask_stream`'s end-of-stream marker, discovery replies),
+                        // and the original's heap for any exchange event whose move degrades to a
+                        // copy (a const member, or a user-declared copy ctor suppressing the move).
                         _router.dispose(*event);
+                    } else {
+                        // Stash for FIFO replay on activation. If the cap overflowed the event is
+                        // dropped here, so dispose its payload (the byte-copy never happened) to
+                        // avoid leaking a non-trivial std::string/std::vector member.
+                        if (!__stash_event__(dest, event))
+                            _router.dispose(*event);
+                    }
+                    ++_metrics._nb_event_received;
+                    _metrics._nb_bucket_received += width;
+                    cur += width;
+                    continue;
                 }
-                ++_metrics._nb_event_received;
-                _metrics._nb_bucket_received += width;
-                cur += width;
-                continue;
             }
+            _router.route(*event, [this](auto &event) {
+                // No actor on this core registered the type. A broadcast reaching such a core is
+                // normal -- unless it names a core the engine does not run (Huly QB-268); a unicast is a
+                // dead letter (Huly QB-163) -- the destination is alive and handles no such event, or it
+                // is not there at all.
+                if (!event.getDestination().is_broadcast())
+                    __dead_letter__(event, __undelivered_reason__(event.getDestination()));
+                else
+                    (void) Event::__broadcast_here__(event);
+            });
+            ++_metrics._nb_event_received;
+            _metrics._nb_bucket_received += width;
+            cur += width;
         }
-        _router.route(*event, [this](auto &event) {
-            // No actor on this core registered the type. A broadcast reaching such a core is
-            // normal -- unless it names a core the engine does not run (Huly QB-268); a unicast is a
-            // dead letter (Huly QB-163) -- the destination is alive and handles no such event, or it
-            // is not there at all.
-            if (!event.getDestination().is_broadcast())
-                __dead_letter__(event, __undelivered_reason__(event.getDestination()));
-            else
-                (void) Event::__broadcast_here__(event);
-        });
-        ++_metrics._nb_event_received;
-        _metrics._nb_bucket_received += width;
-        cur += width;
     }
+#if !defined(_MSC_VER)
+    catch (...) {
+        // The run's first bucket is found again, not kept: clang held `events.data()` on the stack for this, two instructions a run.
+        auto const *const first = _rx_len != 0 ? _event_buffer->data() : _self_pipe.front().data();
+        _rx_done                = static_cast<std::uint32_t>(static_cast<std::size_t>(cur - first) + width);
+        throw;
+    }
+#else
+    _rx_done = 0;
+#endif
 }
 
 VirtualCore::PipeMap
@@ -471,7 +493,7 @@ VirtualCore::__receive__() {
     // turn. A shared budget would let one saturated producer consume it and starve the rest.
     const std::size_t consumed = _mail_box.consume_all(
         [this](EventBucket *buffer, std::size_t const nb_events) {
-            _rx_len = nb_events; // ~VirtualCore's walk if a handler throws mid-batch
+            _rx_len = static_cast<std::uint32_t>(nb_events); // ~VirtualCore's walk if a handler throws mid-batch
             __receive_events__(std::span<EventBucket>{buffer, nb_events});
             _rx_len = 0;
         },
@@ -839,11 +861,17 @@ VirtualCore::__stash_event__(ActorId const dest, Event *event) noexcept {
     auto &stash = act->stash;
     if (stash.size() < kActivationStashCap) {
         auto const *const buckets = reinterpret_cast<EventBucket const *>(event);
-        // The segment's header goes along when it is what says the width (Huly QB-1387; `stashed_event`).
-        const std::size_t ahead = event->bucket_size ? 0 : VirtualPipe::header_items;
+        const std::size_t width   = detail::event_wire::buckets(*event);
         try {
-            stash.emplace_back(buckets - ahead, buckets + detail::event_wire::buckets(*event));
-            event->__retire__(); // AFTER the copy (which keeps alive == 0): a teardown walk of the batch skips it
+            if (likely(event->bucket_size != 0)) {
+                stash.emplace_back(buckets, buckets + width);
+            } else {
+                // The segment's header, which says the width (Huly QB-1387), goes along: as octets, for it is no bucket.
+                constexpr std::size_t    ahead = VirtualPipe::header_items;
+                std::vector<EventBucket> copy(ahead + width);
+                std::memcpy(static_cast<void *>(copy.data()), buckets - ahead, copy.size() * sizeof(EventBucket));
+                stash.push_back(std::move(copy));
+            }
             return true;
         } catch (std::bad_alloc const &) {
             // Not taken: an overflow like the other.
@@ -2438,11 +2466,14 @@ VirtualCore::push_forward(ActorId const dest, Event &event) noexcept {
 // The cross-core `send(Event const &)` that was not published straight into the peer's ring (Huly QB-356): the
 // ring refused it -- a full mailbox, one blocked attempt, as a refused flush is -- or the original is `alive` and
 // was not offered (see `send`). Either way it waits in the outbound pipe, whose copy clears `alive`, and the flush
-// delivers it. Cold, out of line and at the end of the file for the layout reason above: inline, its counter kept
-// `this` live across the copy and cost the published reply one instruction (27 Ir a call against 26, callgrind).
+// delivers it. One wider than any mailbox (0: than its header can say) was refused by its width: no blocked attempt,
+// and the flush drops it (`__drop_oversize__`). Cold, out of line and at the end of the file for the layout reason
+// above: inline, its counter kept `this` live across the copy and cost the published reply one instruction (27 Ir a
+// call against 26, callgrind).
 void
 VirtualCore::__send_unpublished__(Event const &event) noexcept {
-    _nb_send_blocked += !event.state.bits.alive;
+    const bool deliverable = event.bucket_size != 0 && event.bucket_size <= kMaxDeliverableBuckets;
+    _nb_send_blocked += deliverable && !event.state.bits.alive;
     auto &pipe = __getPipe__(event.dest.index());
     detail::event_wire::copy_back(pipe, event);
 }

@@ -272,10 +272,8 @@ private:
                 struct destroy_on_exit {
                     _Event &event;
                     ~destroy_on_exit() {
-                        if (!event.is_alive()) {
-                            router::internal::mark_disposed(event); // a later teardown walk skips it
+                        if (!event.is_alive())
                             event.~_Event();
-                        }
                     }
                 } const guard{event};
                 route_event(event);
@@ -641,11 +639,13 @@ private:
     // The dead letters (Huly QB-163): counted by reason, and handed to the handler the core's
     // `CoreInitializer` installed, if any. Touched only when an event reaches no actor.
     std::array<std::uint64_t, DeadLetterReasons> _nb_dead_letters_by_reason{};
-    // Buckets of the mailbox batch `_event_buffer` holds while it is being routed, 0 between batches:
-    // what `~VirtualCore` walks when a handler's exception stopped the core mid-batch (two stores
-    // per batch, nothing per event -- see router::internal::mark_disposed). Down here with the cold
-    // counters, not beside `_event_buffer`: placed there it shifted every hot member behind it by 8 bytes.
-    std::size_t       _rx_len = 0;
+    // Where a handler's exception stopped the core, for `~VirtualCore`. `_rx_len`: the buckets of the mailbox
+    // batch `_event_buffer` holds while it is being routed, 0 between batches (two stores per batch). `_rx_done`:
+    // the buckets of the interrupted run -- that batch's, or the self pipe's when `_rx_len` is 0 -- up to the end
+    // of the event whose handler threw, else 0 (`__receive_events__`). Down here with the cold counters, not
+    // beside `_event_buffer`: placed there it shifted every hot member behind it by 8 bytes.
+    std::uint32_t     _rx_len  = 0;
+    std::uint32_t     _rx_done = 0;
     DeadLetterHandler _dead_letter_handler;
     // Pass timing (Huly QB-165): chosen once, at thread start, from `CoreInitializer::setPassTiming`;
     // only the timed instantiation of the loop touches the recorder.

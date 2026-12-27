@@ -1361,10 +1361,16 @@ policy.
   on with what is queued behind it the next time.
 
 - **An event wider than 65 535 buckets no longer corrupts its pipe (Huly QB-1387).** `Pipe::allocated_push` kept the low
-  16 bits of such a width (4 MiB and more). At 65 536 buckets the event was neither delivered nor destroyed, and what was
-  queued behind it for another core was lost. Beyond, its payload was taken for events. Now it is delivered on its own
-  core. To another core it is an `oversize` dead letter, and what follows it arrives. `getSize()` returns 0 for it: carry
-  the payload's length in a member. 3.3.0 has the defect.
+  16 bits of such a width (4 MiB and more). At 65 536 buckets the event was neither delivered nor destroyed, and what
+  followed it to another core was lost. Beyond, its payload was taken for events. Now its own core delivers it. Towards
+  another running core it is an `oversize` dead letter, and what follows it arrives; a core that has stopped gets
+  neither (`peer_stopped`). `getSize()` returns 0 for it: carry the payload's length in a member. 3.3.0 has the defect.
+
+- **A core that a handler's exception stops no longer reads the events it has destroyed (Huly QB-1387).** It walked its
+  whole batch again to destroy what was left of it. Behind an event whose destructor had overwritten the header, as a
+  type that wipes itself does, nothing more was destroyed. A tail too long for `allocated_push` to count is now fatal,
+  as refused memory is: the length wrapped, and the event came without its tail. `sends_blocked` no longer counts a
+  `send` or `forward` of an event too wide for any mailbox.
 
 - **A session leaves its registry when its server's own `disconnected()` throws (3.4, Huly QB-1352).** A server that
   overrides `disconnected(uuid)` runs its code, then calls the registry's, which removes the session. When that code

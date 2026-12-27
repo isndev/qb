@@ -397,8 +397,10 @@ class segmented_pipe : nocopy {
 public:
     using value_type = T;
     using pool_type  = segment_pool<T, SegmentItems>;
-    /// Items a standard segment holds: the widest single `allocate_back` that is pooled.
+    /// Items every standard segment holds: a single `allocate_back` up to it never needs a segment of its own.
     static constexpr std::size_t segment_capacity = pool_type::segment_capacity;
+    /// Items the widest standard segment holds, one without a stagger: a wider `allocate_back` always has a segment of its own.
+    static constexpr std::size_t max_segment_capacity = pool_type::raw_capacity;
     /// Items of a segment's header: those just ahead of a range that has a segment to itself.
     static constexpr std::size_t header_items = detail::segment_header<T>::header_items();
 
@@ -543,12 +545,16 @@ public:
 
     /**
      * @brief The width of a range that has a segment to itself, from its first item alone.
-     * @param first What `allocate_back(n)` returned for an `n` above `segment_capacity` -- then the width is `n` --, its
-     *              segment not popped; or its place in a copy of that range which begins `header_items` ahead of it.
+     * @param first What `allocate_back(n)` returned for an `n` above `max_segment_capacity` -- then the width is `n` --, its
+     *              segment not popped; or its place in a copy, as octets, of that range from `header_items` ahead of it.
+     *              Between `segment_capacity` and `max_segment_capacity` a request may share a standard segment, and one that
+     *              follows a `free_back()` the segment of what was given back: nothing says its width.
      */
     [[nodiscard]] static std::size_t
     dedicated_width(T const *const first) noexcept {
-        return reinterpret_cast<header const *>(first - header_items)->capacity;
+        std::uint32_t capacity; // as octets: a copy holds them in items
+        std::memcpy(&capacity, reinterpret_cast<unsigned char const *>(first - header_items) + offsetof(header, capacity), sizeof(capacity));
+        return capacity;
     }
 
     /**

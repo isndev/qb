@@ -462,17 +462,6 @@ public:
         return state.bits.alive;
     }
     /*!
-     * @brief Framework-internal: raise `alive` on an event whose bytes the core is done with.
-     * @details Called by the router just before it destroys an event (`router::internal::mark_disposed`)
-     *          and by the activation stash once it owns a copy, so that a later walk of an interrupted
-     *          batch -- a core stopping on a handler's exception -- skips it instead of destroying it a
-     *          second time. Same meaning as the flag `reply()`/`forward()` raise. Not for user code.
-     */
-    inline void
-    __retire__() noexcept {
-        state.bits.alive = 1;
-    }
-    /*!
      * @brief Get the event's type ID for event routing and handling
      * @return Type identifier of this event
      */
@@ -705,7 +694,7 @@ struct event_wire {
     [[nodiscard]] static std::size_t
     buckets(Event const &event) noexcept {
         using pipe = allocator::segmented_pipe<EventBucket>;
-        static_assert(pipe::segment_capacity <= std::numeric_limits<std::uint16_t>::max(),
+        static_assert(pipe::max_segment_capacity <= std::numeric_limits<std::uint16_t>::max(),
                       "an event wider than its header can say must have a segment to itself");
         if (likely(event.bucket_size != 0))
             return event.bucket_size;

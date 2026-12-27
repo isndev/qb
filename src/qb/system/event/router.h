@@ -559,22 +559,6 @@ concept places_handlers = requires {
 };
 
 /**
- * @brief Raise `alive` on an event about to be destroyed, so that no later walk destroys it again.
- * @details The flag already means "do not destroy these bytes" -- `reply()`/`forward()` raise it on an
- *          original whose bytes moved on. Raised on every disposed event, it lets a core that stops on a
- *          handler's exception dispose whatever is left of an interrupted batch by walking ALL of it
- *          (`~VirtualCore`): the events already routed are skipped, the rest are destroyed once -- with
- *          no bookkeeping, no try block and no guard on the receive loop, which MSVC charged 3 to 7 %
- *          per event (TinyEvent, 19.51). Written before the destructor, never after it.
- */
-template <typename _Event>
-inline void
-mark_disposed(_Event &event) noexcept {
-    if constexpr (requires { event.__retire__(); })
-        event.__retire__();
-}
-
-/**
  * @brief Base policy for event handling
  *
  * Defines common event handling operations like invocation and disposal.
@@ -631,10 +615,8 @@ protected:
         if constexpr (!std::is_trivially_destructible_v<_Event>) {
             // C++20: use concept directly instead of trait with ::value
             if constexpr (qb::has_is_alive<_Event>) {
-                if (!event.is_alive()) {
-                    mark_disposed(event);
+                if (!event.is_alive())
                     event.~_Event();
-                }
             } else
                 event.~_Event();
         }
@@ -1395,10 +1377,8 @@ private:
             if constexpr (!std::is_trivially_destructible_v<T>) {
                 auto *typed = reinterpret_cast<T *>(event);
                 if constexpr (qb::has_is_alive<T>) {
-                    if (!typed->is_alive()) {
-                        internal::mark_disposed(*typed); // see internal::mark_disposed
+                    if (!typed->is_alive())
                         typed->~T();
-                    }
                 } else {
                     typed->~T();
                 }

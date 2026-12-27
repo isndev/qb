@@ -971,10 +971,6 @@ struct OwnedEvent {
     is_alive() const noexcept {
         return alive;
     }
-    void
-    __retire__() noexcept {
-        alive = true;
-    }
     static void
     __undelivered__(OwnedEvent &event) noexcept {
         ++event.probe.undelivered;

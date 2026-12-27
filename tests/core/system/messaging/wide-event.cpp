@@ -28,9 +28,14 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <exception>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -41,6 +46,9 @@
 #include <gtest/gtest.h>
 #include <qb/actor.h>
 #include <qb/main.h>
+
+#include "../../../io/shared/log_writer_drain.h"
+#include "../../shared/InitFixtures.h"
 
 namespace {
 
@@ -101,7 +109,7 @@ struct Wide : qb::Event {
     [[nodiscard]] bool
     whole() noexcept {
         auto const *const p = data();
-        return p[payload - 1] == static_cast<unsigned char>(hops) && std::memcmp(p, p + kBucket, payload - 2 * kBucket) == 0;
+        return p[payload - 1] == static_cast<unsigned char>(hops) && std::memcmp(p, p + kBucket, payload - 1 - kBucket) == 0;
     }
 };
 static_assert(sizeof(Decoy) == kBucket && sizeof(Small) == kBucket && sizeof(Wide) % kBucket == 0);
@@ -152,9 +160,9 @@ letters_of(qb::DeadLetterReason const reason) {
 
 // What `Receiver`s saw, each written by its core's thread and read after join().
 std::vector<int> g_order;
-std::uint64_t    g_buckets; // counted by the core between the first event and the last
+std::uint64_t    g_buckets;   // counted by the core between the first event and the last
+bool             g_from_here; // the wide event always came from the core that read it: its payload is there
 bool             g_whole;
-bool             g_gave_up;
 
 void
 reset() {
@@ -164,9 +172,9 @@ reset() {
     g_forged.store(0);
     g_letters.clear();
     g_order.clear();
-    g_buckets = 0;
-    g_whole   = true;
-    g_gave_up = false;
+    g_buckets   = 0;
+    g_from_here = true;
+    g_whole     = true;
 }
 
 // Every event numbered from 1 to `last` destroyed once, as many as were constructed, and nothing that was no event.
@@ -182,24 +190,66 @@ expect_destroyed_once(int const last) {
     EXPECT_EQ(g_forged.load(), 0) << "the payload of the wide event was taken for events";
 }
 
-// An actor that a lost event cannot keep alive.
-class Bounded
-    : public qb::Actor
-    , public qb::ICallback {
-    const qb::mono_time _give_up = qb::mono_now() + 10s;
+// An engine ends by itself once every event has been handled or destroyed. One that a lost event keeps alive is stopped, and
+// that is all this says: what became of the events is read apart. The time allowed runs from the last `stage()` reached, never
+// from the start: however late the host runs a thread, nothing is expected of the others meanwhile.
+class HangLimit {
+    std::mutex              _mutex;
+    std::condition_variable _changed;
+    int                     _stage = 0;
+    bool                    _ended = false;
+    bool                    _hung  = false;
+    std::thread             _thread;
+
+    static inline std::atomic<HangLimit *> _current{nullptr};
+
+    void
+    watch() {
+        std::unique_lock lock(_mutex);
+        _changed.wait(lock, [this] { return _stage != 0 || _ended; });
+        for (int seen = _stage; !_ended; seen = _stage)
+            if (!_changed.wait_for(lock, 30s, [this, seen] { return _stage != seen || _ended; })) {
+                _hung = true;
+                qb::Main::stop();
+                return;
+            }
+    }
 
 public:
-    void
-    on(qb::LoopEvent const &) override {
-        if (qb::mono_now() < _give_up)
-            return;
-        g_gave_up = true;
-        kill();
+    HangLimit()
+        : _thread([this] { watch(); }) {
+        _current = this;
+    }
+    ~HangLimit() {
+        (void) reached();
+    }
+    // What the engine waits for next depends on nothing but the engine: its time begins.
+    static void
+    stage() {
+        HangLimit &limit = *_current.load();
+        {
+            std::lock_guard const lock(limit._mutex);
+            ++limit._stage;
+        }
+        limit._changed.notify_all();
+    }
+    // After join(): was the engine stopped by it?
+    [[nodiscard]] bool
+    reached() {
+        if (_thread.joinable()) {
+            {
+                std::lock_guard const lock(_mutex);
+                _ended = true;
+            }
+            _changed.notify_all();
+            _thread.join();
+        }
+        return _hung;
     }
 };
 
 // Takes the three events, `_rounds` times, and ends with the last one.
-class Receiver : public Bounded {
+class Receiver : public qb::Actor {
     int           _rounds;
     std::uint64_t _before = 0;
 
@@ -211,10 +261,8 @@ public:
         registerEvent<Small>(*this);
         registerEvent<Wide>(*this);
         registerEvent<Decoy>(*this);
-        registerCallback(*this);
         co_return true;
     }
-    using Bounded::on;
     void
     on(Decoy const &event) {
         g_forged.fetch_add(event.forged, std::memory_order_relaxed);
@@ -232,8 +280,15 @@ public:
     virtual void
     on(Wide &event) {
         g_order.push_back(event.serial.n);
-        if (event.getSource().index() == getIndex()) // a wide event of another core has no payload here to be read
-            g_whole = g_whole && event.whole();
+        look_at(event);
+    }
+
+protected:
+    void
+    look_at(Wide &event) const {
+        const bool from_here = event.getSource().index() == getIndex(); // a wide event of another core has no payload here to be read
+        g_from_here          = g_from_here && from_here;
+        g_whole              = g_whole && from_here && event.whole();
     }
 };
 
@@ -248,6 +303,7 @@ public:
     qb::io::async::task<bool>
     onInit() override {
         push_three(getPipe(_to), _buckets);
+        HangLimit::stage();
         kill();
         co_return true;
     }
@@ -275,6 +331,7 @@ const std::vector<int> kSmallOnes{1, 3};
 // --- the same core: nothing there limits the width of an event --------------------------------------------------------------
 
 TEST_P(WideEvent, IsDeliveredOnItsOwnCore) {
+    HangLimit limit;
     {
         qb::Main main;
         main.core(0).setDeadLetterHandler(&record);
@@ -284,8 +341,9 @@ TEST_P(WideEvent, IsDeliveredOnItsOwnCore) {
         main.join();
         ASSERT_FALSE(main.hasError());
     }
-    EXPECT_FALSE(g_gave_up);
+    EXPECT_FALSE(limit.reached());
     EXPECT_EQ(g_order, kAll);
+    EXPECT_TRUE(g_from_here);
     EXPECT_TRUE(g_whole);
     EXPECT_EQ(g_buckets, GetParam() + 2) << "the first event, the image of the payload, the wide event";
     EXPECT_EQ(g_letters.size(), 0u);
@@ -293,6 +351,7 @@ TEST_P(WideEvent, IsDeliveredOnItsOwnCore) {
 }
 
 TEST_P(WideEvent, IsBroadcastOnItsOwnCore) {
+    HangLimit limit;
     {
         qb::Main main;
         main.core(0).setDeadLetterHandler(&record);
@@ -303,8 +362,9 @@ TEST_P(WideEvent, IsBroadcastOnItsOwnCore) {
         main.join();
         ASSERT_FALSE(main.hasError());
     }
-    EXPECT_FALSE(g_gave_up);
+    EXPECT_FALSE(limit.reached());
     EXPECT_EQ(g_order, (std::vector{1, 1, 2, 2, 3, 3}));
+    EXPECT_TRUE(g_from_here);
     EXPECT_TRUE(g_whole);
     EXPECT_EQ(g_letters.size(), 0u);
     expect_destroyed_once(3);
@@ -315,6 +375,7 @@ TEST_P(WideEvent, IsBroadcastOnItsOwnCore) {
 TEST_P(WideEvent, IsReportedOversizeTowardsAnotherCore) {
     if (one_cpu())
         GTEST_SKIP() << "requires-multicore: the event must leave its core";
+    HangLimit   limit;
     qb::ActorId to;
     {
         qb::Main main;
@@ -325,7 +386,7 @@ TEST_P(WideEvent, IsReportedOversizeTowardsAnotherCore) {
         main.join();
         ASSERT_FALSE(main.hasError());
     }
-    EXPECT_FALSE(g_gave_up) << "what was queued behind the wide event is lost";
+    EXPECT_FALSE(limit.reached()) << "what was queued behind the wide event is lost";
     EXPECT_EQ(g_order, kSmallOnes);
     ASSERT_EQ(g_letters.size(), 1u);
     EXPECT_EQ(letters_of<Wide>(qb::DeadLetterReason::oversize), 1u);
@@ -336,6 +397,8 @@ TEST_P(WideEvent, IsReportedOversizeTowardsAnotherCore) {
 // --- an event on its way again: the copy is as wide as what it copies -------------------------------------------------------
 
 enum class Again { reply, push_reply, forward, push_forward };
+
+std::uint64_t g_blocked; // attempts the relay's core counted while the wide event was sent on: none finds a mailbox full
 
 // Sends each event on, once: back to who sent it, or to `_next`.
 class Relay : public Receiver {
@@ -369,9 +432,11 @@ public:
     }
     void
     on(Wide &event) override {
-        g_whole = g_whole && event.whole();
+        look_at(event);
         event.stamp();
+        const auto blocked = getCoreStats().sends_blocked;
         pass_on(event);
+        g_blocked = getCoreStats().sends_blocked - blocked;
     }
 };
 
@@ -386,6 +451,7 @@ public:
     qb::io::async::task<bool>
     onInit() override {
         push_three(getPipe(_to), _buckets);
+        HangLimit::stage();
         co_return co_await Receiver::onInit();
     }
 };
@@ -394,6 +460,7 @@ TEST_P(WideEvent, IsAnsweredAndForwardedOnItsOwnCore) {
     for (auto const how : {Again::reply, Again::push_reply, Again::forward, Again::push_forward}) {
         SCOPED_TRACE(static_cast<int>(how));
         reset();
+        HangLimit limit;
         {
             qb::Main main;
             main.core(0).setDeadLetterHandler(&record);
@@ -409,8 +476,9 @@ TEST_P(WideEvent, IsAnsweredAndForwardedOnItsOwnCore) {
             main.join();
             ASSERT_FALSE(main.hasError());
         }
-        EXPECT_FALSE(g_gave_up);
+        EXPECT_FALSE(limit.reached());
         EXPECT_EQ(g_order, kAll);
+        EXPECT_TRUE(g_from_here);
         EXPECT_TRUE(g_whole);
         EXPECT_EQ(g_letters.size(), 0u);
         expect_destroyed_once(3);
@@ -423,6 +491,8 @@ TEST_P(WideEvent, IsReportedOversizeWhenForwardedToAnotherCore) {
     for (auto const how : {Again::forward, Again::push_forward}) {
         SCOPED_TRACE(static_cast<int>(how));
         reset();
+        g_blocked = ~std::uint64_t{0}; // not asked yet
+        HangLimit limit;
         {
             qb::Main main;
             main.core(0).setDeadLetterHandler(&record);
@@ -433,9 +503,11 @@ TEST_P(WideEvent, IsReportedOversizeWhenForwardedToAnotherCore) {
             main.join();
             ASSERT_FALSE(main.hasError());
         }
-        EXPECT_FALSE(g_gave_up) << "what was queued behind the wide event is lost";
+        EXPECT_FALSE(limit.reached()) << "what was queued behind the wide event is lost";
         EXPECT_EQ(g_order, kSmallOnes);
+        EXPECT_TRUE(g_from_here);
         EXPECT_TRUE(g_whole);
+        EXPECT_EQ(g_blocked, 0u) << "no mailbox takes so wide an event, however empty: that is no full mailbox";
         ASSERT_EQ(g_letters.size(), 1u);
         EXPECT_EQ(letters_of<Wide>(qb::DeadLetterReason::oversize), 1u);
         expect_destroyed_once(3);
@@ -448,14 +520,25 @@ struct Plain : qb::Event {
     std::size_t payload;
     explicit Plain(std::size_t const bytes) noexcept
         : payload(bytes) {}
-    [[nodiscard]] unsigned char *
-    last() noexcept {
-        return reinterpret_cast<unsigned char *>(this) + sizeof(Plain) + payload - 1;
+    // All its octets the same, and the last one the hop's.
+    void
+    fill() noexcept {
+        std::memset(reinterpret_cast<unsigned char *>(this) + sizeof(Plain), 0x5a, payload - 1);
+        stamp();
+    }
+    void
+    stamp() noexcept {
+        reinterpret_cast<unsigned char *>(this)[sizeof(Plain) + payload - 1] = static_cast<unsigned char>(hops);
+    }
+    [[nodiscard]] bool
+    whole() const noexcept {
+        auto const *const p = reinterpret_cast<unsigned char const *>(this) + sizeof(Plain);
+        return p[0] == 0x5a && std::memcmp(p, p + 1, payload - 2) == 0 && p[payload - 1] == static_cast<unsigned char>(hops);
     }
 };
 static_assert(std::is_trivially_destructible_v<Plain>);
 
-class CopiesItself : public Bounded {
+class CopiesItself : public qb::Actor {
     const std::size_t _payload;
 
 public:
@@ -466,17 +549,15 @@ public:
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<Plain>(*this);
-        registerCallback(*this);
-        auto &event   = getPipe(id()).allocated_push<Plain>(_payload, _payload);
-        *event.last() = 0;
+        getPipe(id()).allocated_push<Plain>(_payload, _payload).fill();
+        HangLimit::stage();
         co_return true;
     }
-    using Bounded::on;
     void
     on(Plain &event) {
-        g_whole = g_whole && *event.last() == static_cast<unsigned char>(event.hops);
+        g_whole = g_whole && event.whole();
         hops.push_back(event.hops++);
-        *event.last() = static_cast<unsigned char>(event.hops);
+        event.stamp();
         if (event.hops == 1) {
             EXPECT_FALSE(try_send(event)) << "no mailbox takes it";
             send(event);
@@ -491,6 +572,7 @@ public:
 
 TEST_P(WideEvent, IsCopiedWhole) {
     CopiesItself::hops.clear();
+    HangLimit limit;
     {
         qb::Main main;
         main.addActor<CopiesItself>(0, GetParam());
@@ -498,7 +580,7 @@ TEST_P(WideEvent, IsCopiedWhole) {
         main.join();
         ASSERT_FALSE(main.hasError());
     }
-    EXPECT_FALSE(g_gave_up);
+    EXPECT_FALSE(limit.reached());
     EXPECT_EQ(CopiesItself::hops, (std::vector{0, 1, 2}));
     EXPECT_TRUE(g_whole);
 }
@@ -507,10 +589,13 @@ TEST_P(WideEvent, IsCopiedWhole) {
 
 struct AllSent : qb::Event {}; // a broadcast is not kept aside
 
+bool g_kept_aside; // no event was given to `Late` before its onInit(), which waits for all of them to be sent, had ended
+
 class Late : public Receiver {
     const bool        _succeeds;
     const qb::ActorId _next;
-    bool              _all_sent = false;
+    bool              _all_sent = false; // seen by onInit()
+    bool              _ready    = false;
 
 public:
     Late(bool succeeds, qb::ActorId next)
@@ -520,8 +605,9 @@ public:
     onInit() override {
         registerEvent<AllSent>(*this);
         co_await Receiver::onInit();
-        for (auto const give_up = qb::mono_now() + 10s; !_all_sent && qb::mono_now() < give_up;)
+        while (!_all_sent)
             co_await context().sleep(1ms);
+        _ready = true;
         co_return _succeeds;
     }
     void
@@ -531,13 +617,15 @@ public:
     using Receiver::on;
     void
     on(Small &event) override {
+        g_kept_aside = g_kept_aside && _ready;
         if (event.serial.n == 3)
             kill();
         push_forward(_next, event);
     }
     void
     on(Wide &event) override { // out of the copy that was kept aside
-        g_whole = g_whole && event.whole();
+        g_kept_aside = g_kept_aside && _ready;
+        look_at(event);
         event.stamp();
         push_forward(_next, event);
     }
@@ -555,12 +643,16 @@ public:
     onInit() override {
         push_three(getPipe(_to), _buckets);
         push<AllSent>(qb::BroadcastId(0));
+        HangLimit::stage();
         kill();
         co_return true;
     }
 };
 
 TEST_P(WideEvent, IsKeptForAnActorThatIsNotReady) {
+    const qb::test::ScopedDeadline however_long{0}; // `HangLimit` ends an init that nothing else does
+    g_kept_aside = true;
+    HangLimit limit;
     {
         qb::Main main;
         main.core(0).setDeadLetterHandler(&record);
@@ -571,14 +663,18 @@ TEST_P(WideEvent, IsKeptForAnActorThatIsNotReady) {
         main.join();
         ASSERT_FALSE(main.hasError());
     }
-    EXPECT_FALSE(g_gave_up);
+    EXPECT_FALSE(limit.reached());
+    EXPECT_TRUE(g_kept_aside);
     EXPECT_EQ(g_order, kAll);
+    EXPECT_TRUE(g_from_here);
     EXPECT_TRUE(g_whole);
     EXPECT_EQ(g_letters.size(), 0u);
     expect_destroyed_once(3);
 }
 
 TEST_P(WideEvent, IsDroppedWithAnActorWhoseInitFails) {
+    const qb::test::ScopedDeadline however_long{0};
+    HangLimit                      limit;
     {
         qb::Main main;
         main.core(0).setDeadLetterHandler(&record);
@@ -587,11 +683,50 @@ TEST_P(WideEvent, IsDroppedWithAnActorWhoseInitFails) {
         main.start(false);
         main.join();
     }
-    EXPECT_FALSE(g_gave_up);
+    EXPECT_FALSE(limit.reached());
     EXPECT_EQ(g_order.size(), 0u);
     EXPECT_EQ(letters_of<Wide>(qb::DeadLetterReason::init_failed), 1u);
     EXPECT_EQ(letters_of<Small>(qb::DeadLetterReason::init_failed), 2u);
     expect_destroyed_once(3);
+}
+
+// --- a tail so long that its length and the event's own cannot be added: refused as the memory for it would be --------------
+
+class AsksForTooMuch : public qb::Actor {
+    const std::size_t _tail;
+
+public:
+    explicit AsksForTooMuch(std::size_t const tail)
+        : _tail(tail) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        (void) getPipe(id()).allocated_push<Small>(_tail, 1);
+        kill();
+        co_return true;
+    }
+};
+
+void
+ask_for_a_tail_of(std::size_t const octets) {
+    std::set_terminate([] {
+        std::fputs("terminated\n", stderr);
+        std::_Exit(3);
+    });
+    qb::Main main;
+    main.addActor<AsksForTooMuch>(0, octets);
+    main.start(false);
+    main.join();
+}
+
+TEST(WideEventDeathTest, ATailWhoseLengthWrapsIsFatalLikeRefusedMemory) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    constexpr std::size_t kMost = std::numeric_limits<std::size_t>::max();
+    // The sum of the two lengths, cut to a `std::size_t`: less than an event, nothing, and nearly all it can say.
+    for (std::size_t const octets : {kMost, kMost - sizeof(Small) + 1, kMost - sizeof(Small)}) {
+        SCOPED_TRACE(octets);
+        qb::io::test::drain_log_writer_before_fork(); // a --gtest_repeat pass follows this binary's engines (Huly QB-1206)
+        EXPECT_EXIT(ask_for_a_tail_of(octets), testing::ExitedWithCode(3), "terminated") << "an event without its tail was given out";
+    }
 }
 
 // --- the engine ends with the event still in the pipe -----------------------------------------------------------------------
@@ -637,32 +772,65 @@ TEST_P(WideEvent, IsDestroyedInThePipeToAnotherCoreThatNeverRan) {
     expect_destroyed_once(3);
 }
 
-class ThrowsAtOnce : public Receiver {
-public:
-    using Receiver::on;
+int g_thrower; // the event whose handler threw
+
+// Takes the events up to the one numbered `_last`, whose handler queues a fourth and throws.
+class ThrowsAt : public Receiver {
+    const int _last;
+
+    template <typename E>
     void
-    on(Small &) override {
+    take(E &event) {
+        g_order.push_back(event.serial.n);
+        if (event.serial.n != _last)
+            return;
+        push<Small>(id(), 4);
+        g_thrower = event.serial.n;
         throw std::runtime_error("wide-event: the pass ends here");
+    }
+
+public:
+    explicit ThrowsAt(int const last)
+        : _last(last) {}
+    void
+    on(Small &event) override {
+        take(event);
+    }
+    void
+    on(Wide &event) override {
+        take(event);
     }
 };
 
+// Ahead of the wide event, in the segment that is all its own, and behind it.
 TEST_P(WideEvent, IsDestroyedAfterAHandlerThrew) {
-    {
-        qb::Main   main;
-        const auto to = main.addActor<ThrowsAtOnce>(0);
-        main.addActor<Sender>(0, to, GetParam());
-        main.start(false);
-        main.join();
-        ASSERT_TRUE(main.hasError());
+    for (int last = 1; last <= 3; ++last) {
+        SCOPED_TRACE(last);
+        reset();
+        g_thrower = 0;
+        HangLimit limit;
+        {
+            qb::Main   main;
+            const auto to = main.addActor<ThrowsAt>(0, last);
+            main.addActor<Sender>(0, to, GetParam());
+            main.start(false);
+            main.join();
+            ASSERT_TRUE(main.hasError());
+        }
+        EXPECT_FALSE(limit.reached());
+        ASSERT_EQ(g_thrower, last) << "the core did not end in the handler: nothing was tested";
+        EXPECT_EQ(g_order, std::vector(kAll.begin(), kAll.begin() + last));
+        expect_destroyed_once(4);
     }
-    EXPECT_EQ(g_order.size(), 0u);
-    expect_destroyed_once(3);
 }
 
 // --- a core that has stopped: what is queued for it goes with the flush, or with the last drain of the sender's core --------
 
 class Gone : public qb::Actor {
 public:
+    ~Gone() override {
+        HangLimit::stage(); // the end of its core comes next
+    }
     qb::io::async::task<bool>
     onInit() override {
         kill();
@@ -674,8 +842,6 @@ struct Retry : qb::Event {};
 
 // Calls `core_stopped()` once core 1 has: a watch is answered so by a core that reads nothing any more.
 class Outlives : public qb::Actor {
-    const qb::mono_time _give_up = qb::mono_now() + 10s;
-
     virtual void core_stopped() = 0;
 
 protected:
@@ -699,11 +865,9 @@ public:
     }
     void
     on(qb::DownEvent const &down) {
-        if (down.reason == qb::DownReason::core_stopped)
-            return core_stopped();
-        if (qb::mono_now() >= _give_up) {
-            g_gave_up = true;
-            return kill();
+        if (down.reason == qb::DownReason::core_stopped) {
+            core_stopped();
+            return HangLimit::stage();
         }
         spawn([](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             co_await ctx.sleep(1ms);
@@ -731,6 +895,7 @@ public:
 TEST_P(WideEvent, IsDiscardedByTheLastDrainOfItsCore) {
     if (one_cpu())
         GTEST_SKIP() << "requires-multicore: a core must stop while another one runs";
+    HangLimit limit;
     {
         qb::Main main;
         main.core(0).setDeadLetterHandler(&record);
@@ -740,7 +905,7 @@ TEST_P(WideEvent, IsDiscardedByTheLastDrainOfItsCore) {
         main.join();
         ASSERT_FALSE(main.hasError());
     }
-    EXPECT_FALSE(g_gave_up);
+    EXPECT_FALSE(limit.reached());
     const auto oversize = letters_of<Wide>(qb::DeadLetterReason::oversize), stopped = letters_of<Wide>(qb::DeadLetterReason::peer_stopped);
     EXPECT_EQ(oversize + stopped, static_cast<std::size_t>(EndsAtOnce::kSent - 1));
     EXPECT_GT(oversize, 0u) << "no flush met a wide event: nothing was tested";
@@ -748,12 +913,11 @@ TEST_P(WideEvent, IsDiscardedByTheLastDrainOfItsCore) {
     expect_destroyed_once(EndsAtOnce::kSent);
 }
 
-// The ring of the stopped core is full before the wide event is met.
+// The ring of the stopped core is full before the wide event is met. It ends with the destruction of the last event.
 class LivesOn
     : public Outlives
     , public qb::ICallback {
-    static constexpr int kFull  = static_cast<int>(2 * kRing);
-    const qb::mono_time  _until = qb::mono_now() + 10s;
+    static constexpr int kFull = static_cast<int>(2 * kRing);
 
     void
     core_stopped() override {
@@ -772,10 +936,8 @@ public:
     using Outlives::Outlives;
     void
     on(qb::LoopEvent const &) override {
-        if (g_destroyed[kSent].load(std::memory_order_relaxed) == 0 && qb::mono_now() < _until)
-            return;
-        g_gave_up = g_destroyed[kSent].load(std::memory_order_relaxed) == 0;
-        kill();
+        if (g_destroyed[kSent].load(std::memory_order_relaxed) != 0)
+            kill();
     }
 };
 
@@ -783,6 +945,7 @@ TEST_P(WideEvent, IsDiscardedAmongWhatAStoppedCoreRefused) {
     if (one_cpu())
         GTEST_SKIP() << "requires-multicore: a core must stop while another one runs";
     static_assert(LivesOn::kSent < g_destroyed.size());
+    HangLimit limit;
     {
         qb::Main main;
         main.core(0).setDeadLetterHandler(&record);
@@ -792,7 +955,7 @@ TEST_P(WideEvent, IsDiscardedAmongWhatAStoppedCoreRefused) {
         main.join();
         ASSERT_FALSE(main.hasError());
     }
-    EXPECT_FALSE(g_gave_up);
+    EXPECT_FALSE(limit.reached());
     EXPECT_EQ(letters_of<Wide>(qb::DeadLetterReason::oversize), 1u);
     EXPECT_GE(letters_of<Small>(qb::DeadLetterReason::peer_stopped), static_cast<std::size_t>(LivesOn::kSent) - 1 - kRing);
     expect_destroyed_once(LivesOn::kSent);
