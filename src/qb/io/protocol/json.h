@@ -390,7 +390,9 @@ private:
  *
  * The `onMessage` method, when invoked by the framework, will provide a
  * `message` struct containing the raw data, its size, and the parsed `nlohmann::json` object
- * to the associated I/O component's handler.
+ * to the associated I/O component's handler. A message that does not parse, or nests deeper than
+ * `detail::kJsonMaxNestingDepth`, is refused (`refuse_message()`): a connection ends, a datagram object drops that
+ * datagram and goes on.
  *
  * @tparam IO_ The I/O component type (e.g., a TCP session class) that will use this protocol.
  *             It must be compatible with `base::byte_terminated`.
@@ -439,7 +441,7 @@ public:
         // DoS guard: nlohmann's recursive parser can blow the stack on deeply
         // nested input; reject pathological nesting before parsing.
         if (!detail::json_depth_within(data, parsed, detail::kJsonMaxNestingDepth)) {
-            this->not_ok();
+            this->refuse_message();
             return;
         }
         // The parse alone under the try: what the HANDLER throws is not a malformed message -- it reaches the read
@@ -449,11 +451,11 @@ public:
         try {
             json = nlohmann::json::parse(std::string_view(data, parsed), nullptr, false);
         } catch (...) {
-            this->not_ok();
+            this->refuse_message();
             return;
         }
         if (json.is_discarded()) {
-            this->not_ok();
+            this->refuse_message();
             return;
         }
         this->_io.on(message{parsed, data, std::move(json)});
@@ -471,7 +473,7 @@ public:
  * so the message ends where `detail::msgpack_value_scanner` finds the end of one whole value, and the byte
  * after it must be the NULL -- anything else is a protocol error (`not_ok()`), as is a byte MessagePack never
  * uses or a nesting deeper than `detail::kJsonMaxNestingDepth`. The value is then decoded with
- * `nlohmann::json::from_msgpack`.
+ * `nlohmann::json::from_msgpack`; one it cannot decode is refused (`refuse_message()`).
  *
  * The `onMessage` method provides a `message` struct containing the raw MessagePack data,
  * its size, and the deserialized `nlohmann::json` object to the I/O component's handler.
@@ -579,11 +581,11 @@ public:
         try {
             json = nlohmann::json::from_msgpack(std::string_view(data, parsed), true, false);
         } catch (...) {
-            this->not_ok();
+            this->refuse_message();
             return;
         }
         if (json.is_discarded()) {
-            this->not_ok();
+            this->refuse_message();
             return;
         }
         this->_io.on(message{parsed, data, std::move(json)});

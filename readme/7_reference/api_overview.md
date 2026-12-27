@@ -381,7 +381,8 @@ Every socket and transport exposes a `constexpr static bool is_secure()`. See
   message framing. Override `std::size_t getMessageSize() noexcept`, `void onMessage(std::size_t)` -- not
   `noexcept`: what it throws ends a connection with `disconnect_reason::handler_error`, a datagram component drops
   that datagram (Huly QB-1283) -- and `void reset() noexcept`, and define `using message = ...;`. `not_ok()` signals
-  an unrecoverable stream so the component closes the connection.
+  an unrecoverable stream so the component closes the connection; `refuse_message()`, from `onMessage()`, a message that
+  cannot be decoded: a connection closes too, a datagram component drops that datagram (Huly QB-1423).
 - **Built-in protocols** (`qb/io/protocol/`): in `qb::protocol::text` — `command` (newline-terminated),
   `string` (NUL-terminated), `command_view`/`string_view`, and `binary8`/`binary16`/`binary32`
   (size-prefixed); in `qb::protocol` — `json` and `json_packed`, `varint_prefixed`/`varint_binary` (a base-128

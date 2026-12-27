@@ -1192,6 +1192,14 @@ policy.
 
 ### Fixed
 
+- **A JSON datagram that cannot be decoded is dropped, and the UDP object goes on (Huly QB-1423).**
+  `qb::protocol::json` and `json_packed` refuse a message that is framed and does not decode. On a datagram transport
+  such a refusal now concerns its sender alone, as one made in `getMessageSize()` does: what is left of the datagram
+  is dropped, `dropped_reads()` counts one more, and the next one is served. A protocol of your own refuses a message
+  the same way by `refuse_message()`, a new protected function of `IProtocol` to call in `onMessage()`. `not_ok()`
+  there still ends the object, as does a handler that ends its protocol. On a connection a refused message ends it
+  with `protocol_error`, as before. The size, the layout and the virtual functions of `IProtocol` are the same.
+
 - **A delimiter is searched from the start of an input that the program emptied (Huly QB-1407).** `byte_terminated` and
   `bytes_terminated` keep the place where the search of an incomplete message stopped. A program that empties its input
   itself, for instance to refuse a message that grows too long, left that place past the octets that came next. The

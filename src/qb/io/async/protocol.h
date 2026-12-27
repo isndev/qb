@@ -69,6 +69,13 @@ struct framed_input_fn {
 inline constexpr framed_input_fn framed_input{};
 
 struct datagram_refusal;
+
+/// What a protocol is. `ok()` reads the low bit, which `usable` alone has: a test of the octet, as of the `bool` it was.
+enum class protocol_state : std::uint8_t {
+    ended   = 0, ///< `not_ok()`: its component ends
+    usable  = 1, ///< it frames the next message
+    refused = 2  ///< `refuse_message()`: a connection ends as for `ended`, a datagram object drops the datagram and goes on
+};
 } // namespace detail
 
 /**
@@ -82,8 +89,7 @@ struct datagram_refusal;
  */
 class IProtocol {
     friend struct detail::datagram_refusal; // makes the protocol of a datagram object usable again past a datagram it refused
-    bool _status = true; /**< Protocol status flag. `true` if the protocol is in a valid operational state, `false` otherwise (e.g., after a
-                            parsing error). */
+    detail::protocol_state _status = detail::protocol_state::usable; /**< Whether the protocol is in a valid operational state. */
     bool _should_flush = true; /**< Flag indicating whether the protocol should flush the input buffer after processing a message. */
 
 public:
@@ -164,7 +170,9 @@ public:
      * @note **Error Handling:** If the protocol encounters an error during message processing
      *       (e.g., invalid message format, parsing failure), it should call `not_ok()` to mark
      *       itself as invalid. This will cause the I/O component to detect the error and trigger
-     *       a disconnection with appropriate error reporting via `event::disconnected`.
+     *       a disconnection with appropriate error reporting via `event::disconnected`. A message that was
+     *       framed and cannot be decoded is refused by `refuse_message()`: the same for a connection, that
+     *       datagram alone for a component on a datagram transport (Huly QB-1423).
      *
      * @note **Message Dispatch:** The protocol should typically dispatch the parsed message
      *       to a handler in its associated I/O component (e.g., by calling `_io.on(MyProtocol::message{...})`).
@@ -214,7 +222,7 @@ public:
      */
     [[nodiscard]] bool
     ok() const noexcept {
-        return _status;
+        return (static_cast<unsigned>(_status) & static_cast<unsigned>(detail::protocol_state::usable)) != 0u;
     }
 
     /**
@@ -238,7 +246,8 @@ public:
      * @note **Recovery:** Once `not_ok()` is called, the protocol cannot be recovered.
      *       The I/O component will initiate disconnection. If recovery is needed,
      *       a new protocol instance should be created via `switch_protocol()`. Called in `getMessageSize()` on a
-     *       datagram component, it refuses that datagram alone (`getMessageSize()`).
+     *       datagram component, it refuses that datagram alone (`getMessageSize()`). In `onMessage()` it ends that
+     *       component too: `refuse_message()` is the call that refuses the datagram there.
      *
      * @note **Virtual (Null-Object):** `virtual` so the shared `NoProtocol` sentinel can override it
      *       as a no-op — a null protocol has nothing to invalidate, and the process-wide sentinel must
@@ -248,7 +257,7 @@ public:
      */
     virtual void
     not_ok() noexcept {
-        _status = false;
+        _status = detail::protocol_state::ended;
     }
 
     /**
@@ -267,6 +276,27 @@ public:
     bool
     should_flush() const noexcept {
         return _should_flush;
+    }
+
+protected:
+    /**
+     * @brief Refuses the message `onMessage()` was handed: it was framed, and it cannot be decoded.
+     * @details Called in `onMessage()`, which then returns without calling a handler. The protocol is `not_ok()`, by that
+     *          function, and a connection ends as it does for it: `disconnect_reason::protocol_error`. A datagram component
+     *          (`transport::udp`) serves every peer through one socket: the refusal is its sender's alone, as one made in
+     *          `getMessageSize()` is. What is left of the datagram is dropped, the drop is counted
+     *          (`transport::udp::dropped_reads()`), the protocol is `reset()` and `ok()` again, and the next datagram is
+     *          served (Huly QB-1423). `qb::protocol::json` and `json_packed` refuse a message this way.
+     * @note It refuses a message, never an end: a protocol that is `not_ok()` already -- its handler ended it -- stays so,
+     *       and its component ends.
+     */
+    void
+    refuse_message() noexcept {
+        if (!ok())
+            return;
+        not_ok();
+        if (_status == detail::protocol_state::ended) // an override may keep the protocol usable
+            _status = detail::protocol_state::refused;
     }
 };
 
@@ -307,7 +337,7 @@ public:
     NoProtocol() noexcept {
         // Call the BASE not_ok() explicitly: the virtual not_ok() below is a no-op, and during
         // construction a plain `not_ok()` would dispatch to it (dynamic type is NoProtocol here),
-        // leaving _status == true and breaking the "sentinel is permanently not-ok" invariant.
+        // leaving the state usable and breaking the "sentinel is permanently not-ok" invariant.
         IProtocol::not_ok();     // ok() == false → "no usable protocol"
         set_should_flush(false); // nothing to flush
     }
@@ -341,10 +371,15 @@ namespace detail {
 /// A protocol that refused one datagram takes the next one (Huly QB-1381): `ok()` again, its partial state cleared. For the
 /// async layer alone, and for a protocol of the object's own: the shared `NoProtocol` is no one's to change.
 struct datagram_refusal {
+    /// Whether `protocol` refused the message it was handed (`refuse_message()`, Huly QB-1423), rather than ended.
+    [[nodiscard]] static bool
+    in_on_message(IProtocol const &protocol) noexcept {
+        return protocol._status == protocol_state::refused;
+    }
     static void
     forget(IProtocol &protocol) noexcept {
         protocol.reset();
-        protocol._status = true;
+        protocol._status = protocol_state::usable;
     }
 };
 

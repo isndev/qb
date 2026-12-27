@@ -220,7 +220,10 @@ QB_NOINLINE QB_COLD void
 drop_datagram_on_handler_exception(Component &component, IProtocol &protocol) noexcept {
     log_handler_exception("on(message)", "the rest of the datagram is dropped, the datagram object goes on");
     class_operations::reset_input(component);
-    protocol.reset();
+    if (datagram_refusal::in_on_message(protocol))
+        datagram_refusal::forget(protocol); // it refused the message, then threw: one datagram, dropped once
+    else
+        protocol.reset();
     detail::cut_datagram_under_construction(component);
 }
 
@@ -3132,6 +3135,13 @@ private:
     /// @return What `process_messages()` returns.
     QB_NOINLINE QB_COLD bool
     __end_pass__(std::size_t const to_flush) noexcept {
+        if constexpr (detail::resets_input_per_read<_Derived>) {
+            // The protocol refused the message it was handed (`IProtocol::refuse_message()`, Huly QB-1423): no message processed.
+            if (!_reason && detail::datagram_refusal::in_on_message(*this->_protocol)) {
+                --_messages_processed;
+                return __refused_datagram__();
+            }
+        }
         const bool ends = _reason || !this->_protocol->ok();
         if (to_flush != __nothing__ && (_reason || !ends)) // a message that ended its protocol stays
             detail::asked<detail::operation::flush>(Derived).flush(to_flush);
@@ -6276,6 +6286,13 @@ private:
     /// @return What `process_messages()` returns.
     QB_NOINLINE QB_COLD bool
     __end_pass__(std::size_t const to_flush) noexcept {
+        if constexpr (detail::resets_input_per_read<_Derived>) {
+            // The protocol refused the message it was handed (`IProtocol::refuse_message()`, Huly QB-1423): no message processed.
+            if (!_reason && detail::datagram_refusal::in_on_message(*this->_protocol)) {
+                --_messages_processed;
+                return __refused_datagram__();
+            }
+        }
         if (to_flush != __nothing__)
             detail::asked<detail::operation::flush>(Derived).flush(to_flush);
         const bool ends = _reason || !this->_protocol->ok();

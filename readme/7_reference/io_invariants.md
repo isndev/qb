@@ -269,7 +269,7 @@ registry, or as a member — never relocate them.
   | --- | --- | --- |
   | `peer_closed` | `0` | Normal shutdown — peer closed, or the local side closed cleanly. Generated automatically on kernel EOF. |
   | `user_initiated` | `1` | Explicit `disconnect()` from user code. |
-  | `protocol_error` | `-1` | Protocol marked itself `not_ok()`. A datagram object drops the datagram its framer refuses and goes on. |
+  | `protocol_error` | `-1` | Protocol marked itself `not_ok()`. A datagram object drops the datagram its protocol refuses and goes on. |
   | `message_too_large` | `-2` | DoS guard: message exceeded `max_message_size()`. A datagram object drops that datagram and goes on. |
   | `buffer_overflow` | `-3` | DoS guard: read or write buffer exceeded the configured cap. |
   | `handler_error` | `-4` | An exception escaped one of the connection's handlers that qb-io dispatched -- `on(message)` through its protocol, `on(pending_read)`, `on(eof)`, `on(pending_write)`, `on(eos)`, its own `with_timeout` timer --, or its server's `on(Session&)` hook; logged with its `what()`, the connection ended as by a `disconnect()` with this reason (Huly QB-1283). A datagram object is not ended: it drops that datagram. |

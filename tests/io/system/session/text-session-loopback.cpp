@@ -67,6 +67,7 @@
 #include <gtest/gtest.h>
 #include <qb/io/async.h>
 #include <qb/io/async/quic.h>
+#include <qb/io/protocol/json.h>
 #include <qb/io/protocol/text.h>
 
 #include "../../shared/coroutine_test_support.h"
@@ -1133,6 +1134,42 @@ public:
     }
 };
 
+/// Messages ended by ';', which the protocol decodes as it is handed them: '-' is refused, '!' ends the protocol.
+template <typename Io>
+class Decoding : public async::AProtocol<Io> {
+public:
+    struct message {
+        const char *data;
+        std::size_t size;
+    };
+
+    explicit Decoding(Io &io) noexcept
+        : async::AProtocol<Io>(io) {}
+
+    std::size_t
+    getMessageSize() noexcept final {
+        const auto &in = this->_io.in();
+        const auto  at = std::string_view{in.begin(), in.size()}.find(';');
+        return at == std::string_view::npos ? 0u : at + 1u;
+    }
+    void
+    onMessage(std::size_t size) final {
+        const std::string_view text{this->_io.in().begin(), size - 1u};
+        if (text.starts_with("-after "))
+            this->_io.on(message{text.data() + 7, text.size() - 7u});
+        if (text.starts_with('-'))
+            this->refuse_message();
+        else if (text.starts_with('!'))
+            this->not_ok();
+        else
+            this->_io.on(message{text.data(), text.size()});
+        if (text == "-throw")
+            throw std::runtime_error("a protocol that refuses, then throws");
+    }
+    void
+    reset() noexcept final {}
+};
+
 template <typename>
 struct NoOptIn {};
 
@@ -1152,7 +1189,11 @@ public:
 
     void
     on(typename Protocol::message &&message) {
-        const std::string text(message.data, message.size);
+        std::string text;
+        if constexpr (requires { message.json; })
+            text = message.json.dump();
+        else
+            text.assign(message.data, message.size);
         own.texts.push_back(text);
         if (text == "quit")
             this->disconnect(7);
@@ -1247,6 +1288,35 @@ protected:
         const auto reasons = own.reasons.size();
         ASSERT_EQ(from.write(datagram.data(), datagram.size(), to), static_cast<int>(datagram.size()));
         ASSERT_TRUE(pump_until([&] { return own.ends > ends || own.reasons.size() > reasons; }, 10s)) << "the datagram was not read";
+    }
+    /// An `Object` handed `one` then each of `refused` in one datagram, and `two` in another peer's.
+    template <typename Object>
+    void
+    refuses_what_does_not_decode(std::string const &one, std::string const &two, std::vector<std::string> const &refused) {
+        own = {};
+        Object object;
+        ASSERT_NO_FATAL_FAILURE(open(object));
+        std::size_t dropped = 0, processed = 0;
+        for (const auto &bad : refused)
+            for (const bool behind_a_message : {false, true}) {
+                SCOPED_TRACE(::testing::PrintToString(bad.substr(0, 16)) + (behind_a_message ? ", behind a message" : ""));
+                own.texts.clear();
+                ASSERT_NO_FATAL_FAILURE(deliver(peer_a, (behind_a_message ? one : "") + bad + one));
+                ASSERT_EQ(own.reasons, std::vector<int>{}) << "one datagram ended the object of every peer";
+                EXPECT_EQ(object.dropped_reads(), ++dropped);
+                EXPECT_EQ(object.pendingRead(), 0u);
+                EXPECT_TRUE(object.protocol()->ok());
+                ASSERT_NO_FATAL_FAILURE(deliver(peer_b, two));
+                EXPECT_EQ(own.texts, behind_a_message ? (std::vector<std::string>{"1", "2"}) : (std::vector<std::string>{"2"}));
+                EXPECT_EQ(object.dropped_reads(), dropped);
+                EXPECT_EQ(object.messages_processed(), processed += behind_a_message ? 2u : 1u);
+                if constexpr (!std::is_base_of_v<async::input<Object>, Object>) {
+                    if (behind_a_message) {
+                        EXPECT_EQ(udp_reply_of(peer_a), "1") << "the answer to a message before the refusal did not leave";
+                    }
+                    EXPECT_EQ(udp_reply_of(peer_b), "2");
+                }
+            }
     }
 };
 using Owners = ::testing::Types<OnIo, OnDestructibleIo, OnInput>;
@@ -1377,6 +1447,51 @@ TYPED_TEST(ADatagram, WhoseHandlerEndsTheObjectEndsIt) {
         EXPECT_EQ(object.dropped_reads(), 0u);
         EXPECT_EQ(object.protocol()->ok(), reason == 7) << "the protocol its handler ended was made usable again";
         EXPECT_FALSE(async::no_protocol()->ok());
+    }
+}
+
+/**
+ * @test A datagram that qb's own protocol frames and cannot decode is dropped and counted, and the next one is served.
+ * @brief `json` and `json_packed` find that in `onMessage()`: no text of JSON, one nested too deep, a MessagePack value
+ *        whose key is no string. As for a datagram the framer refuses, the messages before it are handed over and
+ *        answered, what is left is dropped, and what was refused is no message processed.
+ */
+TYPED_TEST(ADatagram, ItsJsonProtocolCannotDecodeIsDroppedAndCountedAndTheNextIsServed) {
+    using namespace std::string_literals;
+    const auto depth = qb::protocol::detail::kJsonMaxNestingDepth + 1u;
+    ASSERT_NO_FATAL_FAILURE((this->template refuses_what_does_not_decode<typename TypeParam::template object<qb::protocol::json>>(
+        "1\0"s, "2\0"s, {"{oops\0"s, "\0"s, std::string(depth, '[') + std::string(depth, ']') + '\0'})));
+    ASSERT_NO_FATAL_FAILURE((this->template refuses_what_does_not_decode<typename TypeParam::template object<qb::protocol::json_packed>>(
+        "\x01\0"s, "\x02\0"s, {"\x81\x01\x02\0"s, "\xc1"s})));
+}
+
+/**
+ * @test A protocol of the program's that refuses the message it was handed drops its datagram: `refuse_message()`.
+ * @brief One that calls `not_ok()` there ends the object, as it did; so does a refusal of a protocol its handler had ended.
+ */
+TYPED_TEST(ADatagram, ItsProtocolRefusesInOnMessageIsDroppedAndANotOkThereEndsTheObject) {
+    typename TypeParam::template object<Decoding> object;
+    ASSERT_NO_FATAL_FAILURE(this->open(object));
+    ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_a, "one;-;lost;"));
+    ASSERT_EQ(own.reasons, reasons{}) << "one datagram ended the object of every peer";
+    EXPECT_EQ(object.dropped_reads(), 1u);
+    EXPECT_EQ(object.pendingRead(), 0u);
+    EXPECT_TRUE(object.protocol()->ok());
+    EXPECT_EQ(object.messages_processed(), 1u) << "a message that was refused counts as processed";
+    ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_a, "-throw;lost;"));
+    ASSERT_EQ(own.reasons, reasons{}) << "one datagram ended the object of every peer";
+    ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_b, "two;"));
+    EXPECT_EQ(own.texts, (texts{"one", "two"}));
+
+    for (const char *const ending : {"!;lost;", "-after refuse;lost;"}) {
+        SCOPED_TRACE(ending);
+        own = {};
+        typename TypeParam::template object<Decoding> ended;
+        ASSERT_NO_FATAL_FAILURE(this->open(ended));
+        ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_a, ending));
+        EXPECT_EQ(own.reasons, reasons{-1});
+        EXPECT_EQ(ended.dropped_reads(), 0u);
+        EXPECT_FALSE(ended.protocol()->ok());
     }
 }
 

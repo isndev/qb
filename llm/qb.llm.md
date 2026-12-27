@@ -484,8 +484,9 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   carries whole frames: what the protocol leaves of one is reported as `event::pending_read`, then dropped (since 3.3).
   Nothing the protocol keeps of one frames the next, at the end of a read or after a `start()`, and one the framer
   refuses -- `not_ok()` in `getMessageSize()`, a size past `max_message_size()` or past what is buffered -- is dropped
-  and counted in `dropped_reads()`, the protocol usable again; `not_ok()` or `disconnect()` in a handler ends the
-  object (since 3.4, Huly QB-1381).
+  and counted in `dropped_reads()`, the protocol usable again; so is one the protocol frames and cannot decode, when
+  its `onMessage()` calls `this->refuse_message()`, as `json` and `json_packed` do (Huly QB-1423). `not_ok()` in
+  `onMessage()` or in a handler, or `disconnect()`, ends the object (since 3.4, Huly QB-1381).
   What concerns ONE datagram never ends the object: a datagram a read cannot keep whole (past 65527 octets, or past the
   room under the read cap), a send ONE destination refuses (on Linux an AF_UNIX one that shut its receiving side,
   named, other than the peer: `EPIPE`), an answer to an AF_UNIX peer that does not read (its queue

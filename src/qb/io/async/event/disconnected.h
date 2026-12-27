@@ -45,7 +45,7 @@ namespace qb::io::async::event {
 enum class disconnect_reason : int {
     peer_closed       = 0,  /**< Normal shutdown — peer closed or we closed cleanly. */
     user_initiated    = 1,  /**< Explicit `disconnect()` call from user code. */
-    protocol_error    = -1, /**< Protocol marked itself `not_ok()`. A datagram its framer refuses ends no datagram object. */
+    protocol_error    = -1, /**< Protocol marked itself `not_ok()`. A datagram its protocol refuses ends no datagram object. */
     message_too_large = -2, /**< DoS guard: incoming message exceeded `max_message_size()`. A datagram object drops that one. */
     buffer_overflow   = -3, /**< DoS guard: read/write buffer exceeded configured max size. */
     handler_error     = -4, /**< An exception escaped one of the connection's handlers that qb-io dispatched --
