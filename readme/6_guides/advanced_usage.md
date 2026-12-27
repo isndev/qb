@@ -207,7 +207,7 @@ engine.core(0)
 Two per-core knobs affect placement performance, both set on the `CoreInitializer` returned by `Main::core(core_id)` before `start()`:
 
 - `setAffinity(CoreIdSet)` pins the worker thread to one or more physical CPU cores so the OS scheduler does not migrate it. `qb::NoAffinity` opts out. Without it, core `i` is pinned to the `i`-th CPU of the mask its thread inherits (since 3.3).
-- `setLatency(qb::duration)` sets how long an idle core waits before re-checking its mailbox. `qb::duration::zero()` (the default) is the busy, lowest-latency mode; a non-zero value trades latency for lower CPU usage when the core is idle. `Main::setLatency(...)` sets a default for every core that has no explicit value.
+- `setLatency(qb::duration)` sets how long an idle core waits before re-checking its mailbox. `qb::duration::zero()` (the default) is the busy, lowest-latency mode; a non-zero value trades latency for lower CPU usage when the core is idle. `Main::setLatency(...)` overwrites the latency of every core registered so far (by `core(i)` or `addActor`) and touches no other: call it after the last actor is added, then set the cores that differ.
 
 ```cpp
 // <!-- src: qb/src/qb/core/Main.h (CoreInitializer::setAffinity / setLatency) -->
@@ -218,12 +218,12 @@ engine.core(1).setLatency(100us);                  // background work: yield whe
 engine.core(1).setAffinity(qb::CoreIdSet{2});      // pin core-1 worker to CPU 2
 ```
 
-`setLatency` takes a `qb::duration` (a `std::chrono::nanoseconds` span); pass any `std::chrono` duration. See [the time vocabulary](../0_foundations/time.md) for the canonical span and instant types.
+`setLatency` takes a `qb::duration` (a `std::chrono::nanoseconds` span). Pass an integer duration with a whole number of nanoseconds per tick. See [the time vocabulary](../0_foundations/time.md) for the canonical span and instant types.
 
 ### Distribution patterns
 
 - **Round-robin dispatch.** A dispatcher actor on one core holds the `ActorId`s of workers on other cores and sends each task to the next worker in rotation — a rotating index plus `push<Event>(workers[index], args...)`. This is the pattern in `04-cores-and-placement.cpp`, whose `DispatcherActor::dispatchOne()` round-robins one event across the worker vector and then paces the next one with a coroutine timer — `spawn(...)` + `co_await ctx.sleep(10ms)` + `ctx.push<DispatchTickEvent>()` — so the core keeps serving the worker that shares it while the dispatcher waits. <!-- src: examples/01-actors/04-cores-and-placement.cpp:278-315 -->
-- **Zero-copy re-dispatch.** When a dispatcher receives an event and wants to hand it on without rebuilding it, `forward(dest, event)` reuses the received event object. The handler must take the event by non-const reference, because `forward()` consumes it.
+- **Forwarding.** `forward(dest, event)` preserves the source and copies the event bytes into a pipe or mailbox. Take the event by non-const reference. Do not use it again after forwarding.
 - **Broadcast.** `broadcast<Event>(args...)` sends an event to every actor on every core; `push<Event>(qb::BroadcastId(core_id), args...)` targets every actor on a single core. Broadcast events cannot be `reply()`-ed to or `forward()`-ed.
 - **Runtime discovery.** Instead of hard-coding worker `ActorId`s, an actor can `co_await qb::require<Worker>(ctx, timeout)` to get the live workers' ids directly (works inside `onInit` — discover before activating), or `co_await qb::ping(ctx, target, timeout)` to probe one. The legacy fire-and-forget `require<WorkerA, WorkerB>()` + `on(RequireEvent&)` + `is<WorkerA>(event)` still works. This decouples placement from wiring and is detailed in [Actor patterns](../4_qb_core/patterns.md).
 
@@ -231,7 +231,7 @@ engine.core(1).setAffinity(qb::CoreIdSet{2});      // pin core-1 worker to CPU 2
 
 - Actors must be constructed from inside a `VirtualCore` worker thread, not from the main thread or an arbitrary user thread. Use `Main::addActor<T>(...)` (before `start()`) or `addRefActor<T>()` (from within a handler); both satisfy this. Constructing an actor directly is a debug-assert failure.
 - `push`, `send`, and `broadcast` are `noexcept`. If growing the pipe buffer or running an event constructor throws across that boundary, the process calls `std::terminate()`. Keep event constructors small and allocation-light. This is intentional, not a bug to work around.
-- `kill()` only flags the actor (`_alive = false`); it may still drain already-queued events, and `~Actor()` runs later under `VirtualCore` control. Do not assume teardown is synchronous with the `kill()` call.
+- `kill()` clears `_alive`. The current handler finishes. The core discards queued events for the actor without running its handlers and calls `~Actor()` later.
 
 ## Coroutine patterns inside actors
 
