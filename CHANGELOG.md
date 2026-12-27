@@ -1246,6 +1246,15 @@ policy.
   contained there. A session whose constructor ends its stream, its connection or its endpoint is not kept either:
   nothing would tell it its end.
 
+- **A client whose TLS handshake a server refuses can read why, whatever it was sending (Huly QB-1414).** The server
+  writes its alert, then shuts its sending side alone and drops what the client had sent. An io object gives the
+  descriptor to its loop, as for a connection it ends itself: the loop closes it at the client's EOF, at the end of
+  `linger()` (2 s by default) or past 16 MiB, and a `linger()` of zero closes at once. The session is released at once.
+  A refused client that stays connected holds a descriptor until then, and counts among the 64 closing sockets of the
+  loop: one more closes the oldest. A socket that you drive yourself waits for nothing: `close()` it after the failed
+  `connected()` or `handshake_status()`. The connection was reset when the client had more to send, and on Windows the
+  alert was lost with it.
+
 - **A core no longer waits for a core that has stopped, nor for seconds for a full mailbox (Huly QB-1370).** What is
   queued for a stopped core whose mailbox is full is now discarded, as `peer_stopped` dead letters. It stayed queued
   until the sender's core shut down: its memory grew with each event sent there, and each pass spent its whole wait on

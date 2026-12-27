@@ -55,8 +55,20 @@ inline constexpr qb::duration default_linger = std::chrono::seconds(2);
  * @param nonblocking Whether the caller made `socket` non-blocking already (`detail::end_transport`): it is not set
  *                    again. Its reads never wait whatever the mode: `MSG_DONTWAIT` on POSIX, the mode set on Windows,
  *                    where a read takes no such flag (Huly QB-1284).
+ * @param ended       Whether `end_sending()` shut its sending side already: it is not shut again, which macOS refuses.
  */
-void close_after_peer(::socket_type socket, qb::duration bound, bool nonblocking = false) noexcept;
+void close_after_peer(::socket_type socket, qb::duration bound, bool nonblocking = false, bool ended = false) noexcept;
+
+/**
+ * @brief Shut the sending side of `socket` and drop what its peer has sent so far: the start of a close after the peer, for
+ *        a socket its owner keeps (Huly QB-1414).
+ * @details What `ssl::socket` does as a server when it refuses a handshake: its alert is the client's to read, and a close
+ *          with the client's octets unread is a reset, which can drop it. Nothing waits, no loop is asked for, and a client
+ *          that goes on sending holds the call for eight reads. An io object then gives the descriptor to its loop
+ *          (`end_transport()`, `close_after_peer()`); a program that drives the socket itself closes it when it likes.
+ * @param socket A connected, non-blocking stream socket.
+ */
+void end_sending(::socket_type socket) noexcept;
 
 /**
  * @brief Close every socket this thread's loop is closing after its peer, at once, oldest first.

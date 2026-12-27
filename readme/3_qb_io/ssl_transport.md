@@ -445,6 +445,23 @@ Key behaviors verified in the header:
   ends the connection at once — its peer reads it cut, with no `close_notify`. A session saved
   from a connection a reset ended still resumes (measured).
   <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1477-1524 (a read), :1566-1578 (a write), :514-522 (the error) -->
+- **A client a server refuses can read why (3.4, Huly QB-1414).** A server that refuses a handshake —
+  no client certificate where it requires one, one it does not trust, no protocol version in common
+  — writes the alert that says so. The client may still be sending: over TLS 1.3 it has finished its
+  handshake, and may have sent its first request, before the server judged its certificate. So the
+  server shuts its sending side alone and drops what it is sent, where a close would reset the
+  connection and could destroy the alert. An io object gives the descriptor to its loop, by the path
+  of `disconnect()`: the loop closes it at the client's EOF, a socket error, `linger()` (2 s by
+  default, zero closes at once) or 16 MiB dropped, and the session is released at once. **What it
+  costs:** a refused client that stays connected holds one descriptor, a watcher and a timer until
+  then. At most 64 sockets wait so per loop, those of every other close included: under many refusals
+  one more closes the oldest, whose client may then lose its alert, and a loop never holds more. When
+  descriptors run out they are all closed. A server that wants none of it sets a `linger()` of zero
+  on its sessions. **A socket you drive yourself** — `connected()`, `handshake_status()`, a blocking
+  `accept()` — waits for nothing: what the client had sent is dropped once, the descriptor stays the
+  socket's, and what the client sends between the refusal and your `close()` resets the connection.
+  Not concerned, and closed at once: a handshake the client refused, one the network or the client's
+  end cut, and a TLS error after the handshake.
 - **`mark_cut()`: a stream that goes on and must not end as whole.** For a socket that leaves its
   owner while output that owner had queued is dropped — `io_handler::extractSession()` calls it:
   the octets are missing from the middle of the stream, so whoever ends it sends no

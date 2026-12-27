@@ -375,16 +375,10 @@ TEST(TlsPeerVerification, ConfigureMtlsRequiresAClientCertificateUnlessTheModeMa
                     continue;
                 EXPECT_EQ(refusal_told_to(pair.server).reason,
                           client.identity ? SSL_R_CERTIFICATE_VERIFY_FAILED : SSL_R_PEER_DID_NOT_RETURN_A_CERTIFICATE);
-                // The client reads the server's alert. The server closes behind it with the rest of the client's flight unread, a
-                // reset: Linux still gives what came before it, another system may give the reset alone, as Windows does.
-                const refusal told  = refusal_told_to(pair.client);
-                const int     alert = client.identity ? SSL_R_TLSV1_ALERT_UNKNOWN_CA : protocol.no_certificate;
-#ifdef __linux__
-                EXPECT_EQ(told.reason, alert) << "error " << told.system_error;
-#else
-                EXPECT_TRUE(told.reason == alert || (told.reason == 0 && told.system_error == ECONNRESET))
-                    << "the client was told " << told.reason << ", error " << told.system_error;
-#endif
+                // The client reads the server's alert, the rest of its own flight unread when it was refused (Huly QB-1414).
+                const refusal told = refusal_told_to(pair.client);
+                EXPECT_EQ(told.reason, client.identity ? SSL_R_TLSV1_ALERT_UNKNOWN_CA : protocol.no_certificate)
+                    << "error " << told.system_error;
             }
 }
 

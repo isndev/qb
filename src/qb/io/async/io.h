@@ -6904,8 +6904,8 @@ protected:
      *         The server manages the lifecycle, so we notify it via `server().disconnected(id())`, the watcher
      *         stopped first: a session somebody still holds after its dispose -- `server.session(id)` is a
      *         `shared_ptr` -- was dispatched on every loop pass until it was let go. A session that ended its own
-     *         connection -- `disconnect()`, a framing error -- with everything it had queued written also gives
-     *         its descriptor to the loop, which closes it after the peer within linger()
+     *         connection -- `disconnect()`, a framing error -- with everything it had queued written, or refused its client's TLS
+     *         handshake (Huly QB-1414), also gives its descriptor to the loop, which closes it after the peer within linger()
      *         (`detail::end_transport`): the session is released at once all the same, and its destructor no
      *         longer closes a socket whose input is unread (Huly QB-1270). That hand-over comes BEFORE
      *         `server().disconnected(id())`: a server's override that looks the session up there finds its
@@ -6920,7 +6920,7 @@ protected:
      *         further events from being processed after disconnection, then end the transport the connection
      *         ended with (`detail::end_transport`), before calling `event::dispose`. It is closed outright when
      *         the peer's EOF or a socket error ended the connection. When this object ended it -- `disconnect()`,
-     *         a framing error, the end of `close_after_deliver()` -- the descriptor leaves the object for its
+     *         a framing error, a TLS handshake it refused, the end of `close_after_deliver()` -- the descriptor leaves the object for its
      *         thread's loop, which shuts the sending side down -- the peer reads EOF once everything queued has
      *         left, and nothing is reset -- reads and drops what the peer still sends, and closes on its EOF, a
      *         socket error, linger() or 16 MiB dropped; a size guard, or a linger() of zero, closes a stream at once.
@@ -7022,10 +7022,12 @@ protected:
             // reset that on Windows destroys what the peer has not read yet (Huly QB-1270). Not a session that
             // already waited for its peer (a lingering close_after_deliver(), whatever ended it), not one with output still queued
             // (dropped with the session, as before: a peer that does not read cannot hold anything), nor an "at once" (close_bound).
+            // And one whose client's handshake was refused, whatever it had queued: nothing of it could leave (Huly QB-1414).
             detail::end_cut_stream(detail::component_of(Derived).transport(),
                                    complete && qb_all_is_written()); // TLS's last word
             if constexpr (detail::has_socket_transport<_Derived> && !detail::resets_input_per_read<_Derived>) {
-                if (!ended_by_peer && !lingered && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() == 0) {
+                if (detail::refused_client(detail::component_of(Derived).transport())
+                    || (!ended_by_peer && !lingered && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() == 0)) {
                     const qb::duration bound = detail::close_bound(false, _reason, _linger);
                     if (bound > qb::duration::zero())
                         detail::end_transport(detail::component_of(Derived).transport(), false, complete, bound,

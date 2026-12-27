@@ -350,6 +350,9 @@ bool enable_post_handshake_auth_server(SSL_CTX *ctx);
 namespace qb::io::transport {
 class stcp; // asks what the session holds: `socket::held_()`
 }
+namespace qb::io::async::detail {
+struct refused_client_fn; // asks a socket whose connection ended whether its client is told why: `socket::refused_its_client_()`
+}
 namespace qb::io::async::tcp {
 template <typename Socket_, typename Func_, typename Negotiator_>
 class connector; // hands a failed connect's record over: `socket::carry_failure_()`
@@ -517,11 +520,17 @@ class QB_API socket : public tcp::socket {
 
     /**
      * @brief A handshake that did not complete: what failed it recorded or kept -- the error of the call that failed,
-     *        read before the close and set again after it --, the socket disconnected. Cold.
+     *        read before the close and set again after it --, the socket disconnected, or shut for sending alone where the
+     *        client it refused has the alert to read (`refused_its_client_()`). Cold.
      * @return -1.
      * @private
      */
     int handshake_failed_(int answer) noexcept;
+
+    /// This side, a server, refused the handshake of its client: the alert that says why is the last thing the client has
+    /// to read. Not a handshake the client refused, whose alert was read here, nor one the network or the client's end cut.
+    [[nodiscard]] bool refused_its_client_() const noexcept;
+    friend struct qb::io::async::detail::refused_client_fn;
 
     /// The record of `from`, a socket whose connect failed, taken by the socket a connector hands back (never open).
     void
@@ -757,6 +766,11 @@ public:
      * @return 1 when the TLS handshake is complete, 0 when OpenSSL needs more
      *         socket readiness (WANT_READ/WANT_WRITE, or since 3.4 a socket error it keeps the
      *         handshake after: `handshake_wants_write()`), -1 on fatal error.
+     * @details A failure shuts the socket down, `tls_failure()` says why, and the descriptor stays this socket's. A server
+     *          that refused its client shuts its sending side alone and drops what the client had sent, once and without
+     *          waiting, so that the client can read the alert that says why (3.4, Huly QB-1414). An io object's loop then
+     *          closes it after the client; a program that drives the socket itself closes it, and what the client sends
+     *          between the two resets the connection.
      */
     int handshake_status() noexcept;
 

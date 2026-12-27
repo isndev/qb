@@ -1169,7 +1169,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
 - **A standalone io's `dispose()` ends its transport** (Huly QB-1060, QB-1270): once the watcher is stopped, after
   `on(event::disconnected&&)` — which still sees it as the connection left it — and before `on(event::dispose&&)`.
   When the peer's EOF or a socket error ended the connection it is closed (`disconnect()` if any, then `close()`):
-  no CLOSE_WAIT socket. When the object ended it (`disconnect()`, a framing error, the end of
+  no CLOSE_WAIT socket. When the object ended it (`disconnect()`, a framing error, a TLS handshake it refused, the end of
   `close_after_deliver()`) its descriptor LEAVES it for the thread's loop, which sends the FIN (the peer reads EOF
   after everything queued, nothing is reset), reads and drops what the peer still sends, and closes on the peer's
   EOF, a socket error, `linger()` (2 s; `set_linger(qb::duration)`) or 16 MiB dropped. So `transport().is_open()` is
@@ -1250,6 +1250,13 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   Windows: `error().message()` reads one on every platform. Names: Boost.Asio's
   (`boost::asio::ssl::error`), `handshake_not_completed` qb's. _(ssl/error.h, the enum `error`; teardown.h,
   `disconnected_of`; ssl/socket.h, `tls_failure`; tcp/connector.h, `deliver_failed`)_
+- **A server that refuses a TLS handshake lets its client read the alert** (3.4, Huly QB-1414): no certificate where one
+  is required, one it does not trust, no version in common. It shuts its sending side alone, drops what the client sent,
+  and its io object gives the descriptor to the loop as `disconnect()` does (the client's EOF, `linger()`, 16 MiB, 64 per
+  loop, shared with every other close: many refusals close the oldest at once); the session is released at once, and a
+  `linger()` of zero closes at once. A socket driven by hand (`connected()`, `handshake_status()`) waits for nothing:
+  `close()` it. A handshake the CLIENT refused, or a TLS error after the handshake, closes at once.
+  _(ssl/socket.cpp, `handshake_failed_`, `refused_its_client_`; teardown.h, `refused_client`)_
 - **A TLS connection this side ends sends `close_notify` before the FIN and never waits for the peer's** (3.4,
   Huly QB-1270): one alert, one write on a non-blocking socket, on every own-ended close whose output was written --
   a standalone object's `dispose()` (before the descriptor goes to the loop), a session's `disconnect()`, its

@@ -194,7 +194,7 @@ public:
 } // namespace
 
 QB_NOINLINE QB_COLD void
-close_after_peer(::socket_type socket, qb::duration bound, [[maybe_unused]] bool nonblocking) noexcept {
+close_after_peer(::socket_type socket, qb::duration bound, [[maybe_unused]] bool nonblocking, bool const ended) noexcept {
     if (socket == qb::io::invalid_socket)
         return;
     // Closed at once, nothing registered on the loop: a bound of zero is the caller's "at once".
@@ -203,7 +203,7 @@ close_after_peer(::socket_type socket, qb::duration bound, [[maybe_unused]] bool
         return;
     }
     // The FIN leaves after what is queued; a socket that refuses it has no connection left to end gracefully.
-    if (::shutdown(socket, QB_SD_SEND) != 0) {
+    if (!ended && ::shutdown(socket, QB_SD_SEND) != 0) {
         ::QB_CLOSESOCKET(socket);
         return;
     }
@@ -232,6 +232,13 @@ close_after_peer(::socket_type socket, qb::duration bound, [[maybe_unused]] bool
     } catch (...) {
         ::QB_CLOSESOCKET(socket); // no node, no linger: closing at once is what is left
     }
+}
+
+QB_NOINLINE QB_COLD void
+end_sending(::socket_type socket) noexcept {
+    std::size_t dropped = 0;
+    if (::shutdown(socket, QB_SD_SEND) == 0)
+        static_cast<void>(drop_input(socket, 8, dropped)); // its end, if it is read here, is read again by whoever closes
 }
 
 std::size_t

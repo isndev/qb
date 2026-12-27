@@ -24,6 +24,7 @@
  */
 
 #include <limits>
+#include <qb/io/async/lingering_close.h>
 #include <qb/io/system/file.h>        // qb::io::sys::resolve_resource (working-dir-independent paths)
 #include <qb/io/system/path_octets.h> // qb::detail::utf8_name
 #include <qb/io/tcp/ssl/socket.h>
@@ -1920,6 +1921,16 @@ socket::record_failure_(int const answer) noexcept {
     }
 }
 
+// The record tells it: an error of OpenSSL's own, and not one it read in the client's alert, whose reasons are the
+// alerts' numbers from SSL_AD_REASON_OFFSET up. A failure after the handshake leaves `_connected` set.
+QB_NOINLINE QB_COLD bool
+socket::refused_its_client_() const noexcept {
+    if (_failure_kind != failure_openssl || _connected || !_ssl_handle || SSL_is_server(_ssl_handle.get()) != 1)
+        return false;
+    const auto code = static_cast<unsigned int>(_failure_value);
+    return ERR_GET_LIB(code) != ERR_LIB_SSL || ERR_GET_REASON(code) < SSL_AD_REASON_OFFSET;
+}
+
 // A handshake that did not complete: the error of the call that failed is read BEFORE the close
 // and set again AFTER it -- `disconnect()` is a `shutdown()`, which fails with ENOTCONN on macOS after the peer's FIN or
 // its reset, and the object kept that as the read's own. A socket error keeps its own: a reset is ECONNRESET, on both
@@ -1940,7 +1951,16 @@ socket::handshake_failed_(int const answer) noexcept {
         record_failure_(answer);
         told = qb::io::ssl::failure_marker;
     }
-    disconnect();
+    if (refused_its_client_()) {
+        // The alert OpenSSL wrote is the client's to read, and the client may still be sending: over TLS 1.3 it is done
+        // before this side has judged it. A socket shut both ways with octets unread, or to come, resets the connection:
+        // Windows then drops the alert the client has not read, and the client's next write fails on every system. The
+        // sending side alone is shut; the io object's loop closes the descriptor after the client (Huly QB-1414).
+        if (test_nonblocking() != 1)
+            static_cast<void>(set_nonblocking(true)); // as disconnect() does: the connection is over, and nothing waits
+        qb::io::async::detail::end_sending(native_handle());
+    } else
+        disconnect();
     qb::io::socket::set_last_errno(told);
     return -1;
 }
