@@ -1852,13 +1852,12 @@ policy.
   hash, where 3.3.0 took SHA-256. A caller that must bind treats an empty value as a refusal. MD5 and SHA-1 are still
   upgraded to SHA-256, and a digest OpenSSL has no method for still gives no hash.
 
-- **A condition that concerns one datagram no longer ends a UDP object, and a datagram is read whole or dropped, never
-  truncated (Huly QB-1284).** In 3.3.0 such a datagram ended the object, or came truncated. `transport::udp::read()` now
-  drops a datagram past `udp::socket::MaxReceivedDatagramSize` (new, 65527) or the room under `max_read_buffer_size()`,
-  and the report of an earlier send. `write()` drops a datagram refused for its size, destination or network. Both
-  answer `qb::io::ErrDatagramDropped` (new, -3): the socket goes on. `ErrBufferLimitExceeded` is left to a buffer past
-  its cap. On macOS the limit is the send buffer, 9216 over IP: `udp::socket::set_buffer_size(n)` raises it.
-  `dropped_reads()` and `dropped_writes()` (new) count them.
+- **A UDP object goes on after a condition that concerns one datagram, and a datagram is read whole or dropped, never
+  truncated (Huly QB-1284).** `transport::udp::read()` now drops a datagram past `udp::socket::MaxReceivedDatagramSize`
+  (new, 65527) or the room under `max_read_buffer_size()`, and the report of an earlier send. `write()` drops a datagram
+  refused for its size, destination or network. Both answer `qb::io::ErrDatagramDropped` (new, -3): the socket goes on.
+  `ErrBufferLimitExceeded` is left to a buffer past its cap. On macOS the limit is the send buffer, 9216 over IP:
+  `udp::socket::set_buffer_size(n)` raises it. `dropped_reads()` and `dropped_writes()` (new) count them.
 
   A failure of the socket still ends the object. An error the loop reports for a watcher it stopped now ends any async
   io object. In a class built on `transport::udp` or `udp::socket`, write `::name` for a function a new member hides.
