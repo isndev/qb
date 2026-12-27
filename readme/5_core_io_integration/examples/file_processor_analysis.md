@@ -214,8 +214,7 @@ private:
 The read handler wraps the synchronous file operations in `qb::io::async::callback` and replies to the original requestor:
 
 ```cpp
-// Adapted handler. A read can return fewer bytes than requested.
-// src: qb/src/qb/io/system/file.cpp:235-249
+// src: examples/05-services/03-file-pipeline/file_worker.h (shortened)
 void on(ReadFileRequest &request) {
     _is_busy = true;
     auto file_content = std::make_shared<std::vector<char>>();

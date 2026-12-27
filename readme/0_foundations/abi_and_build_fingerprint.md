@@ -170,7 +170,7 @@ struct QB_LOCKFREE_EVENT_BUCKET_ALIGNMENT EventBucket { uint32_t __raw__[…]; }
 | that ceiling, in bytes | 65 472 | 65 408 |
 | one standard event pipe segment | 256 KiB | 256 KiB |
 
-An event wider than the ceiling can never be enqueued into a peer mailbox, because the ring enqueue is all-or-nothing. The flush does not retry it: it logs at `LOG_CRIT`, disposes the event and skips it (`src/qb/core/VirtualCore.cpp:668-671`). That is the practical face of "keep events small" — the number is 1023 buckets, and it comes from here.
+An event wider than the ceiling can never be enqueued into a peer mailbox, because the ring enqueue is all-or-nothing. The flush does not retry it: it logs at `LOG_CRIT`, reports an `oversize` dead letter, disposes the event and skips it (`src/qb/core/VirtualCore.cpp:668-682`). That is the practical face of "keep events small" — the number is 1023 buckets, and it comes from here.
 
 A new event pipe has no segment. Its first ordinary allocation takes a 256 KiB segment. A 128-byte bucket halves the number of buckets that fit in those bytes. See the [pipe memory profile](./buffers.md#memory-it-grows-and-it-does-not-come-back).
 

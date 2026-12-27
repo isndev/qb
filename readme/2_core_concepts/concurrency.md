@@ -82,6 +82,7 @@ The [`qb::Main`](../4_qb_core/engine.md) engine turns the single-core model into
 #include <qb/main.h>
 #include <qb/io.h>
 
+#include <algorithm>
 #include <thread>
 #include <vector>
 
@@ -186,7 +187,7 @@ Both calls return the `CoreInitializer` for chaining and must run before `start(
 - **Assuming a global event order.** `push()` orders one source→destination pair, not the whole system. Do not rely on messages from different senders, or to different recipients, arriving in any particular interleaving.
 - **Letting an event constructor throw or allocate heavily.** `push()`/`send()` are `noexcept`; a throw across that boundary calls `std::terminate()`. Keep events small and allocation-light. (`src/qb/core/Pipe.h:148-160`)
 - **Blocking inside a handler or `on(qb::LoopEvent const&)`.** Both run on the `VirtualCore` event-loop thread. A blocking call (a synchronous syscall, a sleep, a long computation) stalls that core and every actor on it. Use [`qb-io`](./async_io.md)'s non-blocking operations instead. (`src/qb/core/ICallback.h:16`)
-- **Using `send()` where order matters.** `send()` gives no ordering guarantee even same-core, same-destination, and requires trivially-destructible events. Default to `push()`. The requirement is compiler-enforced only for events deriving from `qb::EventQOS0`, because those are the only ones the flush may drop undisposed; the `static_assert` sits in `qb::detail::routing_safe_type_id`, which every enqueue sink calls. A plain `qb::Event` subclass holding a `std::string` compiles, is never dropped, and is disposed exactly once. (`src/qb/core/Actor.h:1163`, `src/qb/core/Event.h`, `src/qb/core/VirtualCore.h:1335-1337`)
+- **Using `send()` where order matters.** `send()` gives no ordering guarantee even same-core, same-destination. Default to `push()`. An event deriving from `qb::EventQOS0` must be trivially destructible with either primitive, because the flush may drop it undisposed; the `static_assert` sits in `qb::detail::routing_safe_type_id`, which every enqueue sink calls. A plain `qb::Event` subclass that owns a `std::vector` is never dropped for a full mailbox, and is disposed exactly once. (`src/qb/core/Actor.h:1163`, `src/qb/core/Event.h`, `src/qb/core/VirtualCore.h:1335-1337`)
 - **Touching another core's actor state directly.** Holding a raw pointer to an actor on another core and calling its methods bypasses the model and races. Address it by `ActorId` and `push()`. (`src/qb/core/Actor.h:338-345`, `src/qb/core/VirtualCore.h:408`)
 - **Configuring cores after `start()`.** Affinity, latency, and actor placement must be set before the engine runs; `Main::core()` throws once started. (`src/qb/core/Main.cpp:967-969`)
 

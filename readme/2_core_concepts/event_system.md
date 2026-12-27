@@ -94,7 +94,7 @@ Guidance for payload data:
 - `qb::KillEvent` — requests an actor to terminate. The default `qb::Actor::on(const KillEvent&)` calls `kill()`.
 - `qb::SignalEvent` — delivers an OS signal number to an actor.
 - `qb::PingEvent` / `qb::RequireEvent` — drive actor discovery via `require<T>()`; see [the actor model](./actor_model.md).
-- `qb::EventQOS0` sets QoS to `0`. The flush can drop this event if the peer’s mailbox is full. QoS controls drops. It does not change FIFO drain order. `EventQOS2` and `EventQOS1` are aliases of `Event`.
+- `qb::EventQOS0` sets QoS to `0`. The flush can drop this event if the peer's mailbox is full. QoS controls drops. It does not change FIFO drain order. `EventQOS2` and `EventQOS1` are aliases of `Event`.
 - `qb::ServiceEvent` — a base for service-to-service messages that can be bounced back to a forwarding address through its `received()` helper.
 
 ## Sending events
@@ -152,7 +152,7 @@ template <typename _Event, typename... _Args>
 void broadcast(_Args &&...args) const noexcept;
 ```
 
-`broadcast<E>(args...)` delivers a copy of the event to every actor currently running across all `VirtualCore`s, with this actor as the source. It is built on the `send` path (`qb::VirtualCore::broadcast` calls `send` once per core), so it carries the same trivially-destructible expectation: broadcast plain-data or `qb::string<N>` events, not events holding `std::string`/`std::vector`. To target every actor on a single core instead, push to a `qb::BroadcastId`:
+`broadcast<E>(args...)` sends one event to each `VirtualCore`, with this actor as the source; every actor there that registered `E` handles it. It is built on the `send` path (`qb::VirtualCore::broadcast` calls `send` once per core and builds each event from its own copy of the arguments), so the rules of `send` apply. To target every actor on a single core instead, push to a `qb::BroadcastId`:
 
 ```cpp
 // src: qb/tests/core/system/messaging/messaging-api.cpp:247; qb/src/qb/core/ActorId.h:554 (BroadcastId)
@@ -243,11 +243,8 @@ public:
                        << " from " << event.getSource() << '\n';
     }
 
-    void on(const UserCommand &event) { // read-only: heap-backed event
-        // UserCommand boxes its text in a std::shared_ptr, so it is not trivially
-        // destructible and carries the same expectation as send(): reply/forward
-        // byte-recycle the event into the pipe. Read it (*event.input), then push a
-        // fresh, trivially destructible response back to the sender.
+    void on(const UserCommand &event) { // read-only: answer with a new event
+        qb::io::cout() << "UserCommand " << *event.input << '\n';
         push<LogLine>(event.getSource(), "ack");
     }
 

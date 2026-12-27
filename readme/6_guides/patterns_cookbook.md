@@ -840,9 +840,10 @@ int main() {
 
 **Pitfalls.**
 
-- A broadcast reaches *every* actor, including ones that never registered a handler for the event;
-  unhandled events are dropped safely, but design the event so any recipient can ignore it.
-- `broadcast` constructs a separate event copy per recipient. For a large payload delivered to a
+- A broadcast reaches every actor registered for the event's type, whoever it is; an actor that is not
+  registered sees nothing. Design the event so any recipient can ignore it.
+- `broadcast` constructs one event per core, and the actors of a core handle the same object in turn.
+  For a large payload delivered to a
   curated subscriber list, prefer a broker actor that forwards a shared payload (see the
   publish/subscribe pattern on [the actor patterns page](../4_qb_core/patterns.md), and the
   `examples/05-services/02-pubsub-broker/` example).

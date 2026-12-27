@@ -590,8 +590,9 @@ handlers has unwound, then drains the accumulated credit and any events packet g
 before reaping closed connections. A send, reset, stop, datagram or close still drains synchronously
 and can flush credit accumulated so far; later credit in the batch needs its own final drain.
 
-The endpoint holds a handler exception and continues the batch. If the packet drain itself throws before credit is flushed, the endpoint retains the pending
-credit obligation for the attached backend and arms a writable retry while the socket remains open.
+The endpoint holds the first exception a handler throws, finishes the batch, then lets it go on. If the
+packet drain itself throws before credit is flushed, the endpoint retains the pending credit obligation
+for the attached backend and arms a writable retry while the socket remains open.
 Replacing the backend clears the old obligation. A batch whose peer could not be listed is kept, and
 the next drain tells it from that event on. Nothing guarantees progress under persistent memory
 exhaustion.

@@ -257,7 +257,8 @@ enum class Topic { Weather, News, Stocks };
 
 // The body is boxed, not held by value. An event must be trivially RELOCATABLE:
 // the runtime moves it with raw memcpy (reply/forward byte-recycle it, on the same
-// core too, and a cross-core hop copies it twice), and a short std::string points into its own inline buffer on libstdc++.
+// core too, and a cross-core hop copies it twice), and a short std::string points
+// into its own inline buffer on libstdc++.
 // A shared_ptr member carries only a heap pointer, so it survives relocation --
 // and here it also lets one payload back every Delivery.
 struct Subscribe   : qb::Event { Topic topic; qb::ActorId who; };
@@ -529,14 +530,15 @@ public:
 
 > **Pitfall:** a `RefActorHandle` may be dereferenced only on the owning `VirtualCore` thread — the
 > thread that created the child. It is a same-core construct: cross-core access is a logic error
-> that nothing diagnoses as such (only a null result is asserted, in debug). To reach an actor on another core, send to its `id()`.
+> that nothing diagnoses as such (only a null result is asserted, in debug). To reach an actor on
+> another core, send to its `id()`.
 
 ## Supervision
 
 Use [`qb::Supervisor`](./patterns_library.md) to restart same-core children. By default a
 `qb::SupervisedActor` reports its own exit. Choose `qb::supervision::watch` to detect exits
 that the child cannot report. To write your own policy, call `watch(id)` and handle
-[`qb::DownEvent`](../6_guides/error_handling.md). This works across cores too.
+[`qb::DownEvent`](./actor.md#death-watch-learning-that-another-actor-is-gone). This works across cores too.
 
 The supervisor below keeps handles to its same-core workers and replaces each worker that exits.
 
@@ -583,7 +585,11 @@ public:
 
 Supervision techniques:
 
-- **Watch the workers.** Register `qb::DownEvent` and call `watch(worker_id)`. A live supervisor learns of a direct `kill()`, failed initialization or a stopped remote core. A worker’s own `KillEvent` handler only sees explicit requests.
+- **Watch the workers.** Register `qb::DownEvent` and call `watch(worker_id)`. The supervisor then
+  learns of a direct `kill()`, a failed `onInit()` or a stopped remote core. A worker's own
+  `KillEvent` handler only sees explicit requests.
+- **Bound the restarts.** `ev.reason` says why the worker is gone. The policy above has no limit: a
+  worker whose `onInit()` suspends and then fails is replaced without end.
 - **Cascade shutdown explicitly.** A supervisor's `on(KillEvent const &)` should push `KillEvent` to
   each worker before killing itself. There is no automatic parent/child teardown; the cooperative
   `kill()` model means you choose the order.
@@ -673,7 +679,7 @@ void on(ApiRequest &req) {
 ```
 
 `CoroContext` exposes `push<E>(...)` (to the spawning actor), `push_to<E>(dest, ...)` (to any
-actor), `id()`, and `time()` (`qb/core/Actor.h`). These are the only operations valid after a
+actor), `broadcast<E>(...)`, `id()`, and `time()` (`qb/core/Actor.h`). These are the only operations valid after a
 suspension point — never dereference `this` or an actor member past a `co_await`.
 
 To shut down cleanly while coroutines are still in flight, check `has_active_coroutines()` and defer

@@ -270,8 +270,8 @@ int main() {
 
     // Blocks until break_parent() runs or no active watchers remain.
     qb::io::async::run();
-    // A pending tick can still refer to these locals. This main exits here.
-    // In a reusable function, cancel the pending timer before leaving scope.
+    // One tick can still be pending, and it refers to these locals. Here main returns and
+    // the loop never runs again. Where the loop goes on, keep the timer in a scoped_callback.
     return 0;
 }
 ```

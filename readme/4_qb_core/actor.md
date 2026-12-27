@@ -249,7 +249,7 @@ Every send primitive is a `const noexcept` member of `qb::Actor` and sets this a
 | `push<E>(dest, args…)` | the default: ordered per source → destination, any event type, returns `E&` so you can finish populating it |
 | `to(dest)` → `EventBuilder` | several ordered pushes to one destination, chained |
 | `getPipe(dest)` → `qb::Pipe` | the raw channel, plus `Pipe::allocated_push<E>(tail_bytes, …)` for an event with a trailing byte region |
-| `send<E>(dest, args…)` | unordered; the drop path makes it a `qb::EventQOS0` primitive in practice |
+| `send<E>(dest, args…)` | unordered: tries the destination core's ring at once, and waits for the flush like a `push` when that ring is full |
 | `broadcast<E>(args…)` | every actor on every core; `push<E>(qb::BroadcastId(core), …)` for one core, ordered |
 | `reply(event)` / `forward(dest, event)` | reuse the event you are handling; the handler must take `E&` |
 
@@ -316,7 +316,7 @@ Three effects, none of which is destruction. The flag flips, the actor's corouti
 What follows, in order, on the same pass:
 
 1. **The actor stops being called.** It is still in the router's handler map, so events addressed to it are still copied and routed — but the dispatch trampoline checks `handler.is_alive()` first, so no handler runs ([dispatch-time liveness](./messaging.md#is_alive-is-checked-at-dispatch-not-at-enqueue)).
-2. **Its `ICallback` tick is skipped** if it was killed earlier in the same pass (`src/qb/core/VirtualCore.cpp:2528-2534`).
+2. **No tick reaches it.** A pass with an actor waiting for its removal has no tick phase, for any actor of the core (`src/qb/core/VirtualCore.cpp:1160-1162`); an actor killed by a tick is skipped in the rest of that phase (`src/qb/core/VirtualCore.cpp:2528-2534`).
 3. **The reap phase destroys it**: `removeActor(id)` cancels the coroutine scope again as a catch-all, moves the `unique_ptr` out of its registry slot, then resets it — which is where `~Actor()` finally runs — and only then unregisters the callback and unsubscribes every event type, so that a tick or a handler registered by a cancellation hook or by the destructor goes with the actor (Huly QB-1284; `src/qb/core/VirtualCore.cpp:1432-1513`) and where the sized `operator delete` hands the block back to its size class in the thread's arena (`src/qb/system/allocator/thread_arena.h:155-171`).
 4. **The incarnation is released.** After the destructor, its slot advances generation; an ordinary slot becomes reusable and a service tag can admit a new service instance. Generation exhaustion retires the slot. `ServiceIndex` remains the stable tag, not the instance ID. Source: `src/qb/core/VirtualCore.cpp` (`removeActor`), `src/qb/core/detail/actor_id_pool.h` (`ActorIdPool::finish_retirement`).
 5. **Its watchers are told.** Each actor that `watch()`ed it is sent one `qb::DownEvent{id, killed}`, from here, by `__on_actor_down__` — after the destructor, the id back in the pool ([death watch](#death-watch-learning-that-another-actor-is-gone); `src/qb/core/VirtualCore.cpp:1508-1511`).

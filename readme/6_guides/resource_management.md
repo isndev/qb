@@ -246,7 +246,7 @@ void with_external_handle() {
 ## Pitfalls
 
 - **Overriding `on(KillEvent&)` without calling `kill()`.** The actor never terminates and its destructor never runs. Always end the handler with `kill()`.
-- **Sending events from a destructor.** Teardown order does not guarantee the destination is still operational. Move inter-actor side effects into the `KillEvent` handler.
+- **Sending events from a destructor.** Teardown order does not guarantee the destination is still operational. Move inter-actor side effects into the cleanup member that the `KillEvent` and `SignalEvent` handlers call.
 - **Calling `handle->method()` on a child that may not be active.** `addRefActor<T>()` returns a `qb::ActorHandle<T>` whose `get()` is `nullptr` while the child is Activating, after a failed init, or once it died. Gate direct calls on `handle.ready()` (check `get()` for `nullptr`), or interact via `push<Event>(handle.id())`.
 - **Calling `SSL_CTX_free()` on a context you already passed to `ssl::listener::init()`.** The listener owns it now; this is a double-free. Free only contexts you never handed off.
 - **Calling `set_insecure()` disables server verification.** Keep verification enabled in production. Fix the trust or hostname error instead of bypassing it.

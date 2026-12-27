@@ -491,7 +491,7 @@ main() {
 
 ## Memory: what an engine holds before its first event
 
-Each core has a 64 KiB receive buffer, a `VirtualCore` and an I/O loop. At startup the engine builds one mailbox ring per core pair. On Windows it reserves the block, commits each ring’s header pages and commits the slots on the producer’s first write. At 64 cores the headers alone commit about 18 MiB. On POSIX, pages become resident as the engine writes them. The measured idle footprint on Linux is about 22 MiB at 64 cores. Transparent huge pages can raise that cost.
+Each core has a 64 KiB receive buffer, a `VirtualCore` and an I/O loop. At startup the engine builds one 64 KiB mailbox ring per ordered pair of cores. On Windows it reserves the block, commits each ring's header pages and commits the slots on the producer's first write. At 64 cores the headers alone commit about 18 MiB. On POSIX, pages become resident as the engine writes them. The measured idle footprint on Linux is about 22 MiB at 64 cores. Transparent huge pages can raise that cost.
 
 An outbound pipe takes its first segment on demand. Traffic fills the rings and grows the pipe pools. A full mesh costs memory proportional to the square of the core count. See [the pipe](../0_foundations/buffers.md#memory-it-grows-and-it-does-not-come-back) for the allocation sizes and lifetimes.
 

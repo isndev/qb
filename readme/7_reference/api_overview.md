@@ -106,7 +106,7 @@ See [The engine](../4_qb_core/engine.md).
 | `onInit` | `virtual qb::io::async::task<bool> onInit()` | Async init **coroutine**, run once after construction before business events. Register events / acquire resources here, and optionally `co_await` (sleep, `qb::ask` a peer, run a pattern). `co_return true` activates the actor; `co_return false` or an uncaught exception fails init and removes it. While a suspended `onInit` is in flight the actor is *Activating* (inbound unicast is stashed and replayed FIFO once active, bounded by an activation deadline). |
 | Destructor | `virtual ~Actor() noexcept` | |
 | `kill` | `void kill() const noexcept` | Marks the actor for termination. |
-| `is_alive` | `bool is_alive() const noexcept` | False once `kill()` has taken effect. |
+| `is_alive` | `bool is_alive() const noexcept` | False from the call to `kill()`, before the removal. |
 | `is_active` | `bool is_active() const noexcept` | `is_alive()` **and** activated — false during the brief *Activating* window of a suspended async `onInit()`. The phase oracle, with exactly two consumers: `VirtualCore::findActor<T>()` (hence every `ActorHandle` accessor) and `VirtualCore::isActorAlive()` (hence `is_actor_alive`). `getService<T>()` is deliberately not one of them. |
 | `is_actor_alive` | `bool is_actor_alive(ActorId id) const noexcept` | Liveness probe for *another* actor: true iff `id` names an actor on **this** `VirtualCore` that is alive **and** active. One slot table lookup, no `dynamic_cast` — the type-erased sibling of `ActorHandle<T>::ready()`. **Same-core only** — a `false` for a *remote* id is not evidence the actor is gone; use `co_await qb::ping(...)` for cross-core liveness. |
 | `is_actor_alive_or_activating` | `bool is_actor_alive_or_activating(ActorId id) const noexcept` | Since 3.4. True iff `id` names an actor on **this** `VirtualCore` that hears what is sent to it, now or once its `onInit()` completes: from its constructor to its death, unless its activation has failed. Use it to prune bookkeeping that stores bare `ActorId`s (subscriber lists, routing tables), as `qb::PubSub<Topic>` does: the framework prunes its **own** subscription map when an actor dies, but a user-space mirror has no such hook. **Same-core only**. |
@@ -487,8 +487,8 @@ Helpers: `qb::mono_now()`, `qb::wall_now()`, `qb::unix_seconds()`/`unix_millis()
 - **Header:** `qb/io.h`
 
 `qb::io::cout()` and `qb::io::cerr()` are thread-safe stream objects. `QB_LOG_DEBUG`/`VERB`/`INFO`/`WARN`/`CRIT`
-write to the file `qb::io::log::init` opened (`QB_WITH_LOGGING`, on by default), or to `cout()` in a build with
-`QB_STDOUT_LOGGING` and no `QB_WITH_LOGGING`.
+write to the file `qb::io::log::init` opened (`QB_WITH_LOGGING`, on by default). In a build with `QB_STDOUT_LOGGING`
+and no `QB_WITH_LOGGING` they write to `cout()`, and `QB_LOG_CRIT` to `cerr()`; with neither they do nothing.
 
 ---
 

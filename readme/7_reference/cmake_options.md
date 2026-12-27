@@ -10,8 +10,10 @@ Every `QB_*` CMake variable that configures a qb build, its default, and what it
 ## Summary
 
 qb's build is configured through a fixed set of cache variables, all prefixed `QB_`. They are
-declared in [`qb/cmake/qbConfig.cmake`](../../cmake/qbConfig.cmake); the compiler-facing options are
-applied in [`qb/cmake/qbCompiler.cmake`](../../cmake/qbCompiler.cmake) and the dependency-facing ones in
+declared in [`qb/cmake/qbConfig.cmake`](../../cmake/qbConfig.cmake), save those of the test targets
+(`QB_TESTS_*`, in `qb/cmake/qbFunctions.cmake`) and of the bundled event loop (`QB_EV_*`, in
+`qb/src/qb/ev/CMakeLists.txt`); the compiler-facing options are applied in
+[`qb/cmake/qbCompiler.cmake`](../../cmake/qbCompiler.cmake) and the dependency-facing ones in
 [`qb/cmake/qbDependencies.cmake`](../../cmake/qbDependencies.cmake). Pass any of them on the configure
 line, for example:
 
@@ -19,7 +21,7 @@ line, for example:
 cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DQB_WITH_SSL=ON -DQB_BUILD_TESTS=OFF
 ```
 
-The tables below group the options by purpose. Defaults are taken from `qbConfig.cmake` — verbatim
+The tables below group the options by purpose. Defaults are taken from those files — verbatim
 where the declaration writes a literal, and spelled out as a rule where it does not: `QB_BUILD_TESTS`,
 `QB_BUILD_EXAMPLES` and `QB_INSTALL` are **computed** from whether qb is the top-level project
 (`qb/cmake/qbConfig.cmake:87-97,130-134`), so a single value would be wrong for one of the two cases.
@@ -38,9 +40,9 @@ where the declaration writes a literal, and spelled out as a rule where it does 
   *every* build (`qb::json` **is** `nlohmann::json`), so an absent system copy plus
   `QB_DEPS_FETCH_FALLBACK=OFF` is a fatal configure error, not a lost feature. The policy is owned by
   [CMake and dependencies](./cmake_dependencies.md).
-- **Cache types** — most options are CMake `option()` booleans (`ON`/`OFF`). Eight are `STRING` cache
+- **Cache types** — most options are CMake `option()` booleans (`ON`/`OFF`). Nine are `STRING` cache
   variables: `QB_CXX_STANDARD` (`20`/`23`), `QB_WITH_QUIC` (`AUTO`/`ON`/`OFF`), `QB_SANITIZE`,
-  `QB_USE_SYSTEM_NLOHMANN` (`AUTO`/`ON`/`OFF`), and the four `QB_*_GIT_TAG` pins.
+  `QB_USE_SYSTEM_NLOHMANN` (`AUTO`/`ON`/`OFF`), `QB_TESTS_SHUFFLE_SEED`, and the four `QB_*_GIT_TAG` pins.
 
 ## Build configuration
 
@@ -53,15 +55,14 @@ where the declaration writes a literal, and spelled out as a rule where it does 
 | `QB_BUILD_DOCS` | `OFF` | Build the documentation target (`add_subdirectory(docs)`). |
 | `QB_BUILD_SHARED_LIBS` | `${BUILD_SHARED_LIBS}` | Build the qb libraries as shared objects instead of static. Defaults to the standard `BUILD_SHARED_LIBS`, so `-DBUILD_SHARED_LIBS=ON` also switches qb to shared, while still allowing a qb-only override. |
 | `QB_INSTALL` | `ON` standalone / `OFF` embedded | Install the framework: export `qbTargets`/`qbConfig` and headers (see `find_package(qb)` integration). Computed the same way: an embedded qb must not inject its headers and package files into the parent's `cmake --install`, so a superproject that genuinely wants them passes `-DQB_INSTALL=ON`. |
-
 | `QBM_INSTALL` | `${QB_INSTALL}` | The same for the modules registered with `qb_register_module()` (`cmake/qbConfig.cmake:139`). |
 | `QB_REQUIRE_FEATURES` | `OFF` | Fail the configure when a requested optional feature cannot be enabled, instead of building without it: the switch of a package build (`cmake/qbConfig.cmake:572`). |
 | `QB_TESTS_WERROR` | `ON` where the environment sets `CI`, else `OFF` | Warnings are errors in test and benchmark targets (`cmake/qbFunctions.cmake`). |
 | `QB_TESTS_SHUFFLE` | `ON` | Run every GoogleTest binary in a random order (`--gtest_shuffle`). |
 | `QB_TESTS_SHUFFLE_SEED` | `0` | The seed of that order; `0` takes it from the clock, and GoogleTest prints it. |
-| `QB_EV_USE_TIMERFD` | `OFF` | The event loop's timerfd (`src/qb/ev/CMakeLists.txt`). |
+| `QB_EV_USE_TIMERFD` | `OFF` | Let the event loop watch for a jump of the system clock with a Linux timerfd; it changes how long an idle loop waits (`src/qb/ev/CMakeLists.txt:81-84`). |
 | `QB_EV_USE_LINUXAIO` | `OFF` | Compile the event loop's Linux aio backend in. |
-| `QB_EV_WATCHERS_FULL` | `OFF` embedded, as in qb | Build every libev watcher family. |
+| `QB_EV_WATCHERS_FULL` | `OFF` in qb | Build every libev watcher family; qb needs seven of the fourteen (`src/qb/ev/CMakeLists.txt:278-285`). |
 | `QB_EV_LIBEVENT_COMPAT` | `OFF` | Build libev's libevent layer, which exports unprefixed `event_*` symbols. |
 
 Building qb standalone uses the defaults above. Building it as part of the **qb-dev superproject** is
