@@ -149,8 +149,14 @@ struct session_registry {
     /// owners it snapshot -- or their start, from the moment the registry is destroyed under it: no session after the one
     /// being served is asked or given anything, and a stop that is no longer the end of the owners is how the broadcast
     /// knows its registry is gone. A broadcast with no owner runs no code under which the registry could end.
+    /// `room` is written with that stop, by the registry that ends, and read by nothing else: the size of the block it
+    /// leaves to the broadcast, which frees it. A broadcast whose registry lives never reads it, and no longer copies
+    /// it as it starts: two instructions of each (g++ 14, x86-64; Huly QB-1396).
     struct broadcast_mark {
-        owner_t *stop = nullptr;
+        owner_t    *stop;
+        std::size_t room; // not written before the registry's end
+        explicit broadcast_mark(owner_t *end) noexcept
+            : stop(end) {}
     };
     /**
      * @brief The block a broadcast snapshots the sessions' owners into, kept from one broadcast to the next.
@@ -176,9 +182,10 @@ struct session_registry {
     /// stop moved to the start of the block, which is where that broadcast's owners begin. It serves no session more.
     /// Inlined in the handler's own, whose end it is: g++ kept it a call from there.
     QB_GNU_ALWAYS_INLINE ~session_registry() {
-        if (_broadcast)
-            _broadcast->stop = _scratch; // a broadcast is under way: it stops, and the block is its own from here
-        else if (_scratch)
+        if (_broadcast) {
+            _broadcast->room = _scratch_room; // a broadcast is under way: the block is its own from here, with its size
+            _broadcast->stop = _scratch;      // and it stops
+        } else if (_scratch)
             std::allocator<owner_t>().deallocate(_scratch, _scratch_room);
     }
 
@@ -340,7 +347,6 @@ struct session_registry {
     struct broadcast_pass {
         session_registry *registry;
         owner_t          *first;
-        std::size_t       room;
         owner_t          *last;
         broadcast_mark    mark;
 
@@ -349,7 +355,6 @@ struct session_registry {
         QB_GNU_ALWAYS_INLINE explicit broadcast_pass(session_registry &of)
             : registry(&of)
             , first(of.scratch_for_(of._sessions.size()))
-            , room(of._scratch_room)
             , last(of.snapshot_into_(first))
             , mark{last} {
             // The address of a mark on the stack, stored in the registry: g++ 12 and later (-Wdangling-pointer, in -Wall)
@@ -370,7 +375,7 @@ struct session_registry {
             for (owner_t *at = first; at != last; ++at)
                 at->~owner_t(); // the last owner of a session that left: its destructor runs here
             if (mark.stop != last) [[unlikely]]
-                std::allocator<owner_t>().deallocate(first, room); // the registry is gone: the block is this broadcast's
+                std::allocator<owner_t>().deallocate(first, mark.room); // the registry is gone: the block is this broadcast's
             else
                 registry->_broadcast = nullptr;
         }
