@@ -778,6 +778,7 @@ Then read the two tables. The first holds what stops your build, with the edit t
 | `report_abandoned_coroutine_frames(count, scheduler)` | it takes the reason too | a `coroutine_abandon_reason` as third argument |
 | OpenSSL older than 3.0, LibreSSL, BoringSSL or AWS-LC | qb never compiled with them; the configure now says so | OpenSSL 3.0 or later |
 | in a Debug build with `cl` or `clang-cl`, a static C++ library, or a source built outside qb's CMake targets, at Microsoft's default `_ITERATOR_DEBUG_LEVEL` | qb is compiled at level 0, so that an event may hold a `std::vector` by value in Debug too; the linker answers `LNK2038`, qb's headers an `#error` | `_ITERATOR_DEBUG_LEVEL=0` for the whole program: [the three cases](../7_reference/building.md#microsofts-iterator-checks). Release does not change |
+| `find_package(qbm-http 3.3)`, or the same of `qbm-pgsql` or `qbm-redis` | an installed module answers for its own minor alone, in 3.3 too; `find_package(qb 3.3)` still finds qb 3.4 | `find_package(qbm-http 3.4)`, or no version |
 | `find_package(qb)` beside an OpenSSL of another major than qb's, or a libngtcp2 older than the one qb was built with | the program failed at its link or when it ran; qb now reports itself not found, with the reason | the command that the message gives, or build qb again |
 
 ### 6.2 Functions that may now throw
