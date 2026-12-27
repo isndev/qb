@@ -19905,3 +19905,599 @@ TEST(QuicAdapterFacadeEnd, ASessionItsProgramOwnsTellsItsEndWhileItsFacadeLives)
         EXPECT_EQ(rig.host->session_count(), how == t::left::replaced ? 1u : 0u);
     }
 }
+
+// =============================================================================
+// A stream whose session cannot be made is refused, as by a creation hook that throws (Huly QB-1382)
+// =============================================================================
+
+namespace quic_adapter_unmade_test {
+/// Where the making of a session throws, or ends what it is made for: in its constructor, or in the creation hook, whose
+/// refusal is the reference.
+enum class place { constructor, hook };
+constexpr std::uint64_t peer  = 42;
+inline int              alive = 0; ///< the sessions made and not destroyed
+
+/// What the program does as it makes a session, and what its sessions read.
+struct Making {
+    place                              at     = place::constructor;
+    int                                throws = 0;   ///< how many makings throw from here on
+    int                                tried  = 0;   ///< the makings begun
+    std::function<void(std::uint64_t)> step;         ///< run by each making, before it throws or goes on
+    std::vector<std::string>           read;         ///< the lines the sessions read
+    int                                told_end = 0; ///< the sessions told `disconnected`
+
+    void
+    run(place here, std::uint64_t stream_id) {
+        if (here != at)
+            return;
+        ++tried;
+        const bool fails = throws > 0;
+        if (fails)
+            --throws;
+        if (step)
+            step(stream_id);
+        if (fails)
+            throw std::runtime_error("no session for this stream");
+    }
+};
+
+template <template <typename, typename> class Facade, bool Hooked>
+class Host;
+
+/// A session that reads lines, made with its facade and its stream's id.
+template <template <typename, typename> class Facade, bool Hooked>
+class Session : public qb::io::async::quic::client<Session<Facade, Hooked>, Host<Facade, Hooked>> {
+public:
+    using Protocol = qb::protocol::text::command<Session>;
+
+    Session(Host<Facade, Hooked> &host, std::uint64_t stream_id)
+        : qb::io::async::quic::client<Session<Facade, Hooked>, Host<Facade, Hooked>>(host, stream_id) {
+        host.run(place::constructor, stream_id);
+        ++alive;
+    }
+    ~Session() {
+        --alive;
+    }
+    void
+    on(typename Protocol::message &&line) {
+        this->server().read.emplace_back(line.text);
+    }
+    void
+    on(qb::io::async::event::disconnected &&) {
+        ++this->server().told_end;
+    }
+};
+
+/// A facade that declares no creation hook.
+template <template <typename, typename> class Facade>
+class Host<Facade, false>
+    : public Facade<Host<Facade, false>, Session<Facade, false>>
+    , public Making {
+public:
+    using Facade<Host<Facade, false>, Session<Facade, false>>::Facade;
+    bool
+    feed(qb::io::async::quic::event::stream_data const &ev) {
+        return this->__admit_stream_data__(*this, ev, this->server_role());
+    }
+    void
+    fail() {
+        this->fail_transport(9, "failed by its class");
+    }
+};
+
+/// A facade that declares one.
+template <template <typename, typename> class Facade>
+class Host<Facade, true>
+    : public Facade<Host<Facade, true>, Session<Facade, true>>
+    , public Making {
+public:
+    using Facade<Host<Facade, true>, Session<Facade, true>>::Facade;
+    bool
+    feed(qb::io::async::quic::event::stream_data const &ev) {
+        return this->__admit_stream_data__(*this, ev, this->server_role());
+    }
+    void
+    fail() {
+        this->fail_transport(9, "failed by its class");
+    }
+    void
+    on(Session<Facade, true> &session) {
+        run(place::hook, session.id());
+    }
+};
+
+/// A facade over the fake backend, its peer connected. A reset tells no close, unless a case says so: what the backend had
+/// queued for the stream before the reset still comes.
+template <template <typename, typename> class Facade, bool Hooked>
+struct Rig {
+    using host_type = Host<Facade, Hooked>;
+    static constexpr bool a_server =
+        std::is_same_v<Facade<host_type, Session<Facade, Hooked>>, qb::io::async::quic::server<host_type, Session<Facade, Hooked>>>;
+    FakeQuicBackend *raw = nullptr;
+    host_type        host{make_fake(raw)};
+    std::string      thrown;     ///< what a drain or a call of the case threw
+    std::size_t      queued = 0; ///< the bytes the peer sent
+
+    bool
+    starts() {
+        if constexpr (a_server)
+            return host.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", "");
+        else
+            return host.connect(qb::io::uri{"quic://127.0.0.1:4433"});
+    }
+    explicit Rig(place at, int throws = 0) {
+        EXPECT_TRUE(starts());
+        tell_connected(host, *raw, {peer});
+        raw->reset_reports_close = false;
+        host.at                  = at;
+        host.throws              = throws;
+    }
+    /// The nth bidirectional stream the peer opens.
+    [[nodiscard]] static constexpr std::uint64_t
+    stream(std::uint64_t nth) noexcept {
+        return 4 * nth + (a_server ? 0 : 1);
+    }
+    [[nodiscard]] bool
+    remembers(std::uint64_t nth) const {
+        return host.__is_ended_stream__(peer, stream(nth));
+    }
+    void
+    started(std::uint64_t nth) {
+        raw->queued_events.push_back({qb::io::quic::backend_event::kind::stream_started, peer, stream(nth), 0, {}, {}});
+    }
+    void
+    data(std::uint64_t nth, std::string_view bytes) {
+        queued += bytes.size();
+        quic_adapter_test::queue_stream_data(*raw, peer, stream(nth), bytes);
+    }
+    template <typename Call>
+    void
+    calls(Call &&call) {
+        try {
+            call();
+        } catch (std::exception const &e) {
+            thrown += std::string{" threw: "} + e.what();
+        }
+    }
+    void
+    drain() {
+        calls([this] { host.poll(); });
+    }
+    /// What the program and the peer were told, in one line.
+    [[nodiscard]] std::string
+    seen() const {
+        std::string s = "sessions tried " + std::to_string(host.tried) + ", kept " + std::to_string(host.session_count()) + "; read";
+        for (auto const &line : host.read)
+            s += " <" + line + ">";
+        s += "; resets " + std::to_string(raw->reset_stream_calls);
+        if (raw->reset_stream_calls)
+            s += " (stream " + std::to_string(raw->reset_stream_id / 4) + ", code " + std::to_string(raw->reset_stream_code) + ")";
+        s += "; given back " + std::to_string(raw->extended_bytes) + " of " + std::to_string(queued) + "; stream 0 "
+             + (remembers(0) ? "remembered" : "not remembered") + ";" + (thrown.empty() ? " nothing thrown" : thrown);
+        return s;
+    }
+};
+
+/// One case under each making: a constructor, with no creation hook declared and with one, then that hook.
+template <template <typename, typename> class Facade, typename Case>
+void
+under_each_making(Case const &run) {
+    {
+        SCOPED_TRACE("in the constructor, no creation hook declared");
+        Rig<Facade, false> rig{place::constructor};
+        run(rig);
+    }
+    {
+        SCOPED_TRACE("in the constructor, a creation hook declared");
+        Rig<Facade, true> rig{place::constructor};
+        run(rig);
+    }
+    {
+        SCOPED_TRACE("in the creation hook");
+        Rig<Facade, true> rig{place::hook};
+        run(rig);
+    }
+}
+
+template <template <typename, typename> class Facade>
+void
+the_first_data_is_refused() {
+    under_each_making<Facade>([](auto &rig) {
+        rig.host.throws = 1;
+        rig.data(0, "one line in ");
+        rig.data(0, "two parts\n"); // the rest of the same line
+        rig.data(1, "another line\n");
+        rig.drain();
+        rig.data(0, "a late line\n");
+        rig.drain();
+        EXPECT_EQ(rig.seen(), "sessions tried 2, kept 1; read <another line>; resets 1 (stream 0, code 1); given back 47 of 47; stream 0 "
+                              "remembered; nothing thrown");
+    });
+}
+
+template <template <typename, typename> class Facade>
+void
+two_in_a_row_refuse_one_stream() {
+    under_each_making<Facade>([](auto &rig) {
+        rig.host.throws = 2;
+        rig.started(0);
+        rig.data(0, "one line in ");
+        rig.data(0, "two parts\n");
+        rig.data(1, "another line\n");
+        rig.drain();
+        EXPECT_EQ(rig.seen(), "sessions tried 3, kept 1; read <another line>; resets 1 (stream 0, code 1); given back 35 of 35; stream 0 "
+                              "remembered; nothing thrown");
+    });
+}
+
+template <template <typename, typename> class Facade>
+void
+two_streams_in_a_row_are_refused() {
+    under_each_making<Facade>([](auto &rig) {
+        rig.host.throws = 2;
+        rig.data(0, "one line in ");
+        rig.data(1, "one line in ");
+        rig.data(0, "two parts\n");
+        rig.data(1, "two parts\n");
+        rig.data(2, "another line\n");
+        rig.drain();
+        EXPECT_TRUE(rig.remembers(1));
+        EXPECT_EQ(rig.seen(), "sessions tried 3, kept 1; read <another line>; resets 2 (stream 1, code 1); given back 57 of 57; stream 0 "
+                              "remembered; nothing thrown");
+    });
+}
+
+template <template <typename, typename> class Facade>
+void
+the_first_data_tries_again_after_the_start() {
+    under_each_making<Facade>([](auto &rig) {
+        rig.host.throws = 1;
+        rig.started(0);
+        rig.data(0, "one line in ");
+        rig.data(0, "two parts\n");
+        rig.drain();
+        EXPECT_EQ(rig.seen(), "sessions tried 2, kept 1; read <one line in two parts>; resets 0; given back 22 of 22; stream 0 "
+                              "not remembered; nothing thrown");
+    });
+}
+
+template <template <typename, typename> class Facade>
+void
+a_stream_the_program_opens_is_not_left_open() {
+    under_each_making<Facade>([](auto &rig) {
+        rig.raw->reset_reports_close = true;
+        rig.host.throws              = 2;
+        for (const bool one_way : {false, true}) {
+            void const *session = &rig;
+            rig.calls([&] {
+                session = one_way ? rig.host.open_unidirectional_stream_session(peer) : rig.host.open_bidirectional_stream_session(peer);
+            });
+            EXPECT_EQ(session, nullptr);
+            EXPECT_EQ(rig.raw->reset_stream_calls, one_way ? 2 : 1) << "the stream opened stays open, its id known to nobody";
+            EXPECT_FALSE(rig.host.__is_ended_stream__(peer, rig.raw->reset_stream_id)) << "the stream closed and its mark stayed";
+        }
+        EXPECT_NE(rig.host.open_bidirectional_stream_session(peer), nullptr);
+        EXPECT_EQ(rig.host.tried, 3);
+        EXPECT_EQ(rig.host.session_count(), 1u);
+        EXPECT_EQ(rig.thrown, "");
+    });
+}
+
+template <template <typename, typename> class Facade>
+void
+a_registration_answers_no_session() {
+    under_each_making<Facade>([](auto &rig) {
+        rig.host.throws     = 1;
+        void const *session = &rig;
+        rig.calls([&] { session = rig.host.registerSession(peer, rig.stream(0)); });
+        EXPECT_EQ(session, nullptr);
+        EXPECT_EQ(rig.seen(), "sessions tried 1, kept 0; read; resets 0; given back 0 of 0; stream 0 not remembered; nothing thrown");
+        EXPECT_NE(rig.host.registerSession(peer, rig.stream(0)), nullptr);
+        EXPECT_EQ(rig.host.session_count(), 1u);
+    });
+}
+
+/// The first making registers a session for its own stream, whose making goes on, then throws.
+template <template <typename, typename> class Facade>
+void
+a_session_installed_before_the_throw_ends() {
+    under_each_making<Facade>([](auto &rig) {
+        rig.host.throws = 1;
+        rig.host.step   = [&rig](std::uint64_t stream_id) {
+            if (rig.host.tried != 1)
+                return;
+            rig.host.unregisterSession(peer, stream_id); // the hook's: a constructor's is not registered yet
+            EXPECT_NE(rig.host.registerSession(peer, stream_id), nullptr);
+        };
+        rig.data(0, "one line in ");
+        rig.data(0, "two parts\n");
+        rig.drain();
+        EXPECT_EQ(rig.host.told_end, 1) << "the session installed was let go without a word";
+        EXPECT_EQ(rig.seen(), "sessions tried 2, kept 0; read; resets 1 (stream 0, code 1); given back 22 of 22; stream 0 remembered; "
+                              "nothing thrown");
+    });
+}
+
+/// A stream opened out of any drain, whose session's making closes its connection, then throws: the connection's close was
+/// told there, nothing more comes of the stream, and a mark would stay.
+inline void
+a_connection_closed_before_the_throw_leaves_no_mark() {
+    under_each_making<qb::io::async::quic::server>([](auto &rig) {
+        rig.raw->close_like_native = true;
+        rig.host.throws            = 1;
+        rig.host.step              = [&rig](std::uint64_t) {
+            rig.host.close_connection(peer);
+        };
+        void const *session = &rig;
+        rig.calls([&] { session = rig.host.open_bidirectional_stream_session(peer); });
+        EXPECT_EQ(session, nullptr);
+        EXPECT_FALSE(rig.host.__is_ended_stream__(peer, 0)) << "the mark stayed past the connection";
+        EXPECT_EQ(rig.host.session_count(), 0u);
+        EXPECT_EQ(rig.thrown, "");
+    });
+}
+
+/// The same, the making having reset its stream: its whole close was told there.
+template <template <typename, typename> class Facade>
+void
+a_stream_reset_before_the_throw_leaves_no_mark() {
+    under_each_making<Facade>([](auto &rig) {
+        std::uint64_t stream = 0;
+        rig.host.throws      = 1;
+        rig.host.step        = [&](std::uint64_t stream_id) {
+            stream                       = stream_id;
+            rig.raw->reset_reports_close = true;
+            rig.host.reset_stream(peer, stream_id, 5);
+            rig.raw->reset_reports_close = false; // told once, as natively
+        };
+        void const *session = &rig;
+        rig.calls([&] { session = rig.host.open_bidirectional_stream_session(peer); });
+        EXPECT_EQ(session, nullptr);
+        EXPECT_FALSE(rig.host.__is_ended_stream__(peer, stream)) << "the stream closed and its mark stayed";
+        EXPECT_EQ(rig.thrown, "");
+    });
+}
+
+/// What the making of a session ends, and throws nothing.
+enum class ends {
+    stream,
+    connection,
+    endpoint,
+    generation, ///< the endpoint closed, then started again: the session's stream was the other transport's
+    transport   ///< the class's own `fail_transport()`
+};
+/// Where the session is made.
+enum class door {
+    opened,        ///< `open_bidirectional_stream_session()`: the closes are told as they come, under the making
+    registered,    ///< `registerSession()`, so
+    fed,           ///< data a facade of one's own hands in, outside any drain, so
+    fed_in_a_call, ///< the same, under a `call_scope` of the program's
+    started,       ///< the start of a stream, told by a drain: the closes are told once it was handled
+    received       ///< its first data, told by a drain, so
+};
+
+/// A session made for what its making ends: nothing would tell it its end, so it is not registered, nor given. One whose
+/// close is still to be told is served until then, and let go: every close under a drain, and a failed transport's under a
+/// creation hook -- under a constructor, the session is not registered on the transport that failed.
+template <template <typename, typename> class Facade>
+void
+a_session_whose_making_ends_its_stream_is_not_kept() {
+    for (const auto what : {ends::stream, ends::connection, ends::endpoint, ends::generation, ends::transport})
+        for (const auto where : {door::opened, door::registered, door::fed, door::fed_in_a_call, door::started, door::received}) {
+            SCOPED_TRACE("ends " + std::to_string(static_cast<int>(what)) + ", door " + std::to_string(static_cast<int>(where)));
+            under_each_making<Facade>([&](auto &rig) {
+                alive                      = 0;
+                std::uint64_t stream       = 0;
+                rig.raw->close_like_native = true;
+                rig.host.step              = [&](std::uint64_t stream_id) {
+                    stream = stream_id;
+                    if (what == ends::stream) {
+                        rig.raw->reset_reports_close = true;
+                        rig.host.reset_stream(peer, stream_id, 5);
+                        rig.raw->reset_reports_close = false;
+                    } else if (what == ends::connection)
+                        rig.host.close_connection(peer);
+                    else if (what == ends::transport)
+                        rig.host.fail();
+                    else {
+                        rig.host.close();
+                        if (what == ends::generation) {
+                            EXPECT_TRUE(rig.starts());
+                        }
+                    }
+                };
+                bool given = false;
+                rig.calls([&] {
+                    if (where == door::opened)
+                        given = rig.host.open_bidirectional_stream_session(peer) != nullptr;
+                    else if (where == door::registered)
+                        given = rig.host.registerSession(peer, rig.stream(0)) != nullptr;
+                    else if (where == door::fed)
+                        given = rig.host.feed({peer, rig.stream(0), std::string_view{"one line\n"}, false});
+                    else if (where == door::fed_in_a_call) {
+                        qb::io::async::quic::endpoint::call_scope call{rig.host};
+                        given = rig.host.feed({peer, rig.stream(0), std::string_view{"one line\n"}, false});
+                        call.finish();
+                    } else if (where == door::started)
+                        rig.started(0);
+                    else
+                        rig.data(0, "one line\n");
+                });
+                rig.drain();
+                EXPECT_EQ(rig.host.tried, 1);
+                const bool drained = where == door::started || where == door::received;
+                const bool served  = what == ends::transport ? rig.host.at == place::hook : drained && what != ends::generation;
+                const bool asked   = where == door::opened || where == door::registered;
+                EXPECT_EQ(given, served && asked) << "a session no close will ever be told to";
+                EXPECT_EQ(rig.host.session_count(), 0u) << "the session of a stream that ended, or of another transport";
+                EXPECT_EQ(alive, 0);
+                EXPECT_EQ(rig.host.read.size(), served && !asked && where != door::started ? 1u : 0u);
+                EXPECT_FALSE(rig.host.__is_ended_stream__(peer, stream)) << "the mark of a stream already closed";
+                EXPECT_EQ(rig.thrown, "");
+            });
+        }
+}
+
+/// A clear of the program's closes nothing: the session made under it goes on, its stream still to be served.
+template <template <typename, typename> class Facade>
+void
+a_session_whose_constructor_clears_the_registry_is_kept() {
+    const auto run = [](auto &rig) {
+        alive         = 0;
+        rig.host.step = [&rig](std::uint64_t) {
+            rig.host.clearSessions(peer);
+        };
+        EXPECT_NE(rig.host.open_bidirectional_stream_session(peer), nullptr);
+        EXPECT_EQ(rig.host.session_count(), 1u);
+        EXPECT_EQ(alive, 1);
+    };
+    Rig<Facade, false> plain{place::constructor};
+    run(plain);
+    Rig<Facade, true> hooked{place::constructor};
+    run(hooked);
+}
+
+/// The four forms a registry makes a session in.
+enum class form { facade_and_id, facade, id, nothing };
+template <form Form>
+struct FormedRegistry;
+inline int formed = 0, formed_throws = 0;
+
+template <form Form>
+struct FormedSession : public qb::io::async::quic::stream_session<FormedSession<Form>> {
+    FormedSession(FormedRegistry<Form> &, std::uint64_t)
+    requires(Form == form::facade_and_id)
+    {
+        make();
+    }
+    explicit FormedSession(FormedRegistry<Form> &)
+    requires(Form == form::facade)
+    {
+        make();
+    }
+    explicit FormedSession(std::uint64_t)
+    requires(Form == form::id)
+    {
+        make();
+    }
+    FormedSession()
+    requires(Form == form::nothing)
+    {
+        make();
+    }
+    static void
+    make() {
+        ++formed;
+        if (formed_throws-- > 0)
+            throw std::runtime_error("no session for this stream");
+    }
+};
+template <form Form>
+struct FormedRegistry : public qb::io::async::quic::io_handler<FormedRegistry<Form>, FormedSession<Form>> {
+    bool
+    feed(std::uint64_t stream_id) {
+        return this->feed_stream_data({peer, stream_id, std::string_view{"data"}, false});
+    }
+};
+
+template <form Form>
+void
+a_registry_refuses_what_its_constructor_threw_for() {
+    SCOPED_TRACE("form " + std::to_string(static_cast<int>(Form)));
+    formed        = 0;
+    formed_throws = 1;
+    FormedRegistry<Form> registry;
+    bool                 fed = true;
+    EXPECT_NO_THROW(fed = registry.feed(0));
+    EXPECT_FALSE(fed);
+    EXPECT_TRUE(registry.__is_ended_stream__(peer, 0));
+    EXPECT_NO_THROW(static_cast<void>(registry.feed(0)));
+    EXPECT_EQ(formed, 1) << "a second session was made in the middle of the stream";
+    EXPECT_TRUE(registry.feed(4));
+    EXPECT_EQ(registry.session_count(), 1u);
+}
+} // namespace quic_adapter_unmade_test
+
+/**
+ * @test A stream whose session's constructor throws at its first data is refused, once
+ * @brief Huly QB-1382: the stream is reset with code 1 and remembered as ended, what came for it is given back, and what
+ *        comes after makes no second session. The next stream of the same read is served, and nothing leaves the drain:
+ *        what a creation hook that throws does.
+ */
+TEST(QuicAdapterServer, AStreamWhoseSessionsConstructorThrowsIsRefused) {
+    quic_adapter_unmade_test::the_first_data_is_refused<qb::io::async::quic::server>();
+}
+TEST(QuicAdapterConnector, AStreamWhoseSessionsConstructorThrowsIsRefused) {
+    quic_adapter_unmade_test::the_first_data_is_refused<qb::io::async::quic::connector>();
+}
+
+/**
+ * @test A constructor that throws twice in a row refuses what it threw for, and no more
+ * @brief Huly QB-1382: at a stream's start then at its first data -- the start resets nothing, the data does, and what is
+ *        left of the stream makes no third session --, and for two streams, each refused once.
+ */
+TEST(QuicAdapterServer, AConstructorThatThrowsTwiceInARowRefusesEachStreamOnce) {
+    quic_adapter_unmade_test::two_in_a_row_refuse_one_stream<qb::io::async::quic::server>();
+    quic_adapter_unmade_test::two_streams_in_a_row_are_refused<qb::io::async::quic::server>();
+}
+TEST(QuicAdapterConnector, AConstructorThatThrowsTwiceInARowRefusesEachStreamOnce) {
+    quic_adapter_unmade_test::two_in_a_row_refuse_one_stream<qb::io::async::quic::connector>();
+    quic_adapter_unmade_test::two_streams_in_a_row_are_refused<qb::io::async::quic::connector>();
+}
+
+/// @test A constructor that throws at the stream's start alone: its first data makes the session, which reads all of it
+/// (Huly QB-1382)
+TEST(QuicAdapterServer, AStreamWhoseSessionWasNotMadeAtItsStartIsServedFromItsFirstByte) {
+    quic_adapter_unmade_test::the_first_data_tries_again_after_the_start<qb::io::async::quic::server>();
+    quic_adapter_unmade_test::the_first_data_tries_again_after_the_start<qb::io::async::quic::connector>();
+}
+
+/**
+ * @test A stream the application opens whose session's constructor throws is reset, a registration answers no session
+ * @brief Huly QB-1382: `open_*_stream_session()` answers nullptr, its stream reset with code 1, and `registerSession()`
+ *        nullptr, nothing reset nor remembered: as with a creation hook that throws.
+ */
+TEST(QuicAdapterServer, AStreamOpenedWhoseSessionsConstructorThrowsIsNotLeftOpen) {
+    quic_adapter_unmade_test::a_stream_the_program_opens_is_not_left_open<qb::io::async::quic::server>();
+    quic_adapter_unmade_test::a_stream_the_program_opens_is_not_left_open<qb::io::async::quic::connector>();
+    quic_adapter_unmade_test::a_registration_answers_no_session<qb::io::async::quic::server>();
+    quic_adapter_unmade_test::a_registration_answers_no_session<qb::io::async::quic::connector>();
+}
+
+/// @test A session a constructor registered for its own stream before it threw ends with it, told so (Huly QB-1382)
+TEST(QuicAdapterServer, ASessionAConstructorInstalledBeforeItThrewEnds) {
+    quic_adapter_unmade_test::a_session_installed_before_the_throw_ends<qb::io::async::quic::server>();
+    quic_adapter_unmade_test::a_session_installed_before_the_throw_ends<qb::io::async::quic::connector>();
+}
+
+/// @test A stream whose close was told under a constructor that then threw leaves no mark (Huly QB-1382)
+TEST(QuicAdapterServer, AStreamClosedUnderAConstructorThatThrewLeavesNoMark) {
+    quic_adapter_unmade_test::a_connection_closed_before_the_throw_leaves_no_mark();
+    quic_adapter_unmade_test::a_stream_reset_before_the_throw_leaves_no_mark<qb::io::async::quic::server>();
+    quic_adapter_unmade_test::a_stream_reset_before_the_throw_leaves_no_mark<qb::io::async::quic::connector>();
+}
+
+/**
+ * @test A session whose constructor ends its stream, its connection or its endpoint is not registered
+ * @brief Huly QB-1382: outside a drain those closes are told under the constructor, before the session is registered, and
+ *        nothing more would tell it. It is let go and no session is given -- opened, registered or fed --, as one whose
+ *        creation hook does the same. In a drain they come once the session is registered, which ends with them; an
+ *        endpoint closed and started again there names another transport, which this session is not of.
+ */
+TEST(QuicAdapterServer, ASessionWhoseConstructorEndsItsStreamIsNotKept) {
+    quic_adapter_unmade_test::a_session_whose_making_ends_its_stream_is_not_kept<qb::io::async::quic::server>();
+    quic_adapter_unmade_test::a_session_whose_constructor_clears_the_registry_is_kept<qb::io::async::quic::server>();
+}
+TEST(QuicAdapterConnector, ASessionWhoseConstructorEndsItsStreamIsNotKept) {
+    quic_adapter_unmade_test::a_session_whose_making_ends_its_stream_is_not_kept<qb::io::async::quic::connector>();
+    quic_adapter_unmade_test::a_session_whose_constructor_clears_the_registry_is_kept<qb::io::async::quic::connector>();
+}
+
+/// @test A registry on no endpoint, its sessions made in each form it knows, refuses as a facade does (Huly QB-1382)
+TEST(QuicAdapterStream, ASessionsConstructorThatThrowsRefusesItsStreamInEveryForm) {
+    using quic_adapter_unmade_test::form;
+    quic_adapter_unmade_test::a_registry_refuses_what_its_constructor_threw_for<form::facade_and_id>();
+    quic_adapter_unmade_test::a_registry_refuses_what_its_constructor_threw_for<form::facade>();
+    quic_adapter_unmade_test::a_registry_refuses_what_its_constructor_threw_for<form::id>();
+    quic_adapter_unmade_test::a_registry_refuses_what_its_constructor_threw_for<form::nothing>();
+}

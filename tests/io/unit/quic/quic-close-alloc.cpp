@@ -46,6 +46,7 @@
 #include <qb/io/async/quic/io_handler.h>
 #include <qb/io/async/quic/server.h>
 #include <qb/io/async/quic/endpoint.h>
+#include <qb/io/protocol/text.h>
 
 #define QB_TEST_GLOBAL_ALLOCATION_LIVE // live(): the octets the program holds
 #include "qb_test_global_allocation.h" // the twenty global allocation forms, replaced: admit() below fails one
@@ -1388,4 +1389,155 @@ TEST(QuicCloseAlloc, ASessionItsProgramOwnsLetGoWithNoRoomForItsNoticeIsDisposed
     with_no_room->dispose();
     with_room->dispose();
     EXPECT_FALSE(with_room->is_connected());
+}
+
+namespace quic_close_alloc_unmade_test {
+namespace injection          = quic_close_alloc_test::injection;
+constexpr std::uint64_t peer = 42;
+
+class Server;
+
+/// A session that reads lines, counted while it lives.
+class Session : public qb::io::async::quic::client<Session, Server> {
+public:
+    using Protocol         = qb::protocol::text::command<Session>;
+    static inline int made = 0, alive = 0;
+
+    Session(Server &server, std::uint64_t stream_id)
+        : qb::io::async::quic::client<Session, Server>(server, stream_id) {
+        ++made;
+        ++alive;
+    }
+    ~Session() {
+        --alive;
+    }
+    void on(Protocol::message &&line);
+};
+/// A server that arms the allocator's refusal at a datagram: the next event is the first data of a stream.
+class Server : public qb::io::async::quic::server<Server, Session> {
+public:
+    using qb::io::async::quic::server<Server, Session>::server;
+    int                      nth = -1;
+    std::vector<std::string> read;
+
+    void
+    on(qb::io::async::quic::event::datagram const &) {
+        injection::fired     = false;
+        injection::countdown = nth;
+    }
+};
+inline void
+Session::on(Protocol::message &&line) {
+    server().read.emplace_back(line.text);
+}
+
+/// A server over the fake backend, its peer connected. A reset tells no close: what was queued before it still comes.
+struct Rig {
+    qb::io::test::FakeQuicBackend *raw = new qb::io::test::FakeQuicBackend;
+    Server                         server{std::unique_ptr<qb::io::quic::backend>(raw)};
+    bool                           threw = false;
+
+    Rig() {
+        EXPECT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        event(qb::io::quic::backend_event::kind::connected, 0, "");
+        server.poll();
+        raw->reset_reports_close = false;
+        Session::made = Session::alive = 0;
+    }
+    void
+    event(qb::io::quic::backend_event::kind what, std::uint64_t stream_id, std::string_view bytes) {
+        qb::io::quic::backend_event told;
+        told.type          = what;
+        told.connection_id = peer;
+        told.stream_id     = stream_id;
+        for (const char c : bytes)
+            told.payload.push_back(static_cast<std::byte>(c));
+        raw->queued_events.push_back(std::move(told));
+    }
+    template <typename Call>
+    void
+    calls(Call &&call) {
+        try {
+            call();
+        } catch (...) {
+            threw = true;
+        }
+        injection::countdown = -1;
+    }
+};
+
+/// How many allocations the making of a server's first session asks for: the session's, its protocol's, its table's.
+inline int
+asked_by_a_making() {
+    Rig rig;
+    injection::asked = 0;
+    static_cast<void>(rig.server.registerSession(peer, 0));
+    return static_cast<int>(injection::asked);
+}
+} // namespace quic_close_alloc_unmade_test
+
+/**
+ * @test A stream whose session finds no memory is refused, whichever allocation of its making fails
+ * @brief Huly QB-1382: the session's own, one its constructor makes, or its place in the registry -- the table's slots, its
+ *        entry --, the session then made and let go. The stream is reset with code 1 and remembered as ended, what came for
+ *        it is given back, and what comes after makes no second session. The next stream of the same read is served, and
+ *        nothing leaves the drain.
+ */
+TEST(QuicCloseAlloc, AStreamWhoseSessionFindsNoMemoryIsRefused) {
+    using namespace quic_close_alloc_unmade_test;
+    using kind = qb::io::quic::backend_event::kind;
+    if (quic_close_alloc_test::debug_library())
+        GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
+    qb::io::async::init();
+    const int asked = asked_by_a_making();
+    ASSERT_GE(asked, 3) << "the session, the table's slots, its entry";
+    int unmade = 0, unplaced = 0;
+    for (int nth = 0; nth < asked; ++nth) {
+        SCOPED_TRACE("allocation " + std::to_string(nth) + " of " + std::to_string(asked));
+        Rig rig;
+        rig.server.nth = nth;
+        rig.event(kind::datagram, 0, "arm");
+        rig.event(kind::stream_data, 0, "one line in ");
+        rig.event(kind::stream_data, 0, "two parts\n"); // the rest of the same line
+        rig.event(kind::stream_data, 4, "another line\n");
+        rig.calls([&] { rig.server.poll(); });
+        ASSERT_TRUE(injection::fired) << "no allocation was refused: the case proves nothing";
+        ++(Session::made == 1 ? unmade : unplaced); // the second stream's alone, or the first's as well
+        EXPECT_EQ(rig.server.read, std::vector<std::string>{"another line"});
+        EXPECT_FALSE(rig.threw) << "the refusal left the drain";
+        EXPECT_EQ(rig.raw->reset_stream_calls, 1);
+        EXPECT_EQ(rig.raw->reset_stream_id, 0u);
+        EXPECT_EQ(rig.raw->reset_stream_code, 1u);
+        EXPECT_EQ(rig.raw->extended_bytes, 35u) << "what came was not given back";
+        EXPECT_TRUE(rig.server.__is_ended_stream__(peer, 0));
+        EXPECT_EQ(rig.server.session_count(), 1u);
+        EXPECT_EQ(Session::alive, 1) << "a session made and not registered was not let go";
+    }
+    EXPECT_GE(unmade, 1) << "no allocation of the session's was refused";
+    EXPECT_EQ(unplaced, 2) << "the table's slots, then its entry";
+}
+
+/// @test A stream the application opens whose session finds no memory is reset, whichever allocation fails (Huly QB-1382)
+TEST(QuicCloseAlloc, AStreamOpenedWhoseSessionFindsNoMemoryIsNotLeftOpen) {
+    using namespace quic_close_alloc_unmade_test;
+    if (quic_close_alloc_test::debug_library())
+        GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
+    qb::io::async::init();
+    const int asked = asked_by_a_making();
+    for (int nth = 0; nth < asked; ++nth) {
+        SCOPED_TRACE("allocation " + std::to_string(nth) + " of " + std::to_string(asked));
+        Rig rig;
+        rig.raw->reset_reports_close = true;
+        void const *session          = &rig;
+        injection::fired             = false;
+        injection::countdown         = nth;
+        rig.calls([&] { session = rig.server.open_bidirectional_stream_session(peer); });
+        ASSERT_TRUE(injection::fired) << "no allocation was refused: the case proves nothing";
+        EXPECT_EQ(session, nullptr);
+        EXPECT_FALSE(rig.threw);
+        EXPECT_EQ(rig.raw->reset_stream_calls, 1) << "the stream opened stays open, its id known to nobody";
+        EXPECT_FALSE(rig.server.__is_ended_stream__(peer, 0)) << "the stream closed and its mark stayed";
+        EXPECT_EQ(rig.server.session_count(), 0u);
+        EXPECT_EQ(Session::alive, 0) << "a session made and not registered was not let go";
+    }
 }

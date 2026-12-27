@@ -1237,6 +1237,15 @@ policy.
   address refused its watcher or its timer ends the connect with `ENOMEM` (`WSAENOBUFS` on Windows). A `connect()` whose
   start is refused its memory still throws.
 
+- **A QUIC stream whose session cannot be made is refused (Huly QB-1382).** When a stream session's constructor throws,
+  or no memory is left for the session or for its place in the registry, its stream is refused as by an
+  `on(StreamSession&)` that throws: reset with code `1`, remembered as ended, and the bytes received for it given back
+  to the peer's credit. What still comes for the stream makes no second session, and the rest of the batch is
+  delivered. `registerSession()` and `open_*_stream_session()` return `nullptr`, and the stream an `open_*()` call
+  opened is reset. At the start of a stream nothing is reset: its first data tries again. The exception is logged and
+  contained there. A session whose constructor ends its stream, its connection or its endpoint is not kept either:
+  nothing would tell it its end.
+
 - **A core no longer waits for a core that has stopped, nor for seconds for a full mailbox (Huly QB-1370).** What is
   queued for a stopped core whose mailbox is full is now discarded, as `peer_stopped` dead letters. It stayed queued
   until the sender's core shut down: its memory grew with each event sent there, and each pass spent its whole wait on

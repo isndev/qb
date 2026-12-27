@@ -62,7 +62,7 @@ protected:
         handler_type::__tells__();
         const auto epoch = this->transport_epoch();
         if (ev.origin == qb::io::quic::stream_origin::remote)
-            (void) handler_type::ensure_stream_session(ev.connection_id, ev.id);
+            handler_type::__start_session__(ev.connection_id, ev.id);
         if (this->transport_epoch() != epoch) [[unlikely]]
             return; // its creation hook ended the transport: the event is the old connection's (Huly QB-1283)
         if constexpr (requires(Derived &derived, event::stream_started const &event) { derived.on(event); })
