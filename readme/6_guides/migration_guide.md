@@ -815,7 +815,7 @@ Four functions that judge something no longer answer "refused" when they could n
 
 ### 6.4 The modules
 
-Callbacks given by name are copied in the three modules, where some calls kept a reference: `std::ref(cb)` shares yours. A callback whose type cannot be copied, or whose class is polymorphic and not `final`, was kept by reference in 3.3: given by name, it no longer compiles, and the message says what to write, `std::move(cb)` to hand it over or `std::ref(cb)` to share it, alive until it has been called. The rest is in the CHANGELOG of each module, under `Changed`.
+Callbacks given by name are copied in the three modules, where some calls kept a reference: `std::ref(cb)` shares yours. A callback whose type cannot be copied, or whose class is polymorphic and not `final`, was kept by reference in 3.3: given by name, it no longer compiles. `std::ref(cb)` shares it: keep it alive until it has been called. `std::move(cb)` hands over one that only cannot be copied. The message says which of the two fits. The rest is in the CHANGELOG of each module, under `Changed`.
 
 **qbm-pgsql**
 
