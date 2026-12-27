@@ -113,7 +113,7 @@ base supplies the `response` slot and the `AskEvent` correlation id, you add the
 | `qb::ask_operation<E>` | the exchange as an awaitable in the awaiting frame — `co_await` yields `E`; converts to `task<E>` (rvalue) | `request.h:111-189` |
 | `qb::ask<E>` (emplace) | `ask_emplace_operation<E, Args...> ask(ScopedCoroContext ctx, ActorId target, qb::duration timeout, Args... args)` — `E` explicit, the request is constructed in the pipe slot | `request.h:368-372` |
 | `qb::ask_emplace_operation<E, Args...>` | the emplace form's operation — holds the arguments, builds `E` in the slot at `await_suspend()` | `request.h:202-279` |
-| `qb::answer` | `void answer(Actor &self, E &e, Fn &&fn) noexcept(noexcept(e.response = std::forward<Fn>(fn)(e)))` | `request.h:475-482` |
+| `qb::answer` | `void answer(Actor &self, E &e, Fn &&fn) noexcept(noexcept(e.response = std::forward<Fn>(fn)(e)))` | `request.h:488-495` |
 | `qb::deadline` | `struct deadline { std::uint64_t at_ns{0}; }` | `request.h:382-384` |
 | `qb::deadline_at` | `deadline deadline_at(qb::mono_time when) noexcept` (since 3.4) | `request.h:398-402` |
 | `qb::deadline_in` | `deadline deadline_in(ScopedCoroContext ctx, qb::duration dur) noexcept` | `request.h:405-408` |
