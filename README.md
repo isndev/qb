@@ -289,7 +289,7 @@ core with no lookup at all. Every idiom above is a running program in
 
 ## Why qb
 
-- **One address, one decision.** Routing is a 32-bit compare, and the state path is lock-free by
+- **One address, one decision.** Routing is one compare on the core number the id carries, and the state path is lock-free by
   construction, not by discipline: `_alive` is a plain `bool` on purpose
   ([threading model](./readme/2_core_concepts/threading_model.md)).
 - **One loop, two jobs.** I/O is not a subsystem an actor talks to; it is the same crank that
@@ -314,7 +314,7 @@ exists:
 | An event is `memcpy`-relocated and its source destructor never runs, so a payload must be trivially **relocatable**, not merely copyable — and C++20 has no trait for that. | [messaging.md](./readme/4_qb_core/messaging.md) |
 | The reference `push` returns lives until your **handler returns** — across further pushes, since the pipe is segmented and never moves an event — but not across a `co_await` and never in a member. | [buffers.md](./readme/0_foundations/buffers.md) |
 | Blocking the calling thread inside a handler freezes every actor on that core, with no diagnostic. | [async_in_actors.md](./readme/5_core_io_integration/async_in_actors.md) |
-| The runtime allocates in proportion to the square of the core count and never shrinks — about 4.5 MiB at rest on 8 cores, 20–21 MiB once every pipe has carried an event, 1.26 GiB in that state on 64. | [buffers.md](./readme/0_foundations/buffers.md) |
+| The engine uses about 0.8 MiB at rest on 8 cores and 22 MiB on 64 in the Linux measurements. Ring headers and traffic across a full mesh cost memory proportional to the square of the core count. | [buffers.md](./readme/0_foundations/buffers.md) |
 
 ## Measured
 
@@ -373,7 +373,7 @@ framework offers, cited to its source ([docs/FEATURES.md](https://github.com/isn
 the right of reply, under which a correct, idiomatic, faster implementation replaces ours and the
 tables are regenerated even when that makes qb lose ([docs/CHALLENGE.md](https://github.com/isndev/qb-vs-others/blob/main/docs/CHALLENGE.md));
 and each host's session, controls and censuses under `results/<host>/`. qb's own micro-benchmarks,
-49 Google Benchmark binaries under `QB_BUILD_BENCHMARKS` (73 with the three modules'), are described in
+53 Google Benchmark targets under `QB_BUILD_BENCHMARKS` including the optional suites, are described in
 [benchmarks.md](./readme/7_reference/benchmarks.md).
 
 ## Install
@@ -456,7 +456,7 @@ returning ([the engine](./readme/4_qb_core/engine.md)).
   epoll with `epoll_pwait2`, io_uring, a real epoll on Windows through wepoll), published on its own
   under libev's API and held byte-identical with the copy qb embeds.
 - **[qb-examples](https://github.com/isndev/qb-examples)** — about a hundred runnable programs in
-  seven tiers (101 on Linux, 99 on Windows), each with a checked header block and an expected output,
+  seven tiers, each with a checked header block and an expected output,
   run as part of the release gate.
 
 ```cmake
@@ -512,9 +512,9 @@ and an installable build needs the system copy. The complete list is
   then [`06-doing-things-later.cpp`](https://github.com/isndev/qb-examples/blob/main/01-actors/06-doing-things-later.cpp)
   and the [auction house](https://github.com/isndev/qb-examples/tree/main/07-applications/02-auction-house),
   a whole application on the modules.
-- **For coding agents:** [`llms.txt`](./llms.txt) (the index and the five rules that decide whether
+- **For coding agents:** [`llms.txt`](./llms.txt) (the index and the six rules that decide whether
   generated qb code is correct) and [`llms-full.txt`](./llms-full.txt) (the mental model and the
-  deterministic API reference, ~34k tokens), generated from `llm/` and checked in CI. Over MCP with
+  deterministic API reference), generated from `llm/` and checked in CI. Over MCP with
   nothing to host: `{ "mcpServers": { "qb": { "url": "https://gitmcp.io/isndev/qb" } } }`.
 - **Policies:** [INSTALL](./INSTALL.md) · [VERSIONING](./VERSIONING.md) · [CHANGELOG](./CHANGELOG.md)
   · [SECURITY](./SECURITY.md) · [SUPPORT](./SUPPORT.md) · [CONTRIBUTING](./CONTRIBUTING.md)
@@ -525,8 +525,8 @@ Semantic versioning on the public API. `main` is exactly the last release and `d
 one; the version has one source of truth, `QB_FRAMEWORK_VERSION` in
 [`cmake/qbConfig.cmake`](./cmake/qbConfig.cmake), from which every other version string is derived.
 The three modules and the examples ship in lockstep with qb; qev versions on its own. A link-time
-fingerprint refuses five unsafe configuration mismatches: qb version, cache-line size, exception mode,
-coroutine-debug mode and the `jthread` implementation. Feature definitions such as SSL, QUIC and
+fingerprint refuses six unsafe configuration mismatches: qb version, cache-line size, exception mode,
+coroutine-debug mode, the `jthread` implementation and the width of an actor's identity. Feature definitions such as SSL, QUIC and
 compression are propagated separately by CMake targets; they are not fingerprint axes
 ([VERSIONING.md](./VERSIONING.md)).
 
