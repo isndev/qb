@@ -839,10 +839,19 @@ TEST(QuicHandshakeNativeBackend, ThePeersAddressFollowsAMoveOnceItsPathIsValidat
     ASSERT_TRUE(server->peer_endpoint(id).has_value());
     EXPECT_EQ(server->peer_endpoint(id)->to_string(), first.to_string()) << "an address told before its path was validated";
 
-    // It answers: the path is validated, and the address told is the new one.
+    // It answers: the path is validated, and the address told is the new one. A challenge that was lost is made again about a
+    // second later: a client that spoke without a pause until then spent its stream's credit, filled its queue, and that
+    // bound closed the connection.
+    auto       next  = std::chrono::steady_clock::now();
+    const auto speak = [&](std::string_view word) {
+        if (const auto now = std::chrono::steady_clock::now(); now >= next) {
+            client->send_stream_data(0, stream, std::as_bytes(std::span{word}), false);
+            next = now + std::chrono::milliseconds{1};
+        }
+    };
     while (server->peer_endpoint(id) && server->peer_endpoint(id)->to_string() != second.to_string()
            && std::chrono::steady_clock::now() < deadline) {
-        client->send_stream_data(0, stream, std::as_bytes(std::span{"again", 5}), false);
+        speak("again");
         exchange(true);
     }
     ASSERT_TRUE(server->peer_endpoint(id).has_value());
@@ -852,7 +861,7 @@ TEST(QuicHandshakeNativeBackend, ThePeersAddressFollowsAMoveOnceItsPathIsValidat
     seen_as = first;
     while (server->peer_endpoint(id) && server->peer_endpoint(id)->to_string() != first.to_string()
            && std::chrono::steady_clock::now() < deadline) {
-        client->send_stream_data(0, stream, std::as_bytes(std::span{"home", 4}), false);
+        speak("home");
         exchange(true);
     }
     ASSERT_TRUE(server->peer_endpoint(id).has_value());
