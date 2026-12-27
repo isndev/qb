@@ -1690,6 +1690,7 @@ TEST(QuicAdapterConnector, StreamSessionConvenienceOverloadsUseExplicitConnectio
     SessionQuicClient client{make_fake(raw)};
 
     ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->peers = {42}; // the id its connection has
 
     auto *session = client.open_bidirectional_stream_session(42);
     ASSERT_NE(session, nullptr);
@@ -9060,6 +9061,7 @@ TEST_P(QuicStartedByTheProgram, IsOpenedOnByAServerForThePeersItConnectedBefore)
             return false;
         }
     };
+    raw->peers = {5}; // connected by the program, before it gave the backend: the server was told nothing of it
     EXPECT_TRUE(opens(5)) << "a peer the program connected was refused";
     EXPECT_TRUE(opens(0));
     for (const std::uint64_t peer : {7u, 9u})

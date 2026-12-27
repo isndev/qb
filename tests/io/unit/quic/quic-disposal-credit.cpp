@@ -68,6 +68,7 @@ check_credit(Disposal disposal, Reset reset) {
     auto                   &observed   = *backend;
     Client                  client{std::move(backend)};
     ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    observed.peers      = {connection}; // the id its connection has
     auto *const session = client.open_bidirectional_stream_session(connection);
     ASSERT_NE(session, nullptr);
     const auto id     = session->id();

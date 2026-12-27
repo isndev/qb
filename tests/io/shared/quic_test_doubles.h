@@ -213,6 +213,8 @@ public:
     bool                                     throw_on_configure      = false; ///< the next configure() throws, once
     std::vector<qb::io::quic::backend_event> queued_events;
     std::vector<qb::io::quic::packet>        queued_packets;
+    std::vector<std::uint64_t>               peers = with_room(); ///< the connections it holds: told `connected`, or put here by a case
+    std::vector<std::uint64_t> peers_end           = with_room(); ///< those whose close was handed over: held until the next drain of events
 
     void
     configure(qb::io::quic::settings const &config) override {
@@ -227,8 +229,10 @@ public:
         ++start_server_calls;
         if (std::exchange(throw_on_start, false))
             throw std::runtime_error("start boom");
-        start_returned           = true;
-        server_role              = true;
+        start_returned = true;
+        server_role    = true;
+        peers.clear();
+        peers_end.clear();
         last_local               = local;
         last_alpn                = alpn_protocols;
         last_tls                 = tls;
@@ -241,8 +245,10 @@ public:
         ++start_client_calls;
         if (std::exchange(throw_on_start, false))
             throw std::runtime_error("start boom");
-        start_returned           = true;
-        server_role              = false;
+        start_returned = true;
+        server_role    = false;
+        peers.clear();
+        peers_end.clear();
         last_local               = local;
         last_alpn                = alpn_protocols;
         last_tls                 = tls;
@@ -325,7 +331,33 @@ public:
         }
         auto out = std::move(queued_events);
         queued_events.clear();
+        for (const auto ended : peers_end) // as the native listener: gone at the drain after its close's
+            peers.erase(std::remove(peers.begin(), peers.end(), ended), peers.end());
+        peers_end.clear();
+        for (auto const &event : out) {
+            if (event.type == qb::io::quic::backend_event::kind::connected)
+                peers.push_back(event.connection_id);
+            else if (event.type == qb::io::quic::backend_event::kind::connection_closed)
+                peers_end.push_back(event.connection_id);
+        }
         return out;
+    }
+
+    /// Room for the peers of a case, taken as the backend is made: a drain under an allocation sweep asks for no memory of its own.
+    [[nodiscard]] static std::vector<std::uint64_t>
+    with_room() {
+        std::vector<std::uint64_t> room;
+        room.reserve(256);
+        return room;
+    }
+
+    /// Whether it holds the connection an open names, by the native backend's rule: a client's own, which 0 names too, or a peer
+    /// of a server, whose sole one 0 names.
+    [[nodiscard]] bool
+    holds(std::uint64_t connection_id) const noexcept {
+        if (connection_id == 0)
+            return !server_role || peers.size() == 1;
+        return std::find(peers.begin(), peers.end(), connection_id) != peers.end();
     }
 
     std::uint64_t
@@ -335,6 +367,8 @@ public:
 
     std::uint64_t
     open_stream(std::uint64_t connection_id, qb::io::quic::stream_direction direction) override {
+        if (!holds(connection_id))
+            throw std::runtime_error("the fake backend holds no such connection");
         last_open_connection_id = connection_id;
         if (direction == qb::io::quic::stream_direction::bidirectional)
             ++open_bidi_calls;
