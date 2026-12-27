@@ -10385,10 +10385,14 @@ a_deadline_that_does_not_move(clock::duration ahead, bool &held) {
         return;
     ASSERT_TRUE(t::armed_at(ep, first.before, first.after, deadline));
     const auto stale = first.after - turned; // how old the loop's time could be when the timer was first started
+    // A drain that arms reads the clock, then the loop's time, and counts from the second what the first left to the
+    // deadline: the timer is late by what passed in between, anything under load, and no more than the drain took.
+    auto late = first.after - first.before;
 
     for (int again = 0; again < 3; ++again) {
         turn_until_the_clock_moved(); // between two drains the clock moves, and the loop's time with it
-        static_cast<void>(poll(ep));
+        const auto at     = poll(ep);
+        late              = std::max(late, at.after - at.before);
         const auto before = clock::now();
         qb::io::async::run(EVRUN_ONCE | EVRUN_NOWAIT); // the loop's time moves: the timer's remaining time is read from it
         const auto left  = t::armed_delay(ep);
@@ -10399,7 +10403,7 @@ a_deadline_that_does_not_move(clock::duration ahead, bool &held) {
         ASSERT_EQ(fired, 0) << "drain " << again << ": the timer's pass came " << ms(deadline - after) << " ms before its deadline";
         ASSERT_TRUE(left.has_value()) << "a drain that found the deadline where it was left the timer stopped";
         // armed for `deadline`: now + what is left, give or take the loop turn and the first start's stale loop time
-        EXPECT_LE(before + *left, deadline + 2us) << "drain " << again << ": the timer is set later than the deadline";
+        EXPECT_LE(before + *left, deadline + late + 2us) << "drain " << again << ": the timer is set later than the deadline";
         EXPECT_GE(after + *left + stale + 2ms, deadline) << "drain " << again << ": the timer is set earlier than the deadline";
     }
     held = true; // nothing below needs the clock to be before the deadline
