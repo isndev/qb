@@ -777,7 +777,7 @@ TEST(CryptoOpensslErrorQueue, AKeyOperationNamesTheQueuesOldestEntryAndLeavesItE
     forged[0] ^= 0x01;
     forged_pem[0] ^= 0x01;
     rsa_forged[0] ^= 0x01;
-    ec_forged[ec_forged.size() / 2] ^= 0x01;
+    ec_forged.back() ^= 0x01; // of its second integer, always: a changed octet of the encoding is refused with no entry queued
     const unsigned long not_decoded = ERR_PACK(ERR_LIB_OSSL_DECODER, 0, ERR_R_UNSUPPORTED);
     expect_each_names_the_oldest_entry_and_leaves_the_queue_empty({
         {"rsa_sign(), SHA-512 with a 512-bit key",
