@@ -938,6 +938,7 @@ Callbacks given by name are copied in the three modules, where some calls kept a
 - An HTTP/2 connection holds 128 pushed streams at most. At that number `send_push_promise()` answers `PEER_CONCURRENCY_LIMIT_REACHED`: answer some, then promise the rest.
 - The `500` of a handler that threw no longer carries the body it had begun, nor the fields that describe a body.
 - A request whose cookies there is no memory for is answered `503`, where it was served with none.
+- With `trust_forwarded_headers()`, the rate limiter reads one header, `X-Forwarded-For`. 3.3 read `CF-Connecting-IP`, then `True-Client-IP`, before it: behind the network that writes one of them, add `forwarded_header("CF-Connecting-IP")`. Behind several proxies, tell how many: `trusted_hops(2)`. Without `trust_forwarded_headers()` no header is read, over HTTP/3 either, where 3.3 read one. An IPv6 client is counted by its /64: `ipv6_prefix(128)` counts each address.
 
 ## See also
 
