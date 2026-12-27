@@ -64,16 +64,19 @@ namespace refused_growth_test {
 /// less in one allocation.
 constexpr std::size_t PIPE_SIZED = 5000;
 
-thread_local int  left  = 0;     ///< Requests of a pipe's size still to refuse on this thread.
-thread_local int  asked = 0;     ///< Those seen while armed, refused and served.
-thread_local bool armed = false; ///< Whether a `refusing` lives.
+thread_local int  spared = 0;     ///< Requests of a pipe's size to serve before the first one refused on this thread.
+thread_local int  left   = 0;     ///< Those still to refuse after them.
+thread_local int  asked  = 0;     ///< Those seen while armed, refused and served.
+thread_local bool armed  = false; ///< Whether a `refusing` lives.
 
-/// While it lives, the next `count` requests of a pipe's size are refused on this thread, and the later ones served.
+/// While it lives, `count` requests of a pipe's size are refused on this thread, after the first `served` ones; the others are
+/// served.
 struct refusing {
-    explicit refusing(int count) noexcept {
-        left  = count;
-        asked = 0;
-        armed = true;
+    explicit refusing(int count, int served = 0) noexcept {
+        spared = served;
+        left   = count;
+        asked  = 0;
+        armed  = true;
     }
     ~refusing() {
         armed = false;
@@ -88,6 +91,10 @@ qb::test::global_allocation::admit(std::size_t const size) noexcept {
     if (!armed || size < PIPE_SIZED)
         return true;
     ++asked;
+    if (spared != 0) {
+        --spared;
+        return true;
+    }
     if (left == 0)
         return true;
     --left;
@@ -522,43 +529,51 @@ stream_data(std::uint64_t const stream, std::string_view const text) {
 
 // The input of a QUIC session grows under what the backend delivered: the one the system refuses ends as a stream
 // transport's, once; its stream is reset, and every octet that came for it is given back to its peer's window, what its
-// batch still held included. One that grows in the same batch is served (Huly QB-1397).
+// batch still held included. One that grows in the same batch is served, whichever of the two grows first (Huly QB-1397).
 TEST(RefusedStreamGrowth, AQuicSessionWhoseInputIsRefusedEndsAndItsStreamIsReset) {
-    auto        backend = std::make_unique<qb::io::test::FakeQuicBackend>();
-    auto       &wire    = *backend;
-    QuicStreams server{std::move(backend)};
-    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
-    wire.queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "h3", {}});
-    wire.queued_events.push_back(stream_data(0, "one"));
-    server.poll();
-    ASSERT_EQ(server.logs[0].heard, "one;");
-    ASSERT_NE(server.stream_session(5, 0), nullptr);
+    for (int const refused : {1, 2}) {
+        SCOPED_TRACE("growth refused: " + std::to_string(refused) + " of 2");
+        auto        backend = std::make_unique<qb::io::test::FakeQuicBackend>();
+        auto       &wire    = *backend;
+        QuicStreams server{std::move(backend)};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        wire.queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "h3", {}});
+        for (std::uint64_t const stream : {0u, 4u})
+            wire.queued_events.push_back(stream_data(stream, "one"));
+        server.poll();
+        ASSERT_EQ(server.logs[0].heard, "one;");
+        ASSERT_EQ(server.logs[4].heard, "one;");
 
-    wire.queued_events.push_back(stream_data(0, LARGE));
-    wire.queued_events.push_back(stream_data(0, "three"));
-    wire.queued_events.push_back(stream_data(4, LARGE));
-    {
-        refusing const once{1};
-        EXPECT_NO_THROW(server.poll()) << "one stream's refused growth went out of the endpoint's drain";
-        EXPECT_EQ(asked, 2) << "the two sessions did not grow in this batch: the case proves nothing";
+        // Stream 0 grows first.
+        std::uint64_t const ends   = refused == 1 ? 0 : 4;
+        std::uint64_t const served = 4 - ends;
+        for (std::uint64_t const stream : {0u, 4u}) {
+            wire.queued_events.push_back(stream_data(stream, LARGE));
+            wire.queued_events.push_back(stream_data(stream, "three"));
+        }
+        {
+            refusing const once{1, refused - 1};
+            EXPECT_NO_THROW(server.poll()) << "one stream's refused growth went out of the endpoint's drain";
+            EXPECT_EQ(asked, 2) << "the two sessions did not grow in this batch: the case proves nothing";
+        }
+        ended_with_enomem(server.logs[ends]);
+        EXPECT_EQ(server.logs[ends].heard, "one;") << "it was given what follows a hole in its stream";
+        EXPECT_EQ(server.stream_session(5, ends), nullptr);
+        EXPECT_EQ(wire.reset_stream_calls, 1);
+        EXPECT_EQ(wire.reset_stream_id, ends);
+        EXPECT_EQ(server.logs[served].heard, "one;20000;three;");
+        std::uint64_t const came = 2 * (3 + LARGE.size() + 5);
+        EXPECT_EQ(wire.extended_bytes, came) << "octets of a session that ended never given back";
+
+        server.poll(); // the close of the reset stream, and nothing more for its session
+        wire.queued_events.push_back(stream_data(served, "more"));
+        server.poll();
+        EXPECT_EQ(server.logs[ends].ends, 1);
+        EXPECT_EQ(wire.reset_stream_calls, 1);
+        EXPECT_EQ(server.logs[served].heard, "one;20000;three;more;");
+        EXPECT_EQ(server.logs[served].ends, 0);
+        EXPECT_EQ(wire.extended_bytes, came + 4);
     }
-    ended_with_enomem(server.logs[0]);
-    EXPECT_EQ(server.logs[0].heard, "one;") << "it was given what follows a hole in its stream";
-    EXPECT_EQ(server.stream_session(5, 0), nullptr);
-    EXPECT_EQ(wire.reset_stream_calls, 1);
-    EXPECT_EQ(wire.reset_stream_id, 0u);
-    EXPECT_EQ(server.logs[4].heard, "20000;");
-    const std::uint64_t came = 3 + LARGE.size() + 5 + LARGE.size();
-    EXPECT_EQ(wire.extended_bytes, came) << "octets of a session that ended never given back";
-
-    server.poll(); // the close of the reset stream, and nothing more for its session
-    wire.queued_events.push_back(stream_data(4, "more"));
-    server.poll();
-    EXPECT_EQ(server.logs[0].ends, 1);
-    EXPECT_EQ(wire.reset_stream_calls, 1);
-    EXPECT_EQ(server.logs[4].heard, "20000;more;");
-    EXPECT_EQ(server.logs[4].ends, 0);
-    EXPECT_EQ(wire.extended_bytes, came + 4);
 }
 
 // file_to_pipe asks for what is left of the file in one growth: a file is as large as whoever wrote it made it.
