@@ -1695,7 +1695,8 @@ namespace scheduler_lifecycle_test {
  * allocated. A compiler may elide the frame of a task created and destroyed in one function into that function's own
  * frame (clang's CoroElide): clang-cl 22 did, for the recv_for and send_for witnesses, once ~task was small enough to
  * inline -- the reset then destroyed nothing, and the count read one frame short. Created here, out of line, the task
- * leaves the function that called the coroutine, and no compiler can elide its frame.
+ * leaves the function that called the coroutine, and no compiler can elide its frame. The cases that choose where a
+ * frame is built create it here too: elided, it never reached the promise's `operator new` (cl 19.52, Huly QB-1445).
  */
 template <typename Make>
 QB_NOINLINE auto
@@ -3439,9 +3440,14 @@ struct framed_in_place {
 
 /// Records its name when it runs, then ends (at its final suspension: the case destroys it).
 inline framed_in_place
-records_in_place(std::vector<char> *order, char name, unsigned char *) {
+record_in_place(std::vector<char> *order, char name, unsigned char *) {
     order->push_back(name);
     co_return;
+}
+/// The same, its frame at `where` whatever the compiler.
+inline framed_in_place
+records_in_place(std::vector<char> *order, char name, unsigned char *where) {
+    return heap_framed([=] { return record_in_place(order, name, where); });
 }
 
 /// A spawned coroutine that records its name when it starts, parks, and records it again when woken.
@@ -3555,11 +3561,16 @@ struct records_each_resume {
 };
 
 inline records_each_resume
-recorder(unsigned char *, int id, std::vector<int> *order) {
+record_each_resume(unsigned char *, int id, std::vector<int> *order) {
     for (;;) {
         order->push_back(id);
         co_await std::suspend_always{};
     }
+}
+/// The same, its frame at `where` whatever the compiler.
+inline records_each_resume
+recorder(unsigned char *where, int id, std::vector<int> *order) {
+    return heap_framed([=] { return record_each_resume(where, id, order); });
 }
 
 /// The scheduler's forgotten_entries::home(), copied: the case chooses addresses that share a home slot.
