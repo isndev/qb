@@ -21015,6 +21015,54 @@ TEST(QuicAdapterServer, ARefusedStreamThatClosesUnderItsCreditIsNotResetAgain) {
 }
 
 /**
+ * @test A refused stream whose registration's credit throws is reset, and the exception goes on
+ * @brief Huly QB-1382: the open never came to its reset when the backend refused the credit of what a session taken out of the
+ *        stream owed: the stream stayed open, its id known to nobody. It is reset by the rules of the other refusals: not once
+ *        it closed whole as that credit failed, nor on a transport begun since; and a session the credit leaves registered
+ *        keeps its stream. What the reset throws in turn does not take the place of the credit's failure.
+ */
+TEST(QuicAdapterServer, ARefusedStreamWhoseCreditThrowsIsResetAndTheExceptionGoesOn) {
+    namespace t = quic_adapter_mark_test;
+    enum class left { refused, taken_out, closed_whole, restarted, kept };
+    for (const auto how : {left::refused, left::taken_out, left::closed_whole, left::restarted, left::kept})
+        for (const bool reset_throws : {false, true}) {
+            SCOPED_TRACE("left " + std::to_string(static_cast<int>(how)) + (reset_throws ? ", the reset throws too" : ""));
+            t::Owing rig;
+            rig.server.hook = [&rig, how, reset_throws](qb::io::test::DummyQuicStreamSession &made) {
+                if (made.id() == 4) { // told by the drain of the credit that failed
+                    if (how == left::taken_out)
+                        rig.server.unregisterSession(t::peer, 0);
+                    else if (how == left::restarted) {
+                        rig.server.close();
+                        EXPECT_TRUE(rig.server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+                    }
+                    return;
+                }
+                rig.raw->throw_on_next_credit = true;
+                rig.raw->throw_on_next_reset  = reset_throws;
+                if (how == left::closed_whole)
+                    quic_adapter_test::queue_stream_closed(*rig.raw, t::peer, 0, qb::io::quic::stream_close_reason::finished);
+                else if (how == left::taken_out || how == left::restarted)
+                    quic_adapter_test::queue_stream_data(*rig.raw, t::peer, 4, "data");
+                if (how != left::taken_out && how != left::kept)
+                    throw std::runtime_error("the creation hook");
+            };
+            std::string thrown;
+            try {
+                static_cast<void>(rig.server.open_bidirectional_stream_session(t::peer));
+            } catch (std::exception const &e) {
+                thrown = e.what();
+            }
+            EXPECT_EQ(thrown, "the fake backend refused the credit");
+            const bool resets = how == left::refused || how == left::taken_out;
+            EXPECT_EQ(rig.raw->reset_stream_calls, resets ? 1 : 0) << "the refused stream stays open, or one that closed was reset";
+            EXPECT_EQ(rig.raw->reset_stream_code, resets ? 1u : 0u);
+            EXPECT_EQ(rig.server.__is_ended_stream__(t::peer, 0), resets) << "the mark of a stream whose close is still to come";
+            EXPECT_EQ(rig.server.stream_session(t::peer, 0) != nullptr, how == left::kept);
+        }
+}
+
+/**
  * @test A refused stream still open is marked before the registration's credit tells anything more of it
  * @brief Huly QB-1284: another stream refused under that credit, its close told, left the first one unmarked; and what
  *        the batch still held for the first one admitted a second session in the middle of it.

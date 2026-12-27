@@ -3693,7 +3693,8 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// The credit owed on a stream just opened, then what its drain left of the stream. A refusal was marked before it, and
     /// its stream is reset unless it closed whole there (Huly QB-1382). A session the drain took out leaves its stream
     /// refused, marked now; one whose stream closed whole there, or is another session's by now, leaves nothing to mark nor
-    /// to reset. Only qb's own sessions owe: each knows whether its stream is gone (`stream_gone()`).
+    /// to reset. Only qb's own sessions owe: each knows whether its stream is gone (`stream_gone()`). A credit that throws leaves
+    /// the same to do: the stream to be reset is reset here, before the exception goes on past the open that would have.
     template <typename Endpoint>
     [[nodiscard]] QB_NOINLINE QB_COLD static opened
     credit_opened(io_handler &self, std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t owed,
@@ -3701,19 +3702,40 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         const stream_key   key{connection_id, stream_id};
         const kept_session admitted{self, std::move(session)}; // released under a frame
         const making_frame crediting{self, key};               // told the stream's whole close
-        if (here())
-            give_back_through_facade(self, connection_id, stream_id, owed);
-        if (!admitted.shared())
-            return {nullptr, resets && !crediting.forgotten()};
-        if (auto *const registered = admitted.still_registered())
-            return {registered, false};
-        if (stream_gone(*admitted.shared()))
-            return {nullptr, false};
+        const auto         left = [&]() -> opened {
+            if (!admitted.shared())
+                return {nullptr, resets && !crediting.forgotten()};
+            if (auto *const registered = admitted.still_registered())
+                return {registered, false};
+            if (stream_gone(*admitted.shared()))
+                return {nullptr, false};
+            if (here()) {
+                forget_taken_out(self, key, admitted.shared().get()); // as one its creation hook took out: refused, reset here alone
+                mark_ended(self, key, ended_stream::reset);
+            }
+            return {nullptr, true};
+        };
         if (here()) {
-            forget_taken_out(self, key, admitted.shared().get()); // as one its creation hook took out: refused, reset here alone
-            mark_ended(self, key, ended_stream::reset);
+            try {
+                give_back_through_facade(self, connection_id, stream_id, owed);
+            } catch (...) {
+                if (left().resets && here())
+                    reset_as_the_credit_threw_(here.endpoint, key);
+                throw;
+            }
         }
-        return {nullptr, true};
+        return left();
+    }
+    /// The reset of a stream whose credit just threw: that failure is the one that goes on, whatever this one meets.
+    template <typename Endpoint>
+    QB_NOINLINE QB_COLD static void
+    reset_as_the_credit_threw_(Endpoint &ep, stream_key const &key) noexcept {
+        try {
+            ep.reset_stream(key.connection_id, key.stream_id, 1);
+        } catch (...) {
+            qb::io::async::detail::log_handler_exception("the reset of a QUIC stream refused as its credit threw",
+                                                         "the credit's failure goes on; the stream closes with its connection");
+        }
     }
 
     // A hand-over that gives all it gives, then tells what that brought (Huly QB-1284).
