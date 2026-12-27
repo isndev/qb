@@ -692,6 +692,66 @@ jobs:
           echo "programs: ${ran}/${#programs[@]}; lines of qb-core's on the standard output: ${lines}"
           [ "$lines" -gt 0 ] || { echo '::error::no log line of the library reached the standard output'; exit 1; }
 
+  msvc-2022:
+    # Visual Studio 2022's compiler, MSVC 19.4x (Huly QB-1360). The whole suite is built on Windows with Visual Studio
+    # 2026's, by the development superproject: this one refuses code that one takes -- the address of a member that a
+    # using-declaration names again, which stopped every program that included qb's transports -- and warns where that one
+    # does not (C4127, an error under /WX). The two libraries with nothing beside them -- no TLS, no QUIC, no compression --
+    # and the programs that use the headers in the most ways; a warning is an error in all of it.
+    name: windows-msvc2022-cxx20-headers
+    runs-on: windows-2022 # a named image: the last one with this compiler
+    timeout-minutes: 60
+    env:
+      QB_PROGRAMS: >-
+        qb-io-test-unit-abi-header-alone
+        qb-io-test-unit-awaiter-protocol
+        qb-io-test-unit-constructor-names-derived
+        qb-io-test-unit-part-not-public
+        qb-io-test-unit-program-arguments
+        qb-io-test-unit-program-detail
+        qb-io-test-unit-program-names
+        qb-io-test-unit-session-registry
+        qb-io-test-system-handler-throws
+        qb-io-test-system-io-base-not-public
+        qb-io-test-system-program-operations
+        qb-io-test-system-program-registry
+        qb-io-test-system-program-transport-names
+        qb-core-test-unit-actor-header-closure
+        qb-core-test-unit-event-header
+        qb-core-test-unit-program-function-names
+        qb-core-test-unit-program-using-names
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Build the libraries and the programs, and run them
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -version '[17.0,18.0)' -latest -products * -property installationPath
+          if (-not $vs) { throw 'no Visual Studio 2022 on this image' }
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($matches[1])" -Value $matches[2] }
+          }
+          $PSNativeCommandUseErrorActionPreference = $true
+          $build = 'build/msvc2022'
+          cmake -S . -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 `
+            -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl `
+            -DQB_WITH_SSL=OFF -DQB_WITH_QUIC=OFF -DQB_WITH_COMPRESSION=OFF `
+            -DQB_INSTALL=OFF -DQB_BUILD_TESTS=ON -DQB_BUILD_BENCHMARKS=OFF -DQB_BUILD_EXAMPLES=OFF `
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DQB_TESTS_WERROR=ON
+          $compiler = Select-String -Path "$build/CMakeFiles/*/CMakeCXXCompiler.cmake" -Pattern 'CMAKE_CXX_COMPILER_VERSION "(19\.[34]\d\..*)"'
+          if (-not $compiler) { throw 'the compiler is not the one of Visual Studio 2022' }
+          "MSVC $($compiler.Matches[0].Groups[1].Value)"
+          $programs = $env:QB_PROGRAMS -split '\s+' | Where-Object { $_ }
+          cmake --build $build --target qb-io qb-core $programs
+          ctest --test-dir $build --output-on-failure --no-tests=error -R "^($($programs -join '|'))$" --output-junit msvc2022.xml
+          [xml]$run = Get-Content "$build/msvc2022.xml"
+          $passed = @($run.testsuite.testcase | Where-Object status -eq 'run').Count
+          if ($passed -ne $programs.Count) { throw "$passed programs passed, $($programs.Count) are named" }
+
   abi-layout-floors:
     # The layout oracle's floors (tests/core/unit/build-contracts/abi-layout/floors.txt) are MEASURES of this tree, one
     # row a configuration: the command measures every configuration CMake makes here (the standard by SSL by
