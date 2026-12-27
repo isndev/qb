@@ -103,6 +103,9 @@ qb_add_test(MODULE qb-io TIER system NAME ssl-socket-loopback        SOURCES tcp
 qb_add_test(MODULE qb-io TIER system NAME ssl-context-handshake      SOURCES tcp/ssl-context-handshake.cpp      DEPENDS ${PROJECT_NAME} REQUIRES ssl network) # teardown already ordered (every test joins its server before the client socket destructs); its exclusion mirrored ssl-socket-loopback's and lifts with it (2026-08-29, Huly QB-5)
 qb_add_test(MODULE qb-io TIER system NAME ssl-first-connect-errno    SOURCES tcp/ssl-first-connect-errno.cpp    DEPENDS ${PROJECT_NAME} REQUIRES ssl network) # ONE test, alone in its binary: the process's first TLS n_connect must report its errno (Windows: the first SSL_CTX_new cleared WSAGetLastError, so connector::run() read 0 and failed the connect). A single test is the only order --gtest_shuffle cannot change.
 qb_add_test(MODULE qb-io TIER system NAME accept-transient-errors        SOURCES tcp/accept-transient-errors.cpp        DEPENDS ${PROJECT_NAME} REQUIRES network WINDOWS_EXCLUDE) # POSIX-only: setrlimit(RLIMIT_NOFILE)/dup to force EMFILE remap
+# Huly QB-1383: which errors of an accept() end an acceptor, plain or TLS, and what it does until there is a descriptor
+# again. ${CMAKE_DL_LIBS}: its own accept() reaches the system's through dlsym().
+qb_add_test(MODULE qb-io TIER system NAME accept-goes-on             SOURCES tcp/accept-goes-on.cpp             DEPENDS ${PROJECT_NAME} ${CMAKE_DL_LIBS} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME io-handler-broadcast-reentrancy SOURCES tcp/io-handler-broadcast-reentrancy.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 
 # --- udp (socket options / transport datagram / datagram loopback) ---

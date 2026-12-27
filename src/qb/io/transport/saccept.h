@@ -26,6 +26,7 @@
 #ifndef QB_IO_TRANSPORT_SACCEPT_H_
 #define QB_IO_TRANSPORT_SACCEPT_H_
 #include "../tcp/ssl/listener.h"
+#include "accept.h" /* qb::detail::accept_error_of */
 
 namespace qb::io::transport {
 
@@ -42,8 +43,11 @@ namespace qb::io::transport {
  * and `getAccepted()` provides access to the newly established `qb::io::tcp::ssl::socket`.
  */
 class saccept {
-    io::tcp::ssl::listener _io;          /**< SSL TCP listener for accepting secure connections. */
-    io::tcp::ssl::socket   _accepted_io; /**< SSL socket for the most recently accepted secure connection. */
+    io::tcp::ssl::listener _io;                     /**< SSL TCP listener for accepting secure connections. */
+    io::tcp::ssl::socket   _accepted_io;            /**< SSL socket for the most recently accepted secure connection. */
+    bool                   qb_accept_waits = false; /**< The last refused accept may have left its connection in the backlog. */
+    template <typename _Derived, typename _Prot>
+    friend class async::tcp::acceptor;
 
 public:
     /** @brief Indicates that this transport implementation is secure */
@@ -81,10 +85,8 @@ public:
      * native handle of the accepted socket which can be used for
      * further secure communication.
      *
-     * @note **Transient accept errors.** Mirrors `transport::accept::read()`:
-     *       a peer-aborted pending connection (`ECONNABORTED` / `EPROTO`) is
-     *       remapped to `EWOULDBLOCK` so the acceptor retries instead of
-     *       disposing the whole listening server.
+     * @note **An error that is not the listener's.** Told as `EWOULDBLOCK`, as `transport::accept::read()` does, and by the
+     *       same judge (`qb::detail::accept_error_of()`): the acceptor goes on.
      */
     std::size_t
     read() noexcept {
@@ -94,18 +96,10 @@ public:
         // A TLS session refused for a connection accepted returns -1, as in 3.3.0, and tells ECONNABORTED in the thread's
         // error, set after the connection's close (ssl::listener): read there, right after the call
         // that documents it, so that the rule below goes on with the next connection.
-        const int ret = accepted == -1 ? qb::io::socket::get_last_errno() : accepted;
-        if (ret == ECONNABORTED
-#ifdef EPROTO
-            || ret == EPROTO
-#endif
-            // Transient resource exhaustion (fd table / kernel buffers full):
-            // retryable, not a permanent acceptor failure. See accept.h.
-            || ret == EMFILE || ret == ENFILE || ret == ENOMEM
-#ifdef ENOBUFS
-            || ret == ENOBUFS
-#endif
-        )
+        const int  ret   = accepted == -1 ? qb::io::socket::get_last_errno() : accepted;
+        const auto about = qb::detail::accept_error_of(ret);
+        qb_accept_waits  = about == qb::detail::accept_error::refused_for_now;
+        if (about != qb::detail::accept_error::of_the_listener)
             qb::io::socket::set_last_errno(EWOULDBLOCK);
         return static_cast<std::size_t>(-1);
     }

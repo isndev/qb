@@ -1179,6 +1179,14 @@ policy.
   search now starts over when fewer octets are there than it had read, as the JSON protocols do. When you empty the
   input, call `reset()` on the protocol too: the search then starts over however many octets follow.
 
+- **A server goes on accepting after a connection that failed before its accept, on every platform, and rests while
+  descriptors are wanting (Huly QB-1383).** `WSAECONNRESET` and `WSAEMFILE` on Windows, and on Linux `EPERM` and the
+  network errors its accept(2) page says to treat like `EAGAIN` (`ENETDOWN`, `ENOPROTOOPT`, `EHOSTDOWN`, `ENONET`,
+  `EHOSTUNREACH`, `EOPNOTSUPP`, `ENETUNREACH`), no longer end an acceptor, over TCP or TLS. When the system has no
+  descriptor or no memory for a connection, the acceptor accepts again every 100 ms until an accept succeeds, instead of
+  at each pass of its loop. `stop()`, `pause_reading()` and `disconnect()` hold meanwhile. An error of the listening
+  socket still ends the acceptor, which is told it in `on(event::disconnected&&)`.
+
 - **A core no longer waits for a core that has stopped, nor for seconds for a full mailbox (Huly QB-1370).** What is
   queued for a stopped core whose mailbox is full is now discarded, as `peer_stopped` dead letters. It stayed queued
   until the sender's core shut down: its memory grew with each event sent there, and each pass spent its whole wait on

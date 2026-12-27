@@ -17,16 +17,15 @@
  * yields the accepted native handle), the no-pending `(size_t)-1`, and `flush()`/`close()`/`eof()`.
  * It does NOT reach the *transient-error remap* path inside `read()`:
  *
- *     if (ret == ECONNABORTED || ret == EMFILE || ret == ENFILE || ret == ENOMEM || ret == ENOBUFS)
- *         qb::io::socket::set_last_errno(EWOULDBLOCK);   // tell the async accept loop to RETRY
+ *     if (qb::detail::accept_error_of(ret) != qb::detail::accept_error::of_the_listener)
+ *         qb::io::socket::set_last_errno(EWOULDBLOCK);   // tell the async accept loop to go on
  *     return (size_t)-1;
  *
- * That branch is the DoS-hardening heart of the acceptor: a per-process fd-table exhaustion (`EMFILE`)
- * — or a peer that aborted its half-open connection (`ECONNABORTED`) — must be reported to the caller
- * as a RETRYABLE would-block (so the async loop re-arms on the next readiness event) rather than as a
- * hard listener failure that would dispose the whole server. The previous suites only ever saw the
- * native EWOULDBLOCK from an empty non-blocking accept queue, never the *remap* of a real resource
- * error onto EWOULDBLOCK.
+ * A per-process fd-table exhaustion (`EMFILE`) must be reported to the caller as a RETRYABLE would-block
+ * rather than as a failure of the listener, which would dispose the whole server. The previous suites only
+ * ever saw the native EWOULDBLOCK from an empty non-blocking accept queue, never the *remap* of a real
+ * resource error onto EWOULDBLOCK. The errors one by one, on each platform and through a server, with the
+ * rest it takes while descriptors are wanting: accept-goes-on.cpp (Huly QB-1383).
  *
  * We force a genuine `EMFILE` deterministically by clamping this process's `RLIMIT_NOFILE` to the
  * current high-water mark, then presenting the acceptor a *real pending connection* it cannot accept

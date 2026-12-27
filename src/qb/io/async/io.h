@@ -3220,6 +3220,8 @@ private:
                         if (qb::detail::tls_part(detail::component_of(Derived).transport()).read_wants_write())
                             watch_write_for_read();
                     }
+                    if constexpr (detail::is_acceptor<_Derived>)
+                        Derived.qb_accept_refused(); // no descriptor for the connection that waits: it rests (Huly QB-1383)
                     goto dispatched;
                 }
                 goto error;

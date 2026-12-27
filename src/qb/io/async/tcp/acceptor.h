@@ -25,13 +25,44 @@
 #ifndef QB_IO_ASYNC_TCP_ACCEPTOR_H
 #define QB_IO_ASYNC_TCP_ACCEPTOR_H
 
+#include <chrono>
 #include <filesystem>
+#include <memory>
 #ifdef QB_HAS_SSL
 #include "../../tcp/ssl/listener.h"
 #endif
 #include "../../protocol/accept.h"
 #include "../../uri.h"
 #include "../io.h"
+
+namespace qb::io::async::detail {
+
+/// How long an acceptor rests when the system has no descriptor, or no memory, for the connection that waits.
+inline constexpr qb::duration accept_rest_time = std::chrono::milliseconds(100);
+
+/// The timer that ends an acceptor's rest: `Acceptor::qb_accept_again()`, which runs no code of the program's.
+template <typename Acceptor>
+class accept_rest : public base<accept_rest<Acceptor>, event::timer> {
+    friend class listener::RegisteredKernelEvent<event::timer, accept_rest>;
+    Acceptor &_acceptor;
+
+    void
+    on(event::timer const &) noexcept {
+        _acceptor.qb_accept_again();
+    }
+
+public:
+    explicit accept_rest(Acceptor &acceptor)
+        : _acceptor(acceptor) {}
+
+    void
+    begin() noexcept {
+        this->_async_event.stop();
+        this->_async_event.start(qb::detail::to_ev_seconds(accept_rest_time));
+    }
+};
+
+} // namespace qb::io::async::detail
 
 namespace qb::io::async::tcp {
 
@@ -43,6 +74,12 @@ namespace qb::io::async::tcp {
  * in an asynchronous manner. It uses the input class for asynchronous operations
  * and a protocol for accepting and processing incoming connections. When a new
  * connection is accepted, it passes the new socket to the derived class for handling.
+ *
+ * An accept that fails for one connection, or for want of a descriptor or of memory, does not end it; an error of the
+ * listening socket does (`qb::detail::accept_error_of()`). While descriptors or memory are wanting the connection stays in the
+ * backlog (macOS drops it), and the listening socket readable: the acceptor stops watching it for 100 ms, then accepts again,
+ * and serves the connections that waited as soon as one accept succeeds (Huly QB-1383). `stop()`, `pause_reading()` and
+ * `disconnect()` hold during that rest.
  *
  * @tparam _Derived The derived class type (CRTP pattern)
  * @tparam _Prot The protocol class type to use with the acceptor
@@ -60,9 +97,40 @@ class acceptor
     /// again (`detail::registry_lifetime`): a member, reached through `detail::registry_lifetime_access` alone.
     ::qb::io::async::detail::registry_lifetime __lifetime__;
     friend struct ::qb::io::async::detail::registry_lifetime_access;
+    friend class ::qb::io::async::detail::accept_rest<acceptor>;
+    std::unique_ptr<::qb::io::async::detail::accept_rest<acceptor>> __rest__; ///< Made at the first rest: most have none.
     using base_t   = input<acceptor<_Derived, _Prot>>;
     using Protocol = protocol::accept<acceptor, typename _Prot::socket_type>; /**< Protocol type for accepting
                                                                                  connections */
+
+    /// An accept was refused, and the acceptor goes on. Nothing more after one connection's error, or an empty backlog. When the
+    /// connection may still be there, the listening socket is watched no more until the rest ends: it stays readable, and the
+    /// loop would accept in vain at each pass. No memory for the timer: it is watched on, as if there had been no rest.
+    void
+    qb_accept_refused() noexcept {
+        if constexpr (requires { static_cast<qb::detail::accept_listener_t<_Prot> &>(*this).qb_accept_waits; }) {
+            if (static_cast<qb::detail::accept_listener_t<_Prot> &>(*this).qb_accept_waits) [[unlikely]]
+                qb_accept_rest();
+        }
+    }
+    QB_NOINLINE QB_COLD void
+    qb_accept_rest() noexcept {
+        try {
+            if (__rest__.get() == nullptr) // no operator on it: one would look up the arguments of the program's class
+                __rest__ = std::make_unique<::qb::io::async::detail::accept_rest<acceptor>>(*this);
+        } catch (...) {
+            return;
+        }
+        this->_async_event.set(EV_NONE);
+        __rest__->begin();
+    }
+    /// The rest ends: the listening socket is watched again, unless the program stopped the acceptor, suspended its reading or
+    /// started it again meanwhile. A connection that waited is reported at the next pass.
+    void
+    qb_accept_again() noexcept {
+        if (this->_async_event.is_active() && !(this->_async_event.events & EV_READ) && !this->reading_paused())
+            this->_async_event.set(EV_READ);
+    }
 
 public:
     /**

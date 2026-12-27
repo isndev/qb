@@ -466,6 +466,14 @@ template class qb::io::protocol::accept<
         qb::io::async::tcp::server<qb_abi_reach::tcp_server_stub, qb_abi_reach::tcp_session_stub, qb::io::transport::accept>,
         qb::io::transport::accept>,
     qb::io::tcp::socket>;
+template class qb::io::async::detail::accept_rest<qb::io::async::tcp::acceptor<
+    qb::io::async::tcp::server<qb_abi_reach::tcp_server_stub, qb_abi_reach::tcp_session_stub, qb::io::transport::accept>,
+    qb::io::transport::accept>>;
+template class qb::io::async::listener::RegisteredKernelEvent<
+    qb::io::async::event::timer,
+    qb::io::async::detail::accept_rest<qb::io::async::tcp::acceptor<
+        qb::io::async::tcp::server<qb_abi_reach::tcp_server_stub, qb_abi_reach::tcp_session_stub, qb::io::transport::accept>,
+        qb::io::transport::accept>>>;
 template class qb::io::async::listener::RegisteredKernelEvent<qb::io::async::event::io, qb::io::async::io<qb_abi_reach::tcp_session_stub>>;
 template class qb::io::async::listener::RegisteredKernelEvent<
     qb::io::async::event::timer, qb::io::async::with_timeout<qb::io::async::io<qb_abi_reach::tcp_session_stub>::linger_timer>>;
