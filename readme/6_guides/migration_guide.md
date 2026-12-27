@@ -822,7 +822,7 @@ Four functions that judge something no longer answer "refused" when they could n
 
 ### 6.4 The modules
 
-Callbacks given by name are copied in the three modules, where some calls kept a reference: `std::ref(cb)` shares yours. A callback whose type cannot be copied, or whose class is polymorphic and not `final`, was kept by reference in 3.3: given by name, it no longer compiles. `std::ref(cb)` shares it: keep it alive until it has been called. `std::move(cb)` hands over one that only cannot be copied. The message says which of the two fits. The rest is in the CHANGELOG of each module, under `Changed`.
+Callbacks given by name are copied in the three modules, where some calls kept a reference: `std::ref(cb)` shares yours, to be kept alive until its last call. Only calls that already copied in 3.3 still take a name of any class that can be copied. The others refuse, at compile time, a name whose copy may not be the same callback. For a `std::function`, a `mutable` lambda with a capture, another object with a state and a call operator that is not const, or a class that cannot be copied, write `std::move(cb)`, which hands it over, or `std::ref(cb)`. For a polymorphic class that is not `final`, a CRTP base, or a class that shares itself (`std::enable_shared_from_this`), write `std::ref(cb)`. The message says which of the two fits. The rest is in the CHANGELOG of each module, under `Changed`.
 
 **qbm-pgsql**
 
