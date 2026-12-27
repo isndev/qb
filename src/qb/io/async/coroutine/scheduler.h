@@ -333,9 +333,10 @@ struct wake_buffer {
  *          and a pointer chase per lookup — paid once per coroutine resume (`in_flight_`) and
  *          once per suspend (`suspended_coroutines_`). This is a flat power-of-two array with
  *          linear probing on a Fibonacci hash of the address, **backward-shift deletion** (no
- *          tombstones, so a probe never runs past the cluster it started in) and doubling at
- *          50 % load; it never shrinks and allocates only when it doubles. `nullptr` marks an
- *          empty slot, which is why only non-null pointers are stored. Mono-thread.
+ *          tombstones, so a probe never runs past the cluster it started in). It doubles at a
+ *          quarter of its slots up to 8192 of them, at half past that; it never shrinks and
+ *          allocates only when it doubles. `nullptr` marks an empty slot, which is why only
+ *          non-null pointers are stored. Mono-thread.
  */
 class flat_ptr_set {
 public:
@@ -344,7 +345,7 @@ public:
     void
     swap(flat_ptr_set &other) noexcept {
         std::swap(_tab, other._tab);
-        std::swap(_cap, other._cap);
+        std::swap(_room, other._room);
         std::swap(_mask, other._mask);
         std::swap(_shift, other._shift);
         std::swap(_count, other._count);
@@ -389,7 +390,7 @@ public:
     /// One more entry asks for no memory.
     [[nodiscard]] bool
     has_room() const noexcept {
-        return (std::size_t{_count} + 1) * 2 <= _cap;
+        return _count < _room;
     }
 
     /// Make room for `p`, or throw with nothing changed. An entry already there needs none.
@@ -441,7 +442,7 @@ public:
 
     void
     use_reserve(wake_buffer<void *> &spare) noexcept {
-        if (std::size_t{_count} * 2 == _cap && spare.capacity > _cap) {
+        if (_count == _room && spare.capacity > slots()) {
             std::size_t n;
             auto      **next = spare.take(n);
             install(next, n);
@@ -450,14 +451,14 @@ public:
 
     void
     prepare(wake_buffer<void *> &spare, std::size_t bound) const {
-        spare.prepare(_cap, 2 * bound, 32);
-        assert(_cap / 2 >= bound || spare.capacity / 2 >= bound);
+        spare.prepare(slots(), slots_for(bound), 32);
+        assert(_room >= bound || room_of(spare.capacity) >= bound);
     }
 
     void
     clear() noexcept {
         if (_count) {
-            for (std::size_t i = 0; i < _cap; ++i)
+            for (std::size_t i = 0; i <= _mask; ++i)
                 _tab[i] = nullptr;
             _count = 0;
         }
@@ -470,18 +471,33 @@ public:
         // teardown cost a 2048-slot scan per set for nothing (spawn-1000 +5 % on MSVC, Huly QB-985).
         if (!_count)
             return;
-        for (std::size_t i = 0; i < _cap; ++i)
+        for (std::size_t i = 0; i <= _mask; ++i)
             if (_tab[i])
                 f(_tab[i]);
     }
 
 private:
-    static constexpr std::size_t npos = ~std::size_t{0};
+    static constexpr std::size_t npos  = ~std::size_t{0};
+    static constexpr std::size_t small = 8192; ///< the most slots that take a quarter of their number
+
+    [[nodiscard]] static constexpr std::size_t
+    room_of(std::size_t slots) noexcept {
+        return slots <= small ? slots / 4 : slots / 2;
+    }
+    /// The fewest slots, a power of two or more, that take `entries`.
+    [[nodiscard]] static constexpr std::size_t
+    slots_for(std::size_t entries) noexcept {
+        return entries <= room_of(small) ? 4 * entries : std::max(2 * small, 2 * entries);
+    }
+    [[nodiscard]] std::size_t
+    slots() const noexcept {
+        return _tab ? _mask + 1 : 0;
+    }
 
     [[nodiscard]] std::size_t
     home(void *p) const noexcept {
-        // Frames are at least 16-byte aligned: drop the always-zero low bits before mixing.
-        const auto key = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(p)) >> 4;
+        // A pooled frame starts a cache line: its low bits say nothing, and left in they gather regularly spaced frames.
+        const auto key = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(p)) >> 6;
         return static_cast<std::size_t>((key * 0x9E3779B97F4A7C15ull) >> _shift);
     }
 
@@ -500,12 +516,13 @@ private:
 
     QB_NOINLINE bool
     grow(void *p, wake_buffer<void *> *spare) {
-        // At half load a duplicate needs no extra slot and may already be at the bound.
+        // At its bound, a duplicate needs no extra slot.
         if (count(p))
             return false;
-        if (_cap > UINT32_MAX || _cap > ~std::size_t{} / (2 * sizeof(void *)))
+        const std::size_t cap = slots();
+        if (cap > UINT32_MAX || cap > ~std::size_t{} / (2 * sizeof(void *)))
             throw std::bad_alloc{};
-        std::size_t n = _cap ? _cap * 2 : 32;
+        std::size_t n = cap ? cap * 2 : 32;
         void      **next;
         try {
             next = static_cast<void **>(::operator new[](n * sizeof(void *)));
@@ -521,10 +538,10 @@ private:
     void
     install(void **next, std::size_t n) noexcept {
         void **const      old     = _tab;
-        const std::size_t old_cap = _cap;
+        const std::size_t old_cap = slots();
         std::fill_n(next, n, nullptr);
         _tab   = next;
-        _cap   = n;
+        _room  = room_of(n);
         _mask  = n - 1;
         _shift = 64;
         for (std::size_t c = n; c > 1; c >>= 1)
@@ -541,7 +558,7 @@ private:
     }
 
     void        **_tab   = nullptr;
-    std::size_t   _cap   = 0;
+    std::size_t   _room  = 0; ///< the entries its slots take
     std::size_t   _mask  = 0;
     unsigned      _shift = 64;
     std::uint32_t _count = 0; // the admission bound fits in 31 bits
@@ -1814,7 +1831,7 @@ private:
 
         [[nodiscard]] std::size_t
         home(void *p) const noexcept {
-            const auto key = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(p)) >> 4;
+            const auto key = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(p)) >> 6; // as flat_ptr_set::home()
             return static_cast<std::size_t>((key * 0x9E3779B97F4A7C15ull) >> _shift);
         }
 

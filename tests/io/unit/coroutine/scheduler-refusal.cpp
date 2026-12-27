@@ -8,7 +8,9 @@
 #include <chrono>
 #include <coroutine>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <new>
 #include <thread>
@@ -928,6 +930,65 @@ TEST_F(SchedulerRefusal, FirstWakeCanBindWithoutAnAllocation) {
         EXPECT_EQ(coro_scheduler().run_ready(), 1u);
         EXPECT_EQ(ran, 1);
     }).join();
+}
+
+/// The address a frame of 128 bytes would have, `n` blocks into a page the pool cut.
+[[nodiscard]] void *
+framed(std::size_t const n) noexcept {
+    return reinterpret_cast<void *>(std::uintptr_t{0x600000000000} + n * 128);
+}
+
+TEST_F(SchedulerRefusal, APointerTableTakesAQuarterOfItsSlotsThenHalf) {
+    constexpr std::size_t                            last = 8193;
+    std::vector<std::pair<std::size_t, std::size_t>> grown; // the entry that asked for slots, and how many
+    grown.reserve(16);
+    detail::flat_ptr_set set;
+    {
+        refusal none(std::numeric_limits<int>::max()); // counts what is asked for, refuses nothing
+        for (std::size_t n = 1; n <= last; ++n) {
+            requested = 0;
+            ASSERT_TRUE(set.insert(framed(n)));
+            if (requested)
+                grown.emplace_back(n, requested / sizeof(void *));
+        }
+    }
+    const std::vector<std::pair<std::size_t, std::size_t>> expected{{1, 32},      {9, 64},       {17, 128},    {33, 256},
+                                                                    {65, 512},    {129, 1024},   {257, 2048},  {513, 4096},
+                                                                    {1025, 8192}, {2049, 16384}, {8193, 32768}};
+    EXPECT_EQ(grown, expected);
+    for (std::size_t n = 2; n <= last; n += 2)
+        ASSERT_EQ(set.erase(framed(n)), 1u);
+    EXPECT_EQ(set.size(), (last + 1) / 2);
+    for (std::size_t n = 0; n <= last + 1; ++n)
+        ASSERT_EQ(set.count(framed(n)), n <= last ? n % 2 : 0u) << n;
+    std::size_t seen = 0;
+    set.for_each([&seen](void *) { ++seen; });
+    EXPECT_EQ(seen, set.size());
+    set.clear();
+    EXPECT_TRUE(set.empty());
+    EXPECT_EQ(set.count(framed(1)), 0u);
+}
+
+TEST_F(SchedulerRefusal, AReservedPointerTableTakesItsBoundWithoutMemory) {
+    for (const std::size_t bound : {1u, 8u, 9u, 2048u, 2049u, 8192u, 8193u}) {
+        for (const bool ahead : {false, true}) {
+            detail::flat_ptr_set        set;
+            detail::wake_buffer<void *> spare;
+            for (std::size_t n = 1; n < bound; ++n)
+                ASSERT_TRUE(set.insert(framed(n)));
+            set.prepare(spare, bound);
+            {
+                refusal every;
+                if (ahead)
+                    set.use_reserve(spare); // what a wake does before it adds
+                EXPECT_TRUE(set.insert(framed(bound), &spare)) << bound;
+                EXPECT_TRUE(!ahead || denied == 0) << bound;
+            }
+            EXPECT_EQ(set.size(), bound);
+            for (std::size_t n = 1; n <= bound; ++n)
+                ASSERT_EQ(set.count(framed(n)), 1u) << n << " of " << bound;
+        }
+    }
 }
 
 TEST_F(SchedulerRefusal, DuplicateInAFullPointerTableNeedsNoRoom) {

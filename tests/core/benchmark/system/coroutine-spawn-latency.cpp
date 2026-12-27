@@ -54,7 +54,9 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <random>
 #include <thread>
+#include <vector>
 #include <qb/actor.h>
 #include <qb/io/async.h>
 #include <qb/io/async/coroutine.h>
@@ -98,6 +100,21 @@ public:
         co_return true;
     }
 };
+
+// The frame pool's free blocks in another order, as coroutines of many ages leave them: with the same order at each run
+// the processor learns the one sequence of addresses, and a table keyed by them reads faster than a program ever sees.
+void
+mix_frame_pool(std::uint64_t const count) {
+    using pool = qb::io::async::detail::CoroutineFrameAllocator;
+    static std::mt19937_64 dice{42};
+    std::vector<void *>    blocks(2 * count + 8); // a wrapper's frame and its callable's, for each coroutine
+    constexpr std::size_t  frame = 2 * pool::kAlign;
+    for (auto &block : blocks)
+        block = pool::allocate(frame);
+    std::shuffle(blocks.begin(), blocks.end(), dice);
+    for (auto *const block : blocks)
+        pool::deallocate(block, frame);
+}
 
 // Spawns `count` detached coroutines; each delivers one CoroDoneEvent. When `WithSleep`, each parks on
 // a timer first (suspend/resume path); otherwise it completes immediately (raw spawn path). Stops the
@@ -179,6 +196,7 @@ run_bench(benchmark::State &state, qb::duration const delay) {
     for (auto _ : state) {
         state.PauseTiming();
         reset_run();
+        mix_frame_pool(count);
         state.ResumeTiming();
         run_engine<WithSleep>(count, delay, watchdog);
         state.PauseTiming();
