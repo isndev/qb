@@ -1923,7 +1923,8 @@ policy.
   memory to list a peer keeps its events and takes no other from its backend until it can. The DATAGRAMs that its
   connections receive meanwhile now wait within `max_pending_datagram_frames` and `max_pending_datagram_bytes`, the
   bounds of those to send, for each connection: one that comes past a bound is dropped, not counted in
-  `datagrams_received`. All that one read of the endpoint brings, `udp_rx_batch_size` packets, is kept whole.
+  `datagrams_received`. All that one read of the endpoint brings, `udp_rx_batch_size` packets, is kept whole. A bound
+  of 0 is none, and a `udp_rx_batch_size` of 0 lifts both.
 
 - **A QUIC endpoint destroyed from inside one of its own handlers stops the process with a line that says so, where it
   was a use-after-free; `exit()` from a handler still exits (Huly QB-1284).** In 3.3.0 an `on(connection_closed)` that
