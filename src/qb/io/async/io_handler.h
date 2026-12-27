@@ -352,7 +352,7 @@ struct session_registry {
 
         /// The owners are snapshot first -- which runs no code of the program's -- and the mark, whole, is given to the
         /// registry after: its stop is written once.
-        QB_GNU_ALWAYS_INLINE explicit broadcast_pass(session_registry &of)
+        QB_ALWAYS_INLINE explicit broadcast_pass(session_registry &of)
             : registry(&of)
             , first(of.scratch_for_(of._sessions.size()))
             , last(of.snapshot_into_(first))
@@ -371,7 +371,7 @@ struct session_registry {
         }
         broadcast_pass(broadcast_pass const &)            = delete;
         broadcast_pass &operator=(broadcast_pass const &) = delete;
-        QB_GNU_ALWAYS_INLINE ~broadcast_pass() noexcept {
+        QB_ALWAYS_INLINE ~broadcast_pass() noexcept {
             for (owner_t *at = first; at != last; ++at)
                 at->~owner_t(); // the last owner of a session that left: its destructor runs here
             if (mark.stop != last) [[unlikely]]
@@ -618,7 +618,8 @@ struct session_registry {
     /// The owners of the sessions a broadcast sends to, built from `out` on in storage that holds as many as the table
     /// has sessions; returns the end. The walk of a table that is neither listed nor sparse is all a broadcast inlines:
     /// a table of at most 1 024 slots is never sparse, and walked whatever was listed beside it -- the table decides.
-    QB_GNU_ALWAYS_INLINE owner_t *
+    /// Forced in line under MSVC too, with the pass's two ends: cl 19.51 kept this walk and the pass's end two calls.
+    QB_ALWAYS_INLINE owner_t *
     snapshot_into_(owner_t *out) {
         if (_sessions.bucket_count() <= 1024 || (!_listed_kept && !table_sparse_())) [[likely]] {
             for (auto &[key, session] : _sessions)

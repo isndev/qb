@@ -35,8 +35,8 @@ worth freezing, and freezing it whole costs no more than freezing six files.
 
 WHAT IT FORBIDS  (at NAMESPACE scope, in a scanned header)
 ----------------------------------------------------------
-  FUNC-DEF   a function definition that is not a template, not `inline` (nor `QB_MSVC_FORCEINLINE` or
-             `QB_GNU_ALWAYS_INLINE`, which each spell it), not `constexpr`/`consteval`, not `static`,
+  FUNC-DEF   a function definition that is not a template, not `inline` (nor `QB_MSVC_FORCEINLINE`,
+             `QB_GNU_ALWAYS_INLINE` or `QB_ALWAYS_INLINE`, which each spell it), not `constexpr`/`consteval`, not `static`,
              and not in an unnamed namespace (ANON-NS says that one, once).
              Includes an explicit *specialization* -- `template <> void f<int>() {}` is NOT
              implicitly inline and duplicates exactly like a plain function.
@@ -217,7 +217,8 @@ EXPL_INST = re.compile(r"^template\s+(?!<)")
 # compiler: the first `__forceinline` on MSVC's cl and `inline` elsewhere, the second `[[gnu::always_inline]] inline`
 # on GCC and Clang and `inline` elsewhere. Each gives inline linkage at namespace scope (Huly QB-1186, QB-1284).
 # The whole word only: `QB_NOINLINE`, the opposite, spells no inline and leaves a strong symbol.
-SAFE_FUNC = re.compile(r"\b(inline|constexpr|consteval|static|friend|QB_MSVC_FORCEINLINE|QB_GNU_ALWAYS_INLINE)\b")
+# `QB_ALWAYS_INLINE` is the second on GCC and Clang and `__forceinline` on cl (Huly QB-1396).
+SAFE_FUNC = re.compile(r"\b(inline|constexpr|consteval|static|friend|QB_MSVC_FORCEINLINE|QB_GNU_ALWAYS_INLINE|QB_ALWAYS_INLINE)\b")
 SAFE_VAR = re.compile(r"\b(inline|constexpr|const|static|extern|typedef|using|concept)\b")
 NOT_A_DECL = re.compile(r"^(namespace|asm|__asm|static_assert)\b")
 # `operator=` must not read as the `=` of an initialiser, or every out-of-line assignment

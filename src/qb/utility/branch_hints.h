@@ -154,6 +154,21 @@ unlikely(bool expr) noexcept {
 #endif
 
 /**
+ * @brief Inline everywhere, and FORCE it on every compiler -- for a small hot member that plain functions alone call.
+ *
+ * `QB_GNU_ALWAYS_INLINE` forces nothing under MSVC, which refuses `__forceinline` into a coroutine (C4714). Where no
+ * coroutine is the caller cl may keep such a member a call all the same: the two halves of a registry's broadcast
+ * (`session_registry::snapshot_into_()`, `~broadcast_pass()`) were two calls with cl 19.51, 11 instructions of each
+ * broadcast (x64, /O2; Huly QB-1396). A coroutine that broadcasts calls `stream()`, which is not forced: nothing is
+ * refused there. `QB_GNU_ALWAYS_INLINE` on GCC and Clang, `__forceinline` on MSVC.
+ */
+#if defined(_MSC_VER) && !defined(__clang__)
+#define QB_ALWAYS_INLINE __forceinline
+#else
+#define QB_ALWAYS_INLINE QB_GNU_ALWAYS_INLINE
+#endif
+
+/**
  * @def QB_NO_SANITIZE_VPTR
  * @brief On the constructor of a CRTP base that names its derived object and hands the reference on: clang's two checks
  *        of a cast to a derived class, `-fsanitize=vptr` and `-fsanitize=cfi-derived-cast`, leave that function out.
