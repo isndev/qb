@@ -763,6 +763,14 @@ policy.
   reads of `std::uncaught_exceptions()` that tell how the expression ends; in two statements, 1 322 against 1 197, for
   two datagrams. `publish_to()` then `ready_to_write()` reads none of it and costs 823 (Huly QB-1345).
 
+- **An operand that an async UDP object's class has an `operator<<` of its own for is refused past the first of a
+  datagram (Huly QB-1284).** In 3.3.0 `*this << a` gave the object back, so the `b` of `*this << a << b` went to the
+  operator of the class, which takes the object. `*this << a` is the datagram now, and `b` would go into it without a
+  word to that operator: the expression no longer compiles, and the message says what to write. Give the datagram the
+  text that the operator writes. For a type of yours, you may write the operator beside the type, as a template over its
+  stream: `template <class S> S &operator<<(S &, T const &)`. An operand that comes first still goes to the operator of
+  the class.
+
 - **`io_handler::extractSession()` refuses at compile time a session whose member `inactivity_timer_t` names a timer it
   cannot stop (Huly QB-1248).** The registry now stops the inactivity timer of a session it extracts (under Fixed), and
   reads `inactivity_timer_t` first to find it. A public member type of that name that is a `with_timeout`
