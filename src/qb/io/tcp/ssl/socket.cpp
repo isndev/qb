@@ -1452,6 +1452,8 @@ int
 socket::read(void *data, std::size_t size) noexcept {
     if (!_ssl_handle)
         return fail_with_(ENOTCONN);
+    if (!is_open()) [[unlikely]]
+        return fail_with_(qb::io::socket_error_not_a_socket); // closed: the number OpenSSL kept may be another socket's (QB-1424)
     if (size > static_cast<std::size_t>(std::numeric_limits<int>::max()))
         size = static_cast<std::size_t>(std::numeric_limits<int>::max());
     auto ret = handCheck();
@@ -1550,6 +1552,8 @@ int
 socket::write(const void *data, std::size_t size) noexcept {
     if (!_ssl_handle)
         return fail_with_(ENOTCONN);
+    if (!is_open()) [[unlikely]]
+        return fail_with_(qb::io::socket_error_not_a_socket); // as read()'s: the number may be another socket's (QB-1424)
     if (size > static_cast<std::size_t>(std::numeric_limits<int>::max()))
         size = static_cast<std::size_t>(std::numeric_limits<int>::max());
     auto ret = handCheck();

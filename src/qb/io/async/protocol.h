@@ -234,8 +234,9 @@ public:
      *
      * @note **Error Handling:** When a protocol calls `not_ok()`, the I/O component will
      *       detect this during message processing (via `protocol->ok()`) and trigger
-     *       a disconnection with `reason = 2` (Protocol error). The `event::disconnected`
-     *       event will be dispatched to the actor, allowing it to handle the error appropriately.
+     *       a disconnection with `disconnect_reason::protocol_error` (`-1`) -- called outside a handler too, at the next
+     *       event of the component. The `event::disconnected` event will be dispatched to the actor, allowing it to handle
+     *       the error appropriately. An `io<>` that has output queued delivers it first, and then tells `0`.
      *
      * @note **Usage:** Protocols should call `not_ok()` when they encounter:
      *       - Invalid message format that cannot be recovered

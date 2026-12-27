@@ -44,7 +44,7 @@ namespace qb::io::async::event {
  */
 enum class disconnect_reason : int {
     peer_closed       = 0,  /**< Normal shutdown — peer closed or we closed cleanly. */
-    user_initiated    = 1,  /**< Explicit `disconnect()` call from user code. */
+    user_initiated    = 1,  /**< Explicit `disconnect()` call from user code, or a handler that closed its object's transport. */
     protocol_error    = -1, /**< Protocol marked itself `not_ok()`. A datagram its protocol refuses ends no datagram object. */
     message_too_large = -2, /**< DoS guard: incoming message exceeded `max_message_size()`. A datagram object drops that one. */
     buffer_overflow   = -3, /**< DoS guard: read/write buffer exceeded configured max size. */
@@ -93,8 +93,9 @@ enum class disconnect_reason : int {
  */
 struct disconnected {
     int reason = 0; /**< Reason code for the disconnection. Common values:
-                     * - `0`: Normal shutdown (peer closed connection or graceful disconnect)
-                     * - `1`: User-initiated disconnect (default when calling `disconnect()`)
+                     * - `0`: Normal shutdown (peer closed connection or graceful disconnect: `close_after_deliver()`)
+                     * - `1`: User-initiated disconnect (default when calling `disconnect()`; what a handler that closed the
+                     *   transport of its object itself ends it with, since 3.4, Huly QB-1424)
                      * - `> 0`: Reserved for application-specific use (e.g., `qbm-http` uses 0-5 for its
                      *   `DisconnectedReason` enum)
                      * - `-1`: Protocol error (`not_ok()`, or no protocol left, and no reason given) - automatic from `qb-io`

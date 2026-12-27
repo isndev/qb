@@ -377,9 +377,9 @@ The read inside `read_all()` is a **blocking** `sys::file::read`, and a size *de
 | Code | Named constant | Set by |
 |---|---|---|
 | `0` | `peer_closed` | normal shutdown — peer closed, or the local side closed cleanly |
-| `1` | `user_initiated` | `disconnect()` from application code — including `disconnect(0)`, which is remapped (`src/qb/io/async/io.h:2940`) |
+| `1` | `user_initiated` | a handler that closed the transport of its own object (since 3.4, Huly QB-1424); `disconnect()` from application code — including `disconnect(0)`, which is remapped (`src/qb/io/async/io.h:2940`) |
 | `> 1` | *(application-defined)* | your code (`qbm-http` uses this range) |
-| `-1` | `protocol_error` | the protocol marked itself `not_ok()` -- a datagram object drops the datagram its protocol refuses, and goes on |
+| `-1` | `protocol_error` | the protocol marked itself `not_ok()`, in a handler or outside one, or there is none left -- a datagram object drops the datagram its protocol refuses, and goes on |
 | `-2` | `message_too_large` | `getMessageSize()` reported more than `max_message_size()`, or more than the bytes actually buffered -- a datagram object drops that datagram, and goes on |
 | `-3` | `buffer_overflow` | a read or write buffer would exceed its configured cap |
 | `-4` | `handler_error` | an exception escaped one of the connection's handlers that qb-io dispatched (`on(message)` through its protocol, `on(pending_read)`, `on(eof)`, `on(pending_write)`, `on(eos)`, its own `with_timeout` timer, its server's `on(Session&)` hook) -- logged at WARN with its `what()`, the connection ended as by a `disconnect()` with this reason; it terminated the process before Huly QB-1283. A datagram object is not ended: it drops that datagram |

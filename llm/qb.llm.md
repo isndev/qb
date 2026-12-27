@@ -1282,6 +1282,12 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   is unread and the close resets whatever it does; and it is not destroyed while connected -- `disconnect()`, then a
   loop pass, which hands the descriptor to the loop, before the object dies.
   _(teardown.h:292, :441-446, :342-346, :310-315; io.h:4632-4636, :6849; ssl/socket.cpp:1373-1412, :1417-1427)_
+- **A handler that closes its object's transport ends the object** (since 3.4, Huly QB-1424). `close()` or
+  `transport().close()` in `on(message)`, `on(pending_read)`, `on(eof)`, `on(pending_write)`, `on(eos)` or the
+  `with_timeout` timer: `on(event::disconnected&&)` once as the handler returns, reason `user_initiated`, no error; what
+  was queued is dropped. Prefer `disconnect()`, which closes after the peer. `stop()` first lets the transport go in
+  silence; a handler that connects again calls `start()`. From anywhere else -- an actor's event, another object's
+  handler -- closing the transport tells the object nothing: call `disconnect()`.
 - **A server's session that ends its own connection (`disconnect()`, a framing error) is released at once and closed
   after its peer too** (Huly QB-1270): disposed at the next dispatch, its watcher stopped (a disposed session somebody still holds — `server.session(id)`
   — is no longer dispatched on every pass), and, when everything it had queued was written, its descriptor given to

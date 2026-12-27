@@ -1203,6 +1203,15 @@ policy.
 
 ### Fixed
 
+- **A handler that closes its object's transport ends the object (Huly QB-1424).** `close()` or `transport().close()`,
+  called in a handler of a message, of the connection's other events or of its `with_timeout` timer, ends the object
+  when that handler returns: `on(disconnected)` once, with `user_initiated` unless a `disconnect()` gave another
+  reason, and a session goes back to its server. Nothing more is read or written: the descriptor's number may be
+  another object's by then. On Windows too, that object is served. A closed TLS socket refuses to read and write. An
+  object the handler stopped is told nothing, and one it connected and started again goes on. A transport closed from
+  elsewhere tells its object nothing: call `disconnect()`. `not_ok()` and `clear_protocols()` called outside a handler
+  tell `protocol_error` on `io<>` as on `input<>`, and `close_after_deliver()` with nothing queued tells 0.
+
 - **A JSON datagram that cannot be decoded is dropped, and the UDP object goes on (Huly QB-1423).**
   `qb::protocol::json` and `json_packed` refuse a message that is framed and does not decode. On a datagram transport
   such a refusal now concerns its sender alone, as one made in `getMessageSize()` does: what is left of the datagram

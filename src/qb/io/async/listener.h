@@ -693,6 +693,21 @@ private:
                 return std::addressof(static_cast<RegisteredKernelEvent<_Event, _Actor> const *>(cur)->_actor) == std::addressof(actor);
         return false;
     }
+    /// An object whose timer `wrapper` is of is being destroyed: every dispatch of that timer under way is told so. Asked by
+    /// `with_timeout`, for an io object alone; outside a dispatch it is one test.
+    void
+    _dispatched_object_ends(IRegisteredKernelEvent const *wrapper) noexcept {
+        for (auto *node = _dispatch_top; node != nullptr; node = node->prev)
+            if (node->iface == wrapper)
+                node->iface = nullptr;
+    }
+    /// Whether the object of the innermost dispatch under way has not been destroyed in it: what a timer's handler that
+    /// returned is asked before anything of its object is read (Huly QB-1424). For an object that calls
+    /// `_dispatched_object_ends()` as it ends; unlike `_dispatching_for()`, no list is walked.
+    [[nodiscard]] bool
+    _dispatched_object_lives() const noexcept {
+        return _dispatch_top != nullptr && _dispatch_top->iface != nullptr;
+    }
     template <typename>
     friend class with_timeout;
 

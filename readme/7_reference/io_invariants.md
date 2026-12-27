@@ -268,8 +268,8 @@ registry, or as a member — never relocate them.
   | Constant | Value | Meaning |
   | --- | --- | --- |
   | `peer_closed` | `0` | Normal shutdown — peer closed, or the local side closed cleanly. Generated automatically on kernel EOF. |
-  | `user_initiated` | `1` | Explicit `disconnect()` from user code. |
-  | `protocol_error` | `-1` | Protocol marked itself `not_ok()`. A datagram object drops the datagram its protocol refuses and goes on. |
+  | `user_initiated` | `1` | Explicit `disconnect()` from user code, or a handler that closed its object's transport itself. |
+  | `protocol_error` | `-1` | Protocol marked itself `not_ok()`, in a handler or outside one, or none is left. A datagram object drops the datagram its protocol refuses and goes on. |
   | `message_too_large` | `-2` | DoS guard: message exceeded `max_message_size()`. A datagram object drops that datagram and goes on. |
   | `buffer_overflow` | `-3` | DoS guard: read or write buffer exceeded the configured cap. |
   | `handler_error` | `-4` | An exception escaped one of the connection's handlers that qb-io dispatched -- `on(message)` through its protocol, `on(pending_read)`, `on(eof)`, `on(pending_write)`, `on(eos)`, its own `with_timeout` timer --, or its server's `on(Session&)` hook; logged with its `what()`, the connection ended as by a `disconnect()` with this reason (Huly QB-1283). A datagram object is not ended: it drops that datagram. |
@@ -281,6 +281,13 @@ registry, or as a member — never relocate them.
   `_reason == 0` is the sentinel for "no disconnect pending"; the `peer_closed`
   (`0`) code is generated automatically on kernel EOF
   (`src/qb/io/async/io.h:2940`).
+- A handler of an object that closes its transport, by `close()` or
+  `transport().close()`, ends the object as it returns (since 3.4, Huly QB-1424):
+  `user_initiated`, or the reason a `disconnect()` gave. Nothing more is read or
+  written, and no other handler is called before `on(event::disconnected)`: the
+  number of the descriptor may be another object's already. An object that
+  handler stopped, or connected and started again, does not end. Closed from
+  elsewhere, the transport tells its object nothing: `disconnect()` does.
 - `dispose()` is **idempotent** — guarded by `_is_disposed`, it runs once
   (`src/qb/io/async/io.h:3471-3474`). It fires `on(event::disconnected)` if the
   derived class implements it; for a server-owned object it then stops the

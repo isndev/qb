@@ -5604,6 +5604,20 @@ ev_io_start(EV_P_ ev_io *w) EV_NOEXCEPT {
     ev_start(EV_A_(W) w, 1);
     iocnt += !io_is_loop_own(EV_A_ w); /* the loop's own watchers are not pollable fds to the embedder */
     array_needsize(ANFD, anfds, anfdmax, fd + 1, array_needsize_zerofill);
+#if defined(_WIN32) && EV_USE_EPOLL
+    /* qev (qb Huly QB-1424): the watchers this fd already has may be of a socket closed under them, whose handle the
+     * system has given to the one started here: the registry knows both by the same int. wepoll still holds the closed
+     * socket's registration: an ADD for the new one was judged unchanged, a MOD was made on it, and it went away with the
+     * poll of the closed socket -- no event, ever. So it is removed here, and the next fd_reify ADDs this socket, for the
+     * watchers of the fd together. Costs one call where a second watcher starts on a socket, nothing to any other. */
+    if (ecb_expect_false(anfds[fd].head != 0) && (w->events & EV__IOFDSET) && backend == EVBACKEND_EPOLL) {
+        struct epoll_event ev;
+        memset(&ev, 0, sizeof ev);
+        epoll_ctl((HANDLE) (void *) backend_fd, EPOLL_CTL_DEL, w->handle ? (SOCKET) w->handle : EV_FD_TO_WIN32_HANDLE(fd), &ev);
+        anfds[fd].events = 0;
+        anfds[fd].emask  = 0;
+    }
+#endif
     wlist_add(&anfds[fd].head, (WL) w);
 
     /* common bug, apparently */

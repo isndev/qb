@@ -336,8 +336,8 @@ The `reason` field is an `int`, kept ABI-compatible with raw error codes. The fr
 | Reason | `disconnect_reason` | Value | Cause |
 |---|---|---|---|
 | Peer closed / clean shutdown | `peer_closed` | `0` | Normal shutdown — peer closed, or you closed cleanly. |
-| User-initiated | `user_initiated` | `1` | Explicit `disconnect()` from your code (the default `disconnect()` argument). |
-| Protocol error | `protocol_error` | `-1` | The protocol marked itself `not_ok()`. A datagram object drops the datagram its protocol refuses and goes on. |
+| User-initiated | `user_initiated` | `1` | Explicit `disconnect()` from your code (the default `disconnect()` argument), or a handler that closed its object's transport itself (since 3.4, Huly QB-1424). |
+| Protocol error | `protocol_error` | `-1` | The protocol marked itself `not_ok()`, in a handler or outside one, or there is none left. A datagram object drops the datagram its protocol refuses and goes on. |
 | Message too large | `message_too_large` | `-2` | DoS guard: an incoming message exceeded `max_message_size()`. A datagram object drops that datagram and goes on. |
 | Buffer overflow | `buffer_overflow` | `-3` | DoS guard: a read/write buffer exceeded its configured maximum. |
 | Handler error | `handler_error` | `-4` | An exception escaped one of the connection's handlers that qb-io dispatched; logged with its `what()`, the connection ended as by a `disconnect()` with this reason (Huly QB-1283). A datagram object is not ended: it drops that datagram. |
