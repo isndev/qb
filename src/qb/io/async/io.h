@@ -711,6 +711,12 @@ struct output_access {
         -> decltype(datagram_transport(component).passes_the_cap(more, max_write)) {
         return datagram_transport(component).passes_the_cap(more, max_write);
     }
+    /// One more datagram read and dropped (`dropped_reads()`): the object's protocol refused it.
+    template <typename T>
+    static auto
+    count_dropped_read(T &component) noexcept -> decltype(static_cast<void>(++datagram_transport(component)._dropped_reads)) {
+        ++datagram_transport(component)._dropped_reads;
+    }
     /// Where the datagram under construction lies in the queue: what the builder compares with the place
     /// its last take went to.
     template <typename T>
@@ -799,6 +805,22 @@ cut_datagram_under_construction(Component &component) noexcept {
         output_access::cut(component);
     else
         static_cast<void>(component);
+}
+
+/**
+ * @brief A datagram object's protocol refused the datagram it was handed (Huly QB-1381) -- a header that announces
+ *        nothing, a frame past `max_message_size()` or longer than what is pending --: the datagram is its sender's alone,
+ *        and the object serves every peer. What is left of it is dropped with the protocol's partial state, the drop is
+ *        counted (`transport::udp::dropped_reads()`), and the protocol frames the next one. The messages it held before
+ *        the refusal were handed over, and what their handlers queued leaves.
+ */
+template <typename Component>
+QB_NOINLINE QB_COLD void
+drop_refused_datagram(Component &component, IProtocol &protocol) noexcept {
+    class_operations::reset_input(component);
+    datagram_refusal::forget(protocol);
+    if constexpr (built_on_the_datagram_transport<Component>)
+        output_access::count_dropped_read(component);
 }
 
 /**
@@ -3023,6 +3045,10 @@ private:
             // the handler, it leaves nothing of the old protocol to read after it.
             auto *const protocol              = this->_protocol;
             const auto  frame_exceeds_pending = [&]() noexcept {
+                if constexpr (detail::resets_input_per_read<_Derived>) {
+                    if (!protocol->ok())
+                        return true; // the framer refused the datagram, whatever size it answered with (Huly QB-1381)
+                }
                 if (!protocol->should_flush()) {
                     to_flush = __nothing__;
                     return false;
@@ -3038,11 +3064,15 @@ private:
             };
             // Security check: prevent DoS via oversized messages.
             if (unlikely(ret > _max_message_size || frame_exceeds_pending())) {
-                this->_protocol->not_ok();
-                _system_error = 0;
-                _reason       = -2; // Message too large (DoS protection)
-                _on_message   = false;
-                return false;
+                if constexpr (detail::resets_input_per_read<_Derived>)
+                    return __refused_datagram__();
+                else {
+                    this->_protocol->not_ok();
+                    _system_error = 0;
+                    _reason       = -2; // Message too large (DoS protection)
+                    _on_message   = false;
+                    return false;
+                }
             }
             protocol->onMessage(ret);
             if constexpr (detail::is_acceptor<_Derived>) {
@@ -3065,7 +3095,21 @@ private:
         // event that a silent peer never sends (Huly QB-293). One predicted branch per read event.
         if (likely(this->_protocol->ok()))
             return true;
+        if constexpr (detail::resets_input_per_read<_Derived>) {
+            // The framer's own refusal, here alone: the protocol was usable when it was asked, and no handler has run since.
+            if (!_reason && this->_protocol != no_protocol())
+                return __refused_datagram__();
+        }
         return __end_pass__(__nothing__);
+    }
+
+    /// The protocol refused the datagram: dropped, and the pass goes on to its end (`detail::drop_refused_datagram()`).
+    /// @return What `process_messages()` returns.
+    bool
+    __refused_datagram__() noexcept {
+        detail::drop_refused_datagram(Derived, *this->_protocol);
+        _on_message = false;
+        return true;
     }
 
     /// Flushes the message whose handler returned, `to_flush` octets, or nothing. A program's own `flush()` is called for a
@@ -6140,6 +6184,10 @@ private:
             // the handler, it leaves nothing of the old protocol to read after it.
             auto *const protocol              = this->_protocol;
             const auto  frame_exceeds_pending = [&]() noexcept {
+                if constexpr (detail::resets_input_per_read<_Derived>) {
+                    if (!protocol->ok())
+                        return true; // the framer refused the datagram, whatever size it answered with (Huly QB-1381)
+                }
                 if (!protocol->should_flush()) {
                     to_flush = __nothing__;
                     return false;
@@ -6155,11 +6203,15 @@ private:
             };
             // Security check: prevent DoS via oversized messages, before asking the transport how many bytes are available.
             if (unlikely(ret > _max_message_size || frame_exceeds_pending())) {
-                this->_protocol->not_ok();
-                _system_error = 0;
-                _reason       = -2; // Message too large (DoS protection)
-                _on_message   = false;
-                return false;
+                if constexpr (detail::resets_input_per_read<_Derived>)
+                    return __refused_datagram__();
+                else {
+                    this->_protocol->not_ok();
+                    _system_error = 0;
+                    _reason       = -2; // Message too large (DoS protection)
+                    _on_message   = false;
+                    return false;
+                }
             }
             if constexpr (detail::destructible_object<_Derived>) {
                 // An object its handlers may destroy (`destructible_in_handlers`): its frame's mark, read before the
@@ -6187,7 +6239,21 @@ private:
         // already published for earlier messages is delivered first, as for close_after_deliver().
         if (likely(this->_protocol->ok()))
             return true;
+        if constexpr (detail::resets_input_per_read<_Derived>) {
+            // The framer's own refusal, here alone: the protocol was usable when it was asked, and no handler has run since.
+            if (!_reason && this->_protocol != no_protocol())
+                return __refused_datagram__();
+        }
         return __end_pass__(__nothing__);
+    }
+
+    /// The protocol refused the datagram: dropped, and the pass goes on to its end (`detail::drop_refused_datagram()`).
+    /// @return What `process_messages()` returns.
+    bool
+    __refused_datagram__() noexcept {
+        detail::drop_refused_datagram(Derived, *this->_protocol);
+        _on_message = false;
+        return true;
     }
 
     /// Flushes the message whose handler returned, `to_flush` octets, or nothing. A program's own `flush()` is called for a

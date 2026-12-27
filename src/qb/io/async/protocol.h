@@ -67,6 +67,8 @@ struct framed_input_fn {
     }
 };
 inline constexpr framed_input_fn framed_input{};
+
+struct datagram_refusal;
 } // namespace detail
 
 /**
@@ -79,6 +81,7 @@ inline constexpr framed_input_fn framed_input{};
  * and processing.
  */
 class IProtocol {
+    friend struct detail::datagram_refusal; // makes the protocol of a datagram object usable again past a datagram it refused
     bool _status = true; /**< Protocol status flag. `true` if the protocol is in a valid operational state, `false` otherwise (e.g., after a
                             parsing error). */
     bool _should_flush = true; /**< Flag indicating whether the protocol should flush the input buffer after processing a message. */
@@ -119,7 +122,8 @@ public:
      *
      *         Returning a value that exceeds the I/O component's configured
      *         `max_message_size()` is treated as a protocol error (the framework
-     *         will disconnect with `disconnect_reason::message_too_large`).
+     *         will disconnect with `disconnect_reason::message_too_large`; a datagram
+     *         component drops that datagram, below).
      *
      * @note **Inspection Only:** This method should not consume data from the buffer; it only inspects it.
      *       The actual consumption happens when `onMessage()` is called with the returned size.
@@ -139,6 +143,11 @@ public:
      *       to prevent DoS attacks. If a protocol returns a size exceeding this limit, the I/O component
      *       will automatically mark the protocol as `not_ok()` and trigger disconnection with
      *       `disconnect_reason::message_too_large` (`-2`).
+     *
+     * @note **Datagrams** (Huly QB-1381): a component on a datagram transport serves every peer on one socket. A datagram
+     *       refused here -- `not_ok()`, whatever size is answered, or a size past `max_message_size()` or past what is
+     *       pending -- is dropped from there and counted (`transport::udp::dropped_reads()`), the protocol is `reset()`
+     *       and `ok()` again, and the next datagram is served.
      */
     virtual std::size_t getMessageSize() noexcept = 0;
 
@@ -228,7 +237,8 @@ public:
      *
      * @note **Recovery:** Once `not_ok()` is called, the protocol cannot be recovered.
      *       The I/O component will initiate disconnection. If recovery is needed,
-     *       a new protocol instance should be created via `switch_protocol()`.
+     *       a new protocol instance should be created via `switch_protocol()`. Called in `getMessageSize()` on a
+     *       datagram component, it refuses that datagram alone (`getMessageSize()`).
      *
      * @note **Virtual (Null-Object):** `virtual` so the shared `NoProtocol` sentinel can override it
      *       as a no-op — a null protocol has nothing to invalidate, and the process-wide sentinel must
@@ -328,6 +338,16 @@ no_protocol() noexcept {
 }
 
 namespace detail {
+/// A protocol that refused one datagram takes the next one (Huly QB-1381): `ok()` again, its partial state cleared. For the
+/// async layer alone, and for a protocol of the object's own: the shared `NoProtocol` is no one's to change.
+struct datagram_refusal {
+    static void
+    forget(IProtocol &protocol) noexcept {
+        protocol.reset();
+        protocol._status = true;
+    }
+};
+
 /// Befriended by a protocol whose component names no `base_io_t` it may read: no one.
 struct no_protocol_friend;
 } // namespace detail

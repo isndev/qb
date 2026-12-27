@@ -269,8 +269,8 @@ registry, or as a member — never relocate them.
   | --- | --- | --- |
   | `peer_closed` | `0` | Normal shutdown — peer closed, or the local side closed cleanly. Generated automatically on kernel EOF. |
   | `user_initiated` | `1` | Explicit `disconnect()` from user code. |
-  | `protocol_error` | `-1` | Protocol marked itself `not_ok()`. |
-  | `message_too_large` | `-2` | DoS guard: message exceeded `max_message_size()`. |
+  | `protocol_error` | `-1` | Protocol marked itself `not_ok()`. A datagram object drops the datagram its framer refuses and goes on. |
+  | `message_too_large` | `-2` | DoS guard: message exceeded `max_message_size()`. A datagram object drops that datagram and goes on. |
   | `buffer_overflow` | `-3` | DoS guard: read or write buffer exceeded the configured cap. |
   | `handler_error` | `-4` | An exception escaped one of the connection's handlers that qb-io dispatched -- `on(message)` through its protocol, `on(pending_read)`, `on(eof)`, `on(pending_write)`, `on(eos)`, its own `with_timeout` timer --, or its server's `on(Session&)` hook; logged with its `what()`, the connection ended as by a `disconnect()` with this reason (Huly QB-1283). A datagram object is not ended: it drops that datagram. |
 
@@ -653,7 +653,7 @@ peer's memory footprint (`src/qb/io/config.h:174-175`, `:250-251`, `:264-265`):
 
 | Constant | Default | Enforced by |
 | --- | --- | --- |
-| `QB_MAX_MESSAGE_SIZE` | 100 MB | per-message cap; over-limit marks the protocol `not_ok()` and disconnects with `message_too_large` |
+| `QB_MAX_MESSAGE_SIZE` | 100 MB | per-message cap; over-limit marks the protocol `not_ok()` and disconnects with `message_too_large` (a datagram object drops that datagram) |
 | `QB_MAX_READ_BUFFER_SIZE` | 200 MiB | input buffer growth; a read takes at most the room left, and one that finds none returns `ErrBufferLimitExceeded` and disconnects with `buffer_overflow` |
 | `QB_MAX_WRITE_BUFFER_SIZE` | 200 MiB | output buffer growth; over-limit makes `publish()` return `nullptr` and disconnects with `buffer_overflow` |
 

@@ -1074,24 +1074,70 @@ TYPED_TEST(ADatagramWhoseHandlerThrows, EndsTheObjectItsHandlerDisconnected) {
 //
 // One socket serves every peer, and a datagram is its sender's. What the protocol keeps of one -- the size a header
 // announced, the octets of an incomplete frame -- never frames the next, at the end of a read or once the object is
-// started again.
+// started again; one the framer refuses is dropped and counted, and the next is served. A handler still ends its object.
 // =============================================================================
 
 namespace text_session_own_effect_test {
 
 /// What the object of a case saw.
 struct seen {
-    std::vector<std::string> texts;    ///< the messages handed to its handler
-    std::vector<int>         reasons;  ///< of its ends
-    std::size_t              ends = 0; ///< reads that came to their end: `pending_read` and `eof`
+    std::vector<std::string> texts;      ///< the messages handed to its handler
+    std::vector<int>         reasons;    ///< of its ends
+    std::size_t              ends   = 0; ///< reads that came to their end: `pending_read` and `eof`
+    std::size_t              resets = 0; ///< of `Refusals`
 };
 seen own;
+
+/// Messages ended by ';', one datagram's. An octet in a message's place makes the framer refuse the datagram, each its way.
+template <typename Io>
+class Refusals : public async::AProtocol<Io> {
+public:
+    struct message {
+        const char *data;
+        std::size_t size;
+    };
+
+    explicit Refusals(Io &io) noexcept
+        : async::AProtocol<Io>(io) {}
+
+    std::size_t
+    getMessageSize() noexcept final {
+        const auto            &in = this->_io.in();
+        const std::string_view held{in.begin(), in.size()};
+        if (held.empty())
+            return 0u;
+        switch (held.front()) {
+            case '0': // no message there
+                this->not_ok();
+                return 0u;
+            case '+': // refused, with a size all the same
+                this->not_ok();
+                return held.size();
+            case '>': // a message longer than what is held
+                return held.size() + 1u;
+            case '^': // a message past every limit
+                return static_cast<std::size_t>(-1);
+            default: {
+                const auto at = held.find(';');
+                return at == std::string_view::npos ? 0u : at + 1u;
+            }
+        }
+    }
+    void
+    onMessage(std::size_t size) final {
+        this->_io.on(message{this->_io.in().begin(), size - 1u});
+    }
+    void
+    reset() noexcept final {
+        ++own.resets;
+    }
+};
 
 template <typename>
 struct NoOptIn {};
 
-/// Keeps its messages, and answers each where its base writes. "quit" ends the object. With `OptIn`,
-/// `destructible_in_handlers`, the end of a read is the dispatch's own.
+/// Keeps its messages, and answers each where its base writes. Some end the object, by each means a handler has. With
+/// `OptIn`, `destructible_in_handlers`, the end of a read is the dispatch's own.
 template <template <typename> class Base, template <typename> class Framer, template <typename> class OptIn = NoOptIn>
 class Taking
     : public Base<Taking<Base, Framer, OptIn>>
@@ -1110,6 +1156,10 @@ public:
         own.texts.push_back(text);
         if (text == "quit")
             this->disconnect(7);
+        else if (text == "refuse")
+            this->protocol()->not_ok();
+        else if (text == "clear")
+            this->clear_protocols();
         else if (text == "start")
             this->start();
         else if constexpr (!std::is_base_of_v<async::input<Taking>, Taking>)
@@ -1223,6 +1273,7 @@ TYPED_TEST(ADatagram, OfAHeaderAloneFramesNothingOfTheNextOne) {
     ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_b, framed("two") + framed("three")));
     EXPECT_EQ(own.texts, (texts{"ping", "one", "two", "three"}));
     EXPECT_EQ(own.reasons, reasons{});
+    EXPECT_EQ(object.dropped_reads(), 0u) << "an incomplete frame is not a datagram the framer refused";
 }
 
 /**
@@ -1258,6 +1309,87 @@ TYPED_TEST(ADatagram, UnderDispatchGoesOnPastAStartOfItsHandler) {
     ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_a, framed("start") + framed("next")));
     EXPECT_EQ(own.texts, (texts{"start", "next"}));
     EXPECT_EQ(own.reasons, reasons{});
+}
+
+/**
+ * @test A datagram the framer refuses is dropped and counted, and the object serves the next one.
+ * @brief Refused with no size, with one, for a message longer than what is held and for one past the limit: the messages
+ *        before the refusal are handed over and answered, what is left is dropped, the protocol starts afresh.
+ */
+TYPED_TEST(ADatagram, ItsFramerRefusesIsDroppedAndCountedAndTheNextIsServed) {
+    using object_t = typename TypeParam::template object<Refusals>;
+    object_t object;
+    ASSERT_NO_FATAL_FAILURE(this->open(object));
+    std::size_t dropped = 0;
+    for (const char *const refused : {"0lost;", "+lost;", ">lost;", "^lost;"})
+        for (const std::string before : {"", "one;"}) {
+            SCOPED_TRACE(before + refused);
+            own.texts.clear();
+            const auto resets = own.resets;
+            ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_a, before + refused));
+            ASSERT_EQ(own.reasons, reasons{}) << "one datagram ended the object of every peer";
+            EXPECT_EQ(object.dropped_reads(), ++dropped);
+            EXPECT_EQ(object.pendingRead(), 0u);
+            EXPECT_TRUE(object.protocol()->ok());
+            EXPECT_GT(own.resets, resets) << "the protocol kept its partial state";
+            ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_b, "two;"));
+            EXPECT_EQ(own.texts, before.empty() ? (texts{"two"}) : (texts{"one", "two"}));
+            EXPECT_EQ(object.dropped_reads(), dropped);
+            if constexpr (!std::is_base_of_v<async::input<object_t>, object_t>) {
+                if (!before.empty()) {
+                    EXPECT_EQ(udp_reply_of(this->peer_a), "one") << "the answer to a message before the refusal did not leave";
+                }
+                EXPECT_EQ(udp_reply_of(this->peer_b), "two");
+            }
+        }
+}
+
+/// @test The same with qb's own framer: a header that announces nothing, and a message past `max_message_size()`.
+TYPED_TEST(ADatagram, OfAnEmptyOrTooLongMessageIsDroppedAndCountedAndTheNextIsServed) {
+    typename TypeParam::template object<qb::protocol::text::binary16> object;
+    ASSERT_NO_FATAL_FAILURE(this->open(object));
+    object.set_max_message_size(8);
+
+    ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_a, framed("one") + header_of(0) + framed("lost")));
+    ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_b, framed("two")));
+    ASSERT_EQ(own.reasons, reasons{});
+    EXPECT_EQ(object.dropped_reads(), 1u);
+    ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_a, framed("nine octs") + framed("lost")));
+    ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_b, framed("8 octets")));
+    EXPECT_EQ(own.reasons, reasons{});
+    EXPECT_EQ(object.dropped_reads(), 2u);
+    EXPECT_EQ(own.texts, (texts{"one", "two", "8 octets"}));
+}
+
+/**
+ * @test A handler that ends the object ends it: by `disconnect()`, by its protocol's `not_ok()`, by `clear_protocols()`.
+ * @brief Each with its reason, nothing counted as dropped, and what the shared `NoProtocol` says unchanged.
+ */
+TYPED_TEST(ADatagram, WhoseHandlerEndsTheObjectEndsIt) {
+    for (const auto &[text, reason] : {std::pair{"quit", 7}, std::pair{"refuse", -1}, std::pair{"clear", -1}}) {
+        SCOPED_TRACE(text);
+        own = {};
+        typename TypeParam::template object<Refusals> object;
+        ASSERT_NO_FATAL_FAILURE(this->open(object));
+        ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_a, std::string(text) + ";lost;"));
+        EXPECT_EQ(own.reasons, reasons{reason});
+        EXPECT_EQ(own.texts, texts{text});
+        EXPECT_EQ(object.dropped_reads(), 0u);
+        EXPECT_EQ(object.protocol()->ok(), reason == 7) << "the protocol its handler ended was made usable again";
+        EXPECT_FALSE(async::no_protocol()->ok());
+    }
+}
+
+/// @test A protocol ended outside of its handlers stays ended: the next datagram ends the object, and is not counted.
+TYPED_TEST(ADatagram, ReadWithAProtocolEndedBeforeItEndsTheObject) {
+    typename TypeParam::template object<Refusals> object;
+    ASSERT_NO_FATAL_FAILURE(this->open(object));
+    object.protocol()->not_ok();
+    ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_a, "one;"));
+    EXPECT_EQ(own.reasons.size(), 1u);
+    EXPECT_EQ(own.texts, texts{});
+    EXPECT_EQ(object.dropped_reads(), 0u);
+    EXPECT_FALSE(object.protocol()->ok());
 }
 
 } // namespace text_session_own_effect_test

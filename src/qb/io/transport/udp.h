@@ -413,7 +413,7 @@ private:
     udp::identity    _remote_source;      /**< Source `udp::identity` of the last datagram delivered. */
     udp::identity    _remote_dest;        /**< Destination `udp::identity` for outgoing datagrams when using the `_out` proxy. */
     qb::io::endpoint _datagram_source;    /**< What a read's `recvfrom` names: the source once its datagram is delivered. */
-    std::size_t      _dropped_reads  = 0; /**< Datagrams a read took off the socket and dropped (`dropped_reads()`). */
+    std::size_t      _dropped_reads  = 0; /**< Datagrams taken off the socket and dropped (`dropped_reads()`). */
     std::size_t      _dropped_writes = 0; /**< Datagrams a write retired, refused for themselves (`dropped_writes()`). */
 #ifndef _WIN32
     std::unique_ptr<write_pass_request> _write_pass; /**< The async layer's request (`write_pass_request`), made at its first need. */
@@ -1080,7 +1080,8 @@ private:
 public:
     /**
      * @brief How many datagrams the reads of this transport took off the socket and dropped -- longer than what a read
-     *        keeps, or reported by the system for themselves (`ErrDatagramDropped`) -- since it was made.
+     *        keeps, reported by the system for themselves (`ErrDatagramDropped`), or refused by the protocol of the async
+     *        object that reads them (Huly QB-1381) -- since it was made.
      * @details A drop is silent by design: UDP is lossy, and an object that serves every peer goes on. The count is what
      *          tells it -- a rising one is a peer or a path to look at (Huly QB-1284). Read it on the thread that drives
      *          the transport, as any of its state.

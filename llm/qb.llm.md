@@ -482,8 +482,10 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   `#error` without it, so guard their include the same way -- 3.3, Huly QB-1015).
 - UDP: `qb::io::use<T>::udp::server`, `::udp::client` (datagram-oriented, no per-peer session demux). A datagram
   carries whole frames: what the protocol leaves of one is reported as `event::pending_read`, then dropped (since 3.3).
-  Nothing the protocol keeps of one frames the next, at the end of a read or after a `start()` (since 3.4,
-  Huly QB-1381).
+  Nothing the protocol keeps of one frames the next, at the end of a read or after a `start()`, and one the framer
+  refuses -- `not_ok()` in `getMessageSize()`, a size past `max_message_size()` or past what is buffered -- is dropped
+  and counted in `dropped_reads()`, the protocol usable again; `not_ok()` or `disconnect()` in a handler ends the
+  object (since 3.4, Huly QB-1381).
   What concerns ONE datagram never ends the object: a datagram a read cannot keep whole (past 65527 octets, or past the
   room under the read cap), a send ONE destination refuses (on Linux an AF_UNIX one that shut its receiving side,
   named, other than the peer: `EPIPE`), an answer to an AF_UNIX peer that does not read (its queue
@@ -1074,7 +1076,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   buffer is read up to its first NUL; only `(ptr, len)` keeps interior NULs.
 - **DoS bounds are enforced:** read/write buffers cap at 200 MiB (`QB_MAX_READ/WRITE_BUFFER_SIZE`), a
   message at 100 MB (`QB_MAX_MESSAGE_SIZE`); exceeding them marks the protocol `not_ok()` and closes the
-  connection. A protocol signals unrecoverable framing errors via `not_ok()` -- from `getMessageSize()` as from
+  connection (a datagram object drops the datagram, 3.4, Huly QB-1381). A protocol signals unrecoverable framing errors via `not_ok()` -- from `getMessageSize()` as from
   `onMessage()`, the connection closes on the event that carried the bad bytes, after a reply already queued
   (3.3, Huly QB-293). _(config.h:251, :265, :175; protocol/base.h:641)_ A TCP or TLS session sets its own caps:
   `set_max_read_buffer_size(n)` and `set_max_write_buffer_size(n)` are public on `async::tcp::client` (3.4, Huly

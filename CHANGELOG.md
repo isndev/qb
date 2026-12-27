@@ -1205,6 +1205,14 @@ policy.
   the protocol's partial state, on `io<>` and on `input<>`, after a `reset_io_state()` too. A `start()` called in a
   handler leaves the datagram under dispatch as it is. On a stream transport `start()` touches no buffer, as before.
 
+- **A UDP object drops a datagram its protocol refuses, counts it, and serves the next one (Huly QB-1381).** A refusal
+  is a `not_ok()` called in `getMessageSize()`, or a size past `max_message_size()` or past the octets pending. The
+  messages before it are handed over and their answers leave. The rest of the datagram is dropped, `dropped_reads()`
+  counts one more, and the protocol is `reset()` and `ok()` again. So `disconnect_reason::message_too_large` no longer
+  ends a UDP object, nor `protocol_error` for a refusal of its framer. A handler ends its object as before, by
+  `disconnect()`, by `not_ok()` or by `clear_protocols()`, and so does a protocol that calls `not_ok()` in
+  `onMessage()`. A connection ends as before in every case.
+
 - **A handler may close its transport: the input is left empty (Huly QB-1381).** `istream::flush()`, like the
   `flush()` of a QUIC stream session, leaves the input empty when it is asked for more octets than the input holds.
   So a message whose handler calls the `close()` of its transport, which empties the input, is the last one
