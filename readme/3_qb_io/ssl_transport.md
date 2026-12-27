@@ -463,7 +463,7 @@ Key behaviors verified in the header:
   shuts its sending side alone and drops what it is sent, where a close would reset the connection
   and could destroy the alert. An io object gives the descriptor to its loop, by the path of
   `disconnect()`: the loop closes it at the peer's EOF, a socket error, `linger()` (2 s by default,
-  zero closes at once) or 16 MiB dropped, and a session is released at once. A connector does the
+  zero closes at once) or about 16 MiB dropped, and a session is released at once. A connector does the
   same, STARTTLS included, for 2 s at most: its completion runs at once, and a program that blocks in
   `async::run()` until its loop is empty returns when that descriptor is closed. **What it costs:** a
   peer that stays connected holds one descriptor, a watcher and a timer until then. At most 64

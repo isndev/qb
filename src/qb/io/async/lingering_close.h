@@ -55,7 +55,7 @@ inline constexpr qb::duration default_linger = std::chrono::seconds(2);
  * @param bound  The longest wait; zero or less closes at once, with no shutdown first.
  * @param nonblocking Whether the caller made `socket` non-blocking already (`detail::end_transport`): it is not set
  *                    again. Its reads never wait whatever the mode: `MSG_DONTWAIT` on POSIX, the mode set on Windows,
- *                    where a read takes no such flag (Huly QB-1284).
+ *                    where a read takes no such flag (Huly QB-1284) and a socket whose mode cannot be set is closed at once.
  * @param by_alert    Whether this side ended the connection by a TLS alert (`detail::ended_by_alert`). `end_sending()` shut
  *                    its sending side then, and macOS refuses it twice. Where the loop holds its most, it is the first to
  *                    go for another.
@@ -67,11 +67,13 @@ void close_after_peer(::socket_type socket, qb::duration bound, bool nonblocking
  *        a socket its owner keeps (Huly QB-1414).
  * @details What `ssl::socket` does when it ends a connection by an alert: the alert is the peer's to read, and a close
  *          with the peer's octets unread is a reset, which can drop it. Nothing waits, no loop is asked for, and a peer
- *          that goes on sending holds the call for eight reads. An io object then gives the descriptor to its loop
- *          (`end_transport()`, `close_after_peer()`); a program that drives the socket itself closes it when it likes.
- * @param socket A connected, non-blocking stream socket.
+ *          that goes on sending holds the call for eight reads, 128 KiB at most, which the closer's byte budget does not
+ *          count. An io object then gives the descriptor to its loop (`end_transport()`, `close_after_peer()`); a program
+ *          that drives the socket itself closes it when it likes.
+ * @param socket      A connected stream socket.
+ * @param nonblocking Whether it is non-blocking: otherwise nothing is read, for a read could wait.
  */
-void end_sending(::socket_type socket) noexcept;
+void end_sending(::socket_type socket, bool nonblocking) noexcept;
 
 /**
  * @brief Close every socket this thread's loop is closing after its peer, at once, oldest first.

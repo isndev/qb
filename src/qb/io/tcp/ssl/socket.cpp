@@ -1951,9 +1951,8 @@ QB_NOINLINE QB_COLD bool
 socket::leave_by_alert_() noexcept {
     if (!ended_by_its_alert_())
         return false;
-    if (test_nonblocking() != 1)
-        static_cast<void>(set_nonblocking(true)); // as disconnect() does: the connection is over, and nothing waits
-    qb::io::async::detail::end_sending(native_handle());
+    // Non-blocking, as disconnect() makes it: the connection is over, and nothing waits. Where the system refuses, nothing is read.
+    qb::io::async::detail::end_sending(native_handle(), test_nonblocking() == 1 || set_nonblocking(true) == 0);
     return true;
 }
 

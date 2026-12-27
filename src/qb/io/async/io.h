@@ -6928,10 +6928,10 @@ protected:
      *         `server().disconnected(id())`: a server's override that looks the session up there finds its
      *         transport closed and no peer, as `on(event::dispose&&)` does on a standalone object -- read the
      *         peer in `on(event::disconnected&&)`.
-     *         Not after a lingering `close_after_deliver()`, not for a size guard, not with a linger() of zero,
-     *         and not with output still queued: those close with the session, and what was queued -- an error
-     *         reply behind output the peer has not taken -- is dropped with it. The bound on resources wins over
-     *         delivery there; `close_after_deliver()` is the path that waits for the delivery.
+     *         Not after a lingering `close_after_deliver()`, not for a size guard, not with a linger() of zero unless a
+     *         TLS alert of its own ended it, and not with output still queued: those close with the session, and what was
+     *         queued -- an error reply behind output the peer has not taken -- is dropped with it. The bound on resources
+     *         wins over delivery there; `close_after_deliver()` is the path that waits for the delivery.
      *       - **Standalone clients** (`has_server = false`): Created via `connect()` for outgoing connections.
      *         These manage their own lifecycle, so we explicitly call `_async_event.stop()` to prevent
      *         further events from being processed after disconnection, then end the transport the connection
@@ -6940,7 +6940,7 @@ protected:
      *         a framing error, a TLS handshake it refused, the end of `close_after_deliver()` -- the descriptor leaves the object for its
      *         thread's loop, which shuts the sending side down -- the peer reads EOF once everything queued has
      *         left, and nothing is reset -- reads and drops what the peer still sends, and closes on its EOF, a
-     *         socket error, linger() or 16 MiB dropped; a size guard, or a linger() of zero, closes a stream at once.
+     *         socket error, linger() or about 16 MiB dropped; a size guard, or a linger() of zero, closes a stream at once.
      *         Either way `transport().is_open()` is false from here on (a datagram object that ended itself keeps its socket), and
      *         `on(event::dispose&&)` reads no peer from it: read the peer in `on(event::disconnected&&)`. In 3.3 the half-closed descriptor
      *         stayed in the object until its destruction or its next transport: a peer that kept writing blocked for ever,
@@ -7039,14 +7039,14 @@ protected:
             // reset that on Windows destroys what the peer has not read yet (Huly QB-1270). Not a session that
             // already waited for its peer (a lingering close_after_deliver(), whatever ended it), not one with output still queued
             // (dropped with the session, as before: a peer that does not read cannot hold anything), nor an "at once" (close_bound).
-            // And one that ended by its own TLS alert, whatever it had queued: nothing of it could leave (Huly QB-1414, QB-1426).
+            // And one that ended by its own TLS alert, whatever it had queued and whatever its bound (Huly QB-1414, QB-1426).
             detail::end_cut_stream(detail::component_of(Derived).transport(),
                                    complete && qb_all_is_written()); // TLS's last word
             if constexpr (detail::has_socket_transport<_Derived> && !detail::resets_input_per_read<_Derived>) {
-                if (detail::ended_by_alert(detail::component_of(Derived).transport())
-                    || (!ended_by_peer && !lingered && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() == 0)) {
+                const bool by_alert = detail::ended_by_alert(detail::component_of(Derived).transport());
+                if (by_alert || (!ended_by_peer && !lingered && detail::asked<detail::operation::pending_write>(Derived).pendingWrite() == 0)) {
                     const qb::duration bound = detail::close_bound(false, _reason, _linger);
-                    if (bound > qb::duration::zero())
+                    if (by_alert || bound > qb::duration::zero())
                         detail::end_transport(detail::component_of(Derived).transport(), false, complete, bound,
                                               std::exchange(_nonblocking, false));
                 }

@@ -28,14 +28,17 @@
 #ifndef QB_IO_TESTS_SHARED_TLS_PUMP_H
 #define QB_IO_TESTS_SHARED_TLS_PUMP_H
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -68,14 +71,34 @@ write_bio(BIO *bio, const std::string &path) {
     return static_cast<bool>(out);
 }
 
+/// The folder of this process's identities, made at the first of them and removed as the process ends. The call that makes it
+/// says whether its name was free: two programs that run together never have one between them.
+inline const std::filesystem::path &
+identities_folder() {
+    static const struct folder {
+        std::filesystem::path path;
+        folder() {
+            std::random_device number;
+            do
+                path = std::filesystem::temp_directory_path() / ("qb-tls-" + std::to_string(number()));
+            while (!std::filesystem::create_directory(path));
+        }
+        ~folder() {
+            std::error_code ignored;
+            std::filesystem::remove_all(path, ignored);
+        }
+    } made;
+    return made.path;
+}
+
 } // namespace tls_pump_detail
 
 // An EC P-256 certificate whose subject is `CN=<cn>`, self-signed or issued by another identity, written as
-// PEM to two temporary files the object removes; `authority` makes it a CA (`basicConstraints CA:TRUE`), and a
-// leaf names <cn> in its `subjectAltName` too: the name a client's hostname check reads (OpenSSL 4.1 no longer
-// falls back to the CN, RFC 9525). The certificate and key stay readable (`x509()`, `pkey()`) for what a test
-// signs with them -- an OCSP response. PEM goes through a memory BIO and a std::ofstream: no FILE* crosses into
-// OpenSSL (on Windows that needs applink.c in the executable).
+// PEM to two files the object removes, in a folder of this process's; `authority` makes it a CA
+// (`basicConstraints CA:TRUE`), and a leaf names <cn> in its `subjectAltName` too: the name a client's hostname
+// check reads (OpenSSL 4.1 no longer falls back to the CN, RFC 9525). The certificate and key stay readable
+// (`x509()`, `pkey()`) for what a test signs with them -- an OCSP response. PEM goes through a memory BIO and a
+// std::ofstream: no FILE* crosses into OpenSSL (on Windows that needs applink.c in the executable).
 class generated_identity {
     std::string _cert;
     std::string _key;
@@ -87,17 +110,17 @@ public:
     enum class role { leaf, authority };
 
     explicit generated_identity(const std::string &cn, const generated_identity *issuer = nullptr, role r = role::leaf) {
-        static long serial = 0;
-        const auto  stamp  = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-        const auto  base   = (std::filesystem::temp_directory_path() / ("qb-tls-" + cn + "-" + stamp)).string();
-        _cert              = base + "-cert.pem";
-        _key               = base + "-key.pem";
+        static std::atomic<long> identities{0};
+        const long               serial = ++identities;
+        const auto               base   = (tls_pump_detail::identities_folder() / (std::to_string(serial) + "-" + cn)).string();
+        _cert                           = base + "-cert.pem";
+        _key                            = base + "-key.pem";
 
         _pkey   = EVP_EC_gen("P-256");
         _x509   = X509_new();
         bool ok = _pkey && _x509 && (!issuer || issuer->ok());
         if (ok) {
-            ASN1_INTEGER_set(X509_get_serialNumber(_x509), ++serial);
+            ASN1_INTEGER_set(X509_get_serialNumber(_x509), serial);
             X509_set_version(_x509, 2); // v3: extensions
             X509_gmtime_adj(X509_getm_notBefore(_x509), -3600);
             X509_gmtime_adj(X509_getm_notAfter(_x509), 3600);

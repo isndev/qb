@@ -226,10 +226,15 @@ close_after_peer(::socket_type socket, qb::duration bound, [[maybe_unused]] bool
         return;
     }
 #if defined(_WIN32)
-    nonblocking = false; // the mode is the reads' one guard there (drop_input()): set whatever the caller knows
-#endif
+    // The mode is the reads' one guard there (drop_input()): set whatever the caller knows, and nothing is read without it.
+    if (qb::io::socket::set_nonblocking(socket, true) != 0) {
+        ::QB_CLOSESOCKET(socket);
+        return;
+    }
+#else
     if (!nonblocking) // a transport never started may still block; one its object started is non-blocking (Huly QB-1284)
         static_cast<void>(qb::io::socket::set_nonblocking(socket, true));
+#endif
     std::size_t dropped = 0;
     if (drop_input(socket, 8, dropped) == drained::ended) {
         ::QB_CLOSESOCKET(socket); // the peer had closed already: nothing to wait for, nothing allocated
@@ -253,9 +258,9 @@ close_after_peer(::socket_type socket, qb::duration bound, [[maybe_unused]] bool
 }
 
 QB_NOINLINE QB_COLD void
-end_sending(::socket_type socket) noexcept {
-    std::size_t dropped = 0;
-    if (::shutdown(socket, QB_SD_SEND) == 0)
+end_sending(::socket_type socket, bool const nonblocking) noexcept {
+    std::size_t dropped = 0; // the closer's budget does not count it
+    if (::shutdown(socket, QB_SD_SEND) == 0 && nonblocking)
         static_cast<void>(drop_input(socket, 8, dropped)); // its end, if it is read here, is read again by whoever closes
 }
 

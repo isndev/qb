@@ -532,7 +532,7 @@ qb_add_test(MODULE qb-io TIER system NAME close-after-peer-tls SOURCES tcp/close
 qb_add_test(MODULE qb-io TIER system NAME tls-close-notify SOURCES tls/tls-close-notify.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl network)
 # A server that refuses a client's TLS handshake lets it read the alert that says why, whatever the client was sending, on
 # a loop and outside one; what the loop holds for refused clients keeps its bounds (Huly QB-1414).
-qb_add_test(MODULE qb-io TIER system NAME tls-refused-handshake SOURCES tls/tls-refused-handshake.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl network)
+qb_add_test(MODULE qb-io TIER system NAME tls-refused-handshake SOURCES tls/tls-refused-handshake.cpp DEPENDS ${PROJECT_NAME} ${CMAKE_DL_LIBS} REQUIRES ssl network)
 # The TLS categories read by a static destroyed after OpenSSL's own teardown (a death test's child).
 qb_add_test(MODULE qb-io TIER system NAME tls-message-static-exit SOURCES tls/tls-message-static-exit.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl network)
 # A module that carries qb-io, loaded with dlopen() and closed: OpenSSL is left nothing of it to call at exit (Huly

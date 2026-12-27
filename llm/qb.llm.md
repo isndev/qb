@@ -1162,7 +1162,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   no CLOSE_WAIT socket. When the object ended it (`disconnect()`, a framing error, a TLS handshake it refused, the end of
   `close_after_deliver()`) its descriptor LEAVES it for the thread's loop, which sends the FIN (the peer reads EOF
   after everything queued, nothing is reset), reads and drops what the peer still sends, and closes on the peer's
-  EOF, a socket error, `linger()` (2 s; `set_linger(qb::duration)`) or 16 MiB dropped. So `transport().is_open()` is
+  EOF, a socket error, `linger()` (2 s; `set_linger(qb::duration)`) or about 16 MiB dropped. So `transport().is_open()` is
   false from `dispose()` on — `on(event::dispose&&)` reads no peer: read it in `on(event::disconnected&&)` — and the
   object is destroyed or reconnected at once. A size guard (`message_too_large`, `buffer_overflow`) and a
   `linger()` of zero close at once; an acceptor keeps its socket and port, a datagram object that ended itself its
@@ -1243,7 +1243,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
 - **A side that ends a connection by a TLS alert lets its peer read it** (3.4, Huly QB-1414, QB-1426): a server that
   refuses its client, a client that refuses the server's certificate, either side on a TLS error after the handshake. It
   shuts its sending side alone, drops what the peer sent, and its io object gives the descriptor to the loop as
-  `disconnect()` does (the peer's EOF, `linger()`, 16 MiB, 64 per loop shared with every other close, the first to yield
+  `disconnect()` does (the peer's EOF, `linger()`, about 16 MiB, 64 per loop shared with every other close, the first to yield
   there); a session is released at once, and a `linger()` of zero closes at once. A connector, STARTTLS too: 2 s at most,
   its completion at once, once, with the same error; a blocking `async::run()` returns when that descriptor is closed. A
   socket driven by hand waits for nothing: `close()` it. The PEER's alert, or an error after this side's
