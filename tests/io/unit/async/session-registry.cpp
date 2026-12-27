@@ -1075,6 +1075,26 @@ TEST(SessionRegistry, ADestructorWhileTheRegistryIsEmptiedFindsNoSessionAndIsRun
         }
 }
 
+// The program clears sessions() itself, and a session's destructor that runs in that walk ends its server: the registry
+// ends while a clear() walks its table's array, which is the walk's. The registry lets the sessions the table still
+// holds go through the table (`detail::let_sessions_go_under_a_walk`), and each dies once.
+TEST(SessionRegistry, ADestructorMayDestroyItsServerWhileSessionsIsCleared) {
+    for (bool sparse : {false, true}) {
+        SCOPED_TRACE(sparse ? "through the index" : "the table walked");
+        session_registry_test::ledger book;
+        auto                          server = std::make_unique<session_registry_test::ending_server>();
+        session_registry_test::three(*server, book, sparse);
+        book.on_destroy = [&] {
+            delete server.release();
+        };
+
+        server->sessions().clear();
+        EXPECT_EQ(server, nullptr);
+        EXPECT_EQ(book.destroyed, 3u) << "the sessions of a registry that ended under the walk of its table";
+        EXPECT_TRUE(qb::test::buried_intact()) << "the walk wrote to a registry a session's destructor ended";
+    }
+}
+
 // The registry's erase unlists the session before the table erases it: a destructor that runs there and registers a
 // successor under its own id gets it registered and listed, and the next broadcast reaches it once, through the index
 // when there is one -- allocating nothing, where a broadcast that missed it would walk the table and list it again.

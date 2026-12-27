@@ -82,18 +82,13 @@ struct names_a_timer_t : std::bool_constant<names_a_timer<_Session>> {};
 
 namespace detail {
 
-/// The sessions of a registry that ends, let go outside its table (`session_registry::end_()`), one at a time and in the
-/// order the table's own `clear()` destroys them (its slots ascending, each slot's head taken again): the table is
-/// taken out for two sessions or more; each owner leaves its entry, the entry is erased with nothing in it, and the
-/// owner is dropped last -- the one session of a table the same way, in place. Each owner is shown to `leaving` just
-/// before it is dropped: the registry asks there whether somebody else still holds that session -- the dispatch it is
-/// under, a broadcast, the program --, as the owner's count says then, never before: a destructor run here that takes
-/// an owner of a session still to come is seen when that session's turn comes.
-/// Out of line: a registry that ends with no session pays a test, and its destructor stays small enough to be inlined
-/// where it was.
+/// `let_sessions_go()` for a table whose array a `clear()` walks -- the registry ends under a `sessions().clear()`, by
+/// the destructor of a session that walk let go --: the array is the walk's, and the sessions leave through the table.
+/// It is taken out for two sessions or more; each owner leaves its entry, the entry is erased with nothing in it, and
+/// the owner is dropped last -- the one session of a table the same way, in place.
 template <typename Table, typename Leaving>
-QB_NOINLINE void
-let_sessions_go(Table &sessions, Leaving const &leaving) noexcept {
+QB_NOINLINE QB_COLD void
+let_sessions_go_under_a_walk(Table &sessions, Leaving const &leaving) noexcept {
     if (sessions.size() > 1) {
         Table rest;
         sessions.swap(rest);
@@ -111,6 +106,28 @@ let_sessions_go(Table &sessions, Leaving const &leaving) noexcept {
         sessions.erase(only);
         leaving(owner);
     }
+}
+
+/// The sessions of a registry that ends, let go outside its table (`session_registry::end_()`), one at a time and in the
+/// order the table's own `clear()` destroys them (its slots ascending, each slot's chain from its head): the table's
+/// array is taken out, whole, and the table left with no session; each owner leaves its entry, the entry is freed with
+/// nothing in it, and the owner is dropped last. Each owner is shown to `leaving` just before it is dropped: the
+/// registry asks there whether somebody else still holds that session -- the dispatch it is under, a broadcast, the
+/// program --, as the owner's count says then, never before: a destructor run here that takes an owner of a session
+/// still to come is seen when that session's turn comes.
+/// The array is walked where it is and freed at the walk's end (Huly QB-1396). The sessions went through a second
+/// table, swapped in and destroyed, and each through an erase of it: 33 instructions more for the one session of a
+/// registry and 84 for two (g++ 14, x86-64, -O3).
+/// Out of line: a registry that ends with no session pays a test, and its destructor stays small enough to be inlined
+/// where it was.
+template <typename Table, typename Leaving>
+QB_NOINLINE void
+let_sessions_go(Table &sessions, Leaving const &leaving) noexcept {
+    const auto owner_of = [](auto &entry) noexcept {
+        return std::move(entry.second);
+    };
+    if (!ska::detailv10::slot_access::hand_out(sessions, owner_of, leaving)) [[unlikely]]
+        let_sessions_go_under_a_walk(sessions, leaving);
 }
 
 /// The registry of an `io_handler`: its table and its cap, and all it holds and does besides. One object of the handler,
