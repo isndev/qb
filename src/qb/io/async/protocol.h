@@ -188,6 +188,7 @@ public:
      * @note **Usage:** This method is typically called:
      *       - When switching to a new protocol instance
      *       - After a disconnection to prepare for reconnection
+     *       - At the end of every datagram, by a component on a datagram transport (Huly QB-1381)
      *       - When explicitly resetting the protocol state (though this is less common)
      *
      * @note **Implementation:** Derived protocols should reset all internal parsing state,

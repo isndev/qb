@@ -1194,6 +1194,12 @@ policy.
   at each pass of its loop. `stop()`, `pause_reading()` and `disconnect()` hold meanwhile. An error of the listening
   socket still ends the acceptor, which is told it in `on(event::disconnected&&)`.
 
+- **What a UDP object's protocol keeps of a datagram goes at the end of that datagram (Huly QB-1381).** The protocol
+  is `reset()` at the end of every datagram, one that left no octet in the input too. `size_as_header`
+  (`text::binary8`, `binary16`, `binary32`) takes a header off the input and keeps the size it announced: that size
+  goes with its datagram. This holds for `io<>` and `input<>`. A protocol of your own on a datagram transport receives
+  one `reset()` for each datagram: keep nothing there that spans several. Nothing changes on a stream transport.
+
 - **A handler may close its transport: the input is left empty (Huly QB-1381).** `istream::flush()`, like the
   `flush()` of a QUIC stream session, leaves the input empty when it is asked for more octets than the input holds.
   So a message whose handler calls the `close()` of its transport, which empties the input, is the last one

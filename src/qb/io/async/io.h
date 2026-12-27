@@ -3122,12 +3122,22 @@ private:
         // A datagram carries whole frames (Huly QB-303). What the protocol left is an incomplete frame of THIS
         // datagram's sender, just reported as `pending_read`; kept, it became the head of the next datagram's
         // frame -- another sender's, answered to that sender. Dropped here with the protocol's partial state.
-        if constexpr (qb_drops_incomplete_frames<_Derived>()) {
-            if (detail::asked<detail::operation::pending_read>(Derived).pendingRead()) {
-                detail::asked<detail::operation::reset_input>(Derived).in().reset();
-                this->_protocol->reset();
-            }
-        }
+        if constexpr (qb_drops_incomplete_frames<_Derived>())
+            __drop_incomplete_frame__();
+    }
+
+    /// Drops what the protocol left of a read: the octets of an incomplete frame, with the protocol's partial state. That
+    /// state goes at the end of every datagram, one with nothing left too (Huly QB-1381): a protocol that takes a frame's
+    /// header off the buffer (`size_as_header`) keeps in itself alone what the header said.
+    void
+    __drop_incomplete_frame__() noexcept {
+        const bool left = detail::asked<detail::operation::pending_read>(Derived).pendingRead() != 0;
+        if (left)
+            detail::asked<detail::operation::reset_input>(Derived).in().reset();
+        if constexpr (detail::resets_input_per_read<_Derived>)
+            this->_protocol->reset();
+        else if (left)
+            this->_protocol->reset();
     }
 
     /// The transport, as the class that says what it holds below its descriptor (`detail::holds_input`): the component's,
@@ -6242,12 +6252,22 @@ private:
         // datagram's sender, just reported as `pending_read`; kept, it became the head of the next datagram's
         // frame -- another sender's, answered to that sender. Dropped here with the protocol's partial state -- or, for
         // an object its handlers may destroy (`destructible_in_handlers`), by on(event::io) once it has read its mark.
-        if constexpr (qb_drops_incomplete_frames<_Derived>() && !detail::destructible_object<_Derived>) {
-            if (detail::asked<detail::operation::pending_read>(Derived).pendingRead()) {
-                detail::asked<detail::operation::reset_input>(Derived).in().reset();
-                this->_protocol->reset();
-            }
-        }
+        if constexpr (qb_drops_incomplete_frames<_Derived>() && !detail::destructible_object<_Derived>)
+            __drop_incomplete_frame__();
+    }
+
+    /// Drops what the protocol left of a read: the octets of an incomplete frame, with the protocol's partial state. That
+    /// state goes at the end of every datagram, one with nothing left too (Huly QB-1381): a protocol that takes a frame's
+    /// header off the buffer (`size_as_header`) keeps in itself alone what the header said.
+    void
+    __drop_incomplete_frame__() noexcept {
+        const bool left = detail::asked<detail::operation::pending_read>(Derived).pendingRead() != 0;
+        if (left)
+            detail::asked<detail::operation::reset_input>(Derived).in().reset();
+        if constexpr (detail::resets_input_per_read<_Derived>)
+            this->_protocol->reset();
+        else if (left)
+            this->_protocol->reset();
     }
 
     /**
@@ -6652,13 +6672,8 @@ private:
                     if (frame.destroyed()) [[unlikely]] // by the handler handle_post_read() ran
                         return;
                 }
-                if constexpr (qb_drops_incomplete_frames<_Derived>()) {
-                    if (detail::asked<detail::operation::pending_read>(Derived)
-                            .pendingRead()) { // handle_post_read()'s drop of an incomplete frame, past the mark
-                        detail::asked<detail::operation::reset_input>(Derived).in().reset();
-                        this->_protocol->reset();
-                    }
-                }
+                if constexpr (qb_drops_incomplete_frames<_Derived>())
+                    __drop_incomplete_frame__(); // handle_post_read()'s, past the mark
             }
             if constexpr (detail::holds_input<decltype(qb_input_holder())> || detail::tls_io<_Derived>) {
                 // A resumed pass did not read. A previous short read cannot tell us what TLS now holds.

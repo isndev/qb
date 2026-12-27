@@ -898,7 +898,7 @@ TEST(TextSessionUdp, ADatagramWhoseHandlerThrowsIsDroppedAndTheServerGoesOn) {
     // as an incomplete frame, the protocol the handler left part-way reset.
     ASSERT_EQ(peer_a.write("boom\nlost\n", 10, to), 10);
     ASSERT_TRUE(pump_until([] { return udp_throw.texts.size() == 1; })) << "A's datagram never read";
-    EXPECT_EQ(udp_throw.resets, 1u) << "the protocol the handler left part-way was not reset";
+    EXPECT_EQ(udp_throw.resets, 2u) << "the protocol the handler left part-way was not reset, then again at the datagram's end";
     EXPECT_EQ(udp_throw.pending, 0u) << "the dropped rest of the datagram was reported as an incomplete frame";
 
     // Peer B: served, and answered.
@@ -1042,7 +1042,7 @@ TYPED_TEST(ADatagramWhoseHandlerThrows, IsDroppedFromTheMessageThatThrewWherever
         EXPECT_EQ(udp_throw.texts, frames);
         EXPECT_EQ(this->object->messages_processed() - served, place) << "the message that threw was counted as processed";
         EXPECT_EQ(this->object->pendingRead(), 0u) << "the rest of the datagram was left in the input";
-        EXPECT_EQ(udp_throw.resets, 1u) << "the protocol the handler left part-way was not reset, once";
+        EXPECT_EQ(udp_throw.resets, 2u) << "the protocol the handler left part-way was not reset, then again at the datagram's end";
         EXPECT_EQ(udp_throw.pending, 0u) << "the rest that was dropped was reported as an incomplete frame";
 
         ASSERT_NO_FATAL_FAILURE(this->send("next\nlast\n"));
@@ -1050,7 +1050,7 @@ TYPED_TEST(ADatagramWhoseHandlerThrows, IsDroppedFromTheMessageThatThrewWherever
         frames.insert(frames.end(), {"next", "last"});
         EXPECT_EQ(udp_throw.texts, frames);
         EXPECT_EQ(this->object->messages_processed() - served, place + 2);
-        EXPECT_EQ(udp_throw.resets, 1u);
+        EXPECT_EQ(udp_throw.resets, 3u) << "the protocol was not reset at the end of a datagram that left nothing";
         EXPECT_TRUE(udp_throw.reasons.empty()) << "the datagram object was ended";
     }
 }
@@ -1066,6 +1066,154 @@ TYPED_TEST(ADatagramWhoseHandlerThrows, EndsTheObjectItsHandlerDisconnected) {
 }
 
 } // namespace text_session_udp_throw_test
+
+// =============================================================================
+// A DATAGRAM HAS AN EFFECT ON ITSELF ONLY (Huly QB-1381)
+//
+// One socket serves every peer, and a datagram is its sender's. What the protocol keeps of one -- the size a header
+// announced, the octets of an incomplete frame -- never frames the next.
+// =============================================================================
+
+namespace text_session_own_effect_test {
+
+/// What the object of a case saw.
+struct seen {
+    std::vector<std::string> texts;    ///< the messages handed to its handler
+    std::vector<int>         reasons;  ///< of its ends
+    std::size_t              ends = 0; ///< reads that came to their end: `pending_read` and `eof`
+};
+seen own;
+
+template <typename>
+struct NoOptIn {};
+
+/// Keeps its messages, and answers each where its base writes. With `OptIn`, `destructible_in_handlers`,
+/// the end of a read is the dispatch's own.
+template <template <typename> class Base, template <typename> class Framer, template <typename> class OptIn = NoOptIn>
+class Taking
+    : public Base<Taking<Base, Framer, OptIn>>
+    , public OptIn<Taking<Base, Framer, OptIn>> {
+public:
+    using Protocol = Framer<Taking>;
+
+    void
+    on(typename Protocol::message &&message) {
+        const std::string text(message.data, message.size);
+        own.texts.push_back(text);
+        if constexpr (!std::is_base_of_v<async::input<Taking>, Taking>)
+            *this << text;
+    }
+    void
+    on(async::event::pending_read &&) {
+        ++own.ends;
+    }
+    void
+    on(async::event::eof &&) {
+        ++own.ends;
+    }
+    void
+    on(async::event::disconnected &&event) {
+        own.reasons.push_back(event.reason);
+    }
+};
+
+struct OnIo {
+    static constexpr const char *name = "io";
+    template <template <typename> class Framer>
+    using object = Taking<async::udp::server, Framer>;
+};
+struct OnDestructibleIo {
+    static constexpr const char *name = "destructible_io";
+    template <template <typename> class Framer>
+    using object = Taking<async::udp::server, Framer, async::destructible_in_handlers>;
+};
+struct OnInput {
+    static constexpr const char *name = "input";
+    template <template <typename> class Framer>
+    using object = Taking<text_session_udp_throw_test::DatagramInput, Framer>;
+};
+struct OwnerName {
+    template <typename On>
+    static std::string
+    GetName(int) {
+        return On::name;
+    }
+};
+
+/// The header of a binary16 message of `size` octets, and the message whole.
+std::string
+header_of(std::size_t size) {
+    return {static_cast<char>(size >> 8), static_cast<char>(size & 0xff)};
+}
+std::string
+framed(std::string const &payload) {
+    return header_of(payload.size()) + payload;
+}
+
+template <typename On>
+class ADatagram : public ::testing::Test {
+protected:
+    qb::io::udp::socket peer_a, peer_b;
+    qb::io::endpoint    to;
+
+    void
+    SetUp() override {
+        async::init();
+        own = {};
+        for (auto *peer : {&peer_a, &peer_b}) {
+            ASSERT_TRUE(peer->init());
+            ASSERT_EQ(peer->bind_v4(0, "127.0.0.1"), 0);
+            peer->set_nonblocking(true);
+        }
+    }
+    void
+    TearDown() override {
+        async::listener::current.clear();
+    }
+
+    template <typename Object>
+    void
+    open(Object &object) {
+        ASSERT_EQ(object.transport().bind_v4(0, "127.0.0.1"), 0);
+        to = endpoint().as_in("127.0.0.1", object.transport().local_endpoint().port());
+        object.start();
+    }
+    /// Sends `datagram`, and runs the loop until its read came to its end or ended the object.
+    void
+    deliver(qb::io::udp::socket &from, std::string const &datagram) {
+        const auto ends    = own.ends;
+        const auto reasons = own.reasons.size();
+        ASSERT_EQ(from.write(datagram.data(), datagram.size(), to), static_cast<int>(datagram.size()));
+        ASSERT_TRUE(pump_until([&] { return own.ends > ends || own.reasons.size() > reasons; }, 10s)) << "the datagram was not read";
+    }
+};
+using Owners = ::testing::Types<OnIo, OnDestructibleIo, OnInput>;
+TYPED_TEST_SUITE(ADatagram, Owners, OwnerName);
+
+using texts   = std::vector<std::string>;
+using reasons = std::vector<int>;
+
+/**
+ * @test A header with nothing behind it announces nothing of the next datagram.
+ * @brief `size_as_header` takes the header off the buffer and keeps the size: nothing is left in the input, and the size
+ *        goes with the datagram all the same.
+ */
+TYPED_TEST(ADatagram, OfAHeaderAloneFramesNothingOfTheNextOne) {
+    typename TypeParam::template object<qb::protocol::text::binary16> object;
+    ASSERT_NO_FATAL_FAILURE(this->open(object));
+
+    ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_a, header_of(4)));
+    EXPECT_EQ(object.pendingRead(), 0u);
+    ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_b, framed("ping")));
+    EXPECT_EQ(own.texts, (texts{"ping"})) << "the header of one datagram framed the next";
+
+    ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_a, framed("one") + header_of(300)));
+    ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_b, framed("two") + framed("three")));
+    EXPECT_EQ(own.texts, (texts{"ping", "one", "two", "three"}));
+    EXPECT_EQ(own.reasons, reasons{});
+}
+
+} // namespace text_session_own_effect_test
 
 // =============================================================================
 // A HANDLER THAT CLOSES ITS TRANSPORT (Huly QB-1381)

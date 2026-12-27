@@ -67,7 +67,7 @@ The `_IO_` type is the I/O component that will use the protocol (typically your 
 
 It is not `noexcept` (Huly QB-1283): what it throws -- the handler's exception, as it passes through -- reaches the read loop, which logs it at WARN with its `what()`, flushes the message and ends a connection as if the handler had called `disconnect(disconnect_reason::handler_error)` (`-4`) there: nothing after that message is dispatched. A datagram component instead drops the rest of that datagram and goes on, and a file watcher skips that message and reads on -- each also `reset()`s the protocol, which the handler left part-way. Declare your override without `noexcept`: one that keeps it still compiles, and a throw in it terminates the process, as every throw there did before.
 
-**`void reset() noexcept`** clears partial parsing state so the protocol is ready for the next message from a clean slate. The delimiter protocols clear their resumable scan offset here; `size_as_header` clears its pending header value. Note: `reset()` does not restore `ok()` — a protocol that called `not_ok()` stays not-ok and must be replaced.
+**`void reset() noexcept`** clears partial parsing state so the protocol is ready for the next message from a clean slate. The delimiter protocols clear their resumable scan offset here; `size_as_header` clears its pending header value. A datagram component calls it at the end of every datagram: nothing the protocol keeps of one datagram frames the next, another sender's (since 3.4, Huly QB-1381). Note: `reset()` does not restore `ok()` — a protocol that called `not_ok()` stays not-ok and must be replaced.
 
 ### The `message` type alias
 

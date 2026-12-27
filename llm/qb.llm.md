@@ -482,6 +482,7 @@ Inherit a CRTP helper to get a transport, in/out buffers, and protocol wiring. D
   `#error` without it, so guard their include the same way -- 3.3, Huly QB-1015).
 - UDP: `qb::io::use<T>::udp::server`, `::udp::client` (datagram-oriented, no per-peer session demux). A datagram
   carries whole frames: what the protocol leaves of one is reported as `event::pending_read`, then dropped (since 3.3).
+  Nothing the protocol keeps of one frames the next, at the end of a read (since 3.4, Huly QB-1381).
   What concerns ONE datagram never ends the object: a datagram a read cannot keep whole (past 65527 octets, or past the
   room under the read cap), a send ONE destination refuses (on Linux an AF_UNIX one that shut its receiving side,
   named, other than the peer: `EPIPE`), an answer to an AF_UNIX peer that does not read (its queue
