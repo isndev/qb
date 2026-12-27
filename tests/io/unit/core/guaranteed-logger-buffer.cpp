@@ -25,7 +25,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
 #include <cwchar>
 #include <filesystem>
 #include <fstream>
@@ -60,6 +59,8 @@
 namespace guaranteed_logger_buffer_test {
 enum Phase { before_publish, after_publish, destroyed, writer_draining, writer_wrote, stopping, allocating, rotated, ring_passed };
 void hook(int phase, unsigned int index);
+/// How this copy's waiting threads give their CPU up: as the logger does, and counted.
+void give_the_cpu_up() noexcept;
 
 // Logs from its destructor once armed (Huly QB-1207). Defined BEFORE nanolog.cpp's globals below, so it is
 // destroyed after them, at exit: what a static destructor of a program that logs looks like to the logger.
@@ -84,6 +85,7 @@ struct Disk {
 // global logger, never qb-io's. The production build compiles these hooks away.
 #define NANOLOG_TEST_HOOK(phase, index) ::guaranteed_logger_buffer_test::hook(::guaranteed_logger_buffer_test::phase, index)
 #define NANOLOG_TEST_FILE ::guaranteed_logger_buffer_test::Disk
+#define NANOLOG_TEST_YIELD() ::guaranteed_logger_buffer_test::give_the_cpu_up()
 #include <qb/vendor/nanolog/nanolog.cpp>
 
 namespace guaranteed_logger_buffer_test {
@@ -613,10 +615,27 @@ TEST(GuaranteedLoggerBuffer, ProducersThroughFailingRotationsLoseOnlyTheLinesThe
     EXPECT_EQ(received_fillers, nanolog::Buffer::size - before);
 }
 
-#if !defined(_WIN32)
-// The sched_yield() calls of a thread, counted by the one this binary defines below; a thread counts them while it has set this.
+// How often a thread that waits for a Buffer gave its CPU up: a thread counts it while it has set this.
 thread_local std::atomic<int> *yields_of_this_thread = nullptr;
-#endif
+
+void
+give_the_cpu_up() noexcept {
+    if (yields_of_this_thread != nullptr)
+        yields_of_this_thread->fetch_add(1, std::memory_order_release);
+    std::this_thread::yield();
+}
+
+/// Lets a held allocation go and waits for the threads it holds, whatever a case ends with.
+struct let_go_at_exit {
+    HeldAllocation            &held;
+    std::vector<std::thread *> threads;
+    ~let_go_at_exit() {
+        held.released.store(true, std::memory_order_release);
+        for (auto *const thread : threads)
+            if (thread->joinable())
+                thread->join();
+    }
+};
 
 /**
  * @test A record that finds the Buffer full while another thread allocates the next one waits for that Buffer: it makes
@@ -638,28 +657,27 @@ TEST(GuaranteedLoggerBuffer, ARecordThatMeetsTheAllocationOfTheNextBufferWaitsFo
         failed_allocations.store(0);
         fail_allocations(a_buffer, refused ? 1 : 0);
         held_allocation.store(&held);
-        std::thread filling([&] { queue.push(line(1)); });
-        wait_until([&] { return held.reached.load(std::memory_order_acquire); });
-
-#if !defined(_WIN32)
-        std::atomic<int> yields{0};
-#endif
+        std::atomic<int>  yields{0};
         std::atomic<bool> pushed{false};
-        std::thread       waiting([&] {
-#if !defined(_WIN32)
-            yields_of_this_thread = &yields;
-#endif
-            queue.push(line(2));
-            pushed.store(true, std::memory_order_release);
-        });
-        wait_until([&] { return next_number.load(std::memory_order_acquire) > nanolog::Buffer::size; });
-#if !defined(_WIN32)
-        wait_until([&] { return yields.load(std::memory_order_acquire) > 100 || pushed.load(std::memory_order_acquire); });
-#endif
-        EXPECT_FALSE(pushed.load(std::memory_order_acquire)) << "a record was let go with no Buffer to take it";
-        held.released.store(true, std::memory_order_release);
-        filling.join();
-        waiting.join();
+        std::thread       filling, waiting;
+        {
+            let_go_at_exit const let_go{held, {&filling, &waiting}};
+            filling = std::thread([&] { queue.push(line(1)); });
+            wait_until([&] { return held.reached.load(std::memory_order_acquire); });
+            waiting = std::thread([&] {
+                yields_of_this_thread = &yields;
+                queue.push(line(2));
+                pushed.store(true, std::memory_order_release);
+            });
+            wait_until([&] { return next_number.load(std::memory_order_acquire) > nanolog::Buffer::size; });
+            // A thread that gives its CPU up does it at once and for as long as it waits: only one that never does takes a minute.
+            auto const until = std::chrono::steady_clock::now() + std::chrono::minutes(1);
+            while (yields.load(std::memory_order_acquire) <= 100 && !pushed.load(std::memory_order_acquire)
+                   && std::chrono::steady_clock::now() < until)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            EXPECT_GT(yields.load(std::memory_order_acquire), 100) << "a record waits for its Buffer without giving its CPU up";
+            EXPECT_FALSE(pushed.load(std::memory_order_acquire)) << "a record was let go with no Buffer to take it";
+        }
 
         EXPECT_EQ(failed_allocations.load(), refused ? 1 : 0);
         EXPECT_EQ(buffers_asked.load(), refused ? 2 : 1) << "two threads allocated the next Buffer";
@@ -1724,18 +1742,3 @@ TEST(GuaranteedLoggerForkDeathTest, AForkedChildExitsWithoutJoiningItsParentsWri
 }
 #endif
 } // namespace guaranteed_logger_buffer_test
-
-#if !defined(_WIN32)
-#ifndef __THROW // on glibc's declaration, and no other
-#define __THROW
-#endif
-/// This binary's sched_yield(), which std::this_thread::yield() calls: counted where a case asks, the CPU given up.
-extern "C" int
-sched_yield() __THROW {
-    if (guaranteed_logger_buffer_test::yields_of_this_thread != nullptr)
-        guaranteed_logger_buffer_test::yields_of_this_thread->fetch_add(1, std::memory_order_release);
-    timespec const the_least{0, 1};
-    static_cast<void>(::nanosleep(&the_least, nullptr));
-    return 0;
-}
-#endif

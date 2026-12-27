@@ -73,6 +73,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 #ifndef NANOLOG_TEST_FILE
 #define NANOLOG_TEST_FILE SystemFile
 #endif
+// qb fork (Huly QB-1415): how a thread that waits for another one's Buffer gives its CPU up: a test counts it.
+#ifndef NANOLOG_TEST_YIELD
+#define NANOLOG_TEST_YIELD() std::this_thread::yield()
+#endif
 
 namespace {
 
@@ -746,7 +750,7 @@ private:
             if (spins < 64)
                 qb::spin_loop_pause();
             else
-                std::this_thread::yield();
+                NANOLOG_TEST_YIELD();
         }
     }
 
