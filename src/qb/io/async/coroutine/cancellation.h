@@ -190,7 +190,7 @@ public:
         empty() const noexcept {
             return size() == 0;
         }
-        /// The slots taken: the most callbacks registered at once; none once `cancel()` has run them all.
+        /// The slots taken so far, a freed one again before a new one; none once `cancel()` has run every callback.
         [[nodiscard]] std::uint32_t
         taken() const noexcept {
             return _taken;
