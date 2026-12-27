@@ -2326,6 +2326,12 @@ policy.
   vtable grew. The `close()` of qb's native backend reports nothing before a start, where 3.3.0 reported a close.
   A start whose backend's `configure()` throws leaves no socket bound.
 
+- **A QUIC endpoint refused its socket or the memory of a start can start again (Huly QB-1389).** `connect()` and
+  `listen()` now take their socket and register with the event loop before they start the backend. In 3.3.0 a start that
+  ran out of memory at that registration threw and left the endpoint open, without its reads or without its timer. The
+  next `connect()` or `listen()` then failed. An endpoint never started whose bind the system refused also kept the
+  socket: a `listen()` on an address of the other family, IPv4 or IPv6, then failed.
+
 - **A native QUIC backend refuses a second start (Huly QB-1283).** This concerns a native backend that you attached,
   with the constructor or `set_backend()`. The endpoint reuses it after `close()`. In 3.3.0 its second `start_client()`
   leaked the first connection, whose data and events could go to the new one. A second `start_client()` or

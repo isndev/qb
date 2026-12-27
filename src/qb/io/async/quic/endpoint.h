@@ -887,17 +887,14 @@ private:
      *          first datagram at once (EACCES, WSAEACCES), and the endpoint delivers that close inside its own connect(),
      *          as for any address it cannot reach. A server never picks a destination -- it answers the address a
      *          datagram came from --: turned off there too, it can never answer one with a broadcast.
-     * @return false when the system refuses to make it non-blocking: a read of it could wait, and it is closed (Huly QB-1414).
+     * @return false when the system refuses to make it non-blocking: a read of it could wait, and it serves no start (Huly
+     *         QB-1414).
      */
-    [[nodiscard]] bool
-    configure_socket() {
-        if (_socket.set_nonblocking(true) != 0) [[unlikely]] {
-            const int refusal = qb::io::socket::get_last_errno();
-            let_go(its_socket::failed);
-            qb::io::socket::set_last_errno(refusal); // the close left its own
+    [[nodiscard]] static bool
+    configure_socket(qb::io::udp::socket &socket) noexcept {
+        if (socket.set_nonblocking(true) != 0) [[unlikely]]
             return false;
-        }
-        static_cast<void>(_socket.set_broadcast(false));
+        static_cast<void>(socket.set_broadcast(false));
         return true;
     }
 
@@ -1957,8 +1954,10 @@ public:
         bool        started = false;
         try {
             const starting guard{_starting};
-            restart_after_close(); // a native backend whose creation throws: what the take-out kept is told all the same
-            started = start_listening(bind_uri, cert_file, key_file, alpn_protocols);
+            const bool     given = _ask_the_backend; // the backend in place is the program's to start: `start_on_a_socket()`
+            if (!given)
+                restart_after_close(); // a native backend whose creation throws: what the take-out kept is told all the same
+            started = start_listening(given, bind_uri, cert_file, key_file, alpn_protocols);
         } catch (...) {
             tell_what_the_start_left();
             throw;
@@ -2004,8 +2003,10 @@ public:
         bool        started = false;
         try {
             const starting guard{_starting};
-            restart_after_close();
-            started = start_connecting(remote_uri, std::move(tls), alpn_protocols);
+            const bool     given = _ask_the_backend; // as in `listen()`
+            if (!given)
+                restart_after_close();
+            started = start_connecting(given, remote_uri, std::move(tls), alpn_protocols);
         } catch (...) {
             tell_what_the_start_left();
             throw;
@@ -2398,15 +2399,113 @@ private:
         }
     }
 
-    /// The backend given its settings, then started, on the socket just bound: false when the socket cannot be made
-    /// non-blocking. What either throws goes on with nothing left bound -- the next start binds again (Huly QB-1283, QB-1389)
-    /// --, nor an owned backend it may have started: the next one makes a fresh one. A backend whose `configure()` threw
-    /// refused no start.
-    template <typename Start>
+    /// What a start takes before it engages anything: a socket of its own, beside the one that a close its backend told left
+    /// bound, and the two watchers, whose registration asks for memory. Until the start stands they are this object's: refused
+    /// any of it, or its backend's start, the start leaves neither a socket nor a watcher behind it (Huly QB-1389).
+    class taken_by_a_start {
+        endpoint  &_owner;
+        const bool _had_io;
+        const bool _had_timer;
+
+        static void
+        give_back(auto *&watcher) noexcept {
+            if (auto *const taken = std::exchange(watcher, nullptr))
+                listener::release(taken->_interface);
+        }
+
+    public:
+        qb::io::udp::socket socket;
+        bool                stands = false;
+
+        explicit taken_by_a_start(endpoint &owner) noexcept
+            : _owner(owner)
+            , _had_io(owner._io_event != nullptr)
+            , _had_timer(owner._timer_event != nullptr) {}
+        taken_by_a_start(taken_by_a_start const &)            = delete;
+        taken_by_a_start &operator=(taken_by_a_start const &) = delete;
+        ~taken_by_a_start() noexcept {
+            if (stands)
+                return;
+            const int refusal = qb::io::socket::get_last_errno(); // what `listen()` and `connect()` leave to read
+            if (socket.is_open())
+                socket.close();
+            if (!_had_io)
+                give_back(_owner._io_event);
+            if (!_had_timer)
+                give_back(_owner._timer_event);
+            qb::io::socket::set_last_errno(refusal);
+        }
+        /// The watchers, registered and not started: `register_io_watcher()` starts the socket's once the backend started.
+        void
+        watchers() {
+            if (!_owner._io_event)
+                _owner._io_event = &listener::current.registerEvent<qb::io::async::event::io>(_owner, socket.native_handle(), EV_READ);
+            _owner.register_timer_watcher();
+        }
+    };
+
+    /// Whether the last bind was refused by this endpoint's own socket: that of a close its backend told, still bound to `port`.
     [[nodiscard]] bool
-    start_on_the_bound_socket(Start &&start) {
-        if (!configure_socket()) [[unlikely]]
+    its_socket_holds(std::uint16_t port) const noexcept {
+        return _socket.is_open() && port == _local_endpoint.port() && qb::io::socket::get_last_errno() == EADDRINUSE;
+    }
+
+    /**
+     * @brief The start of `listen()` and of `connect()`, once its address is known: false when its socket cannot be bound or
+     *        made non-blocking.
+     * @details What may refuse it without the backend comes first -- the socket, then the watchers' memory --, and leaves
+     *          everything as it was: a backend `given` since the close, which the program may have started, keeps its sessions,
+     *          what it has still to tell and the socket it is served by (Huly QB-1389: cleared, dropped and closed before the
+     *          address was read). The watchers come before the backend's start, never after: a native backend starts once, and
+     *          one started by a start that then threw refused the next. Only then is a backend given taken out of what it did
+     *          (`restart_after_close()`); one whose generation ended was before all this. Only a `listen()` on the port that the
+     *          socket of a told close still holds lets that socket go first; refused even so -- another program's holds it
+     *          too --, the backend given is served by none.
+     * @param bind Binds the socket it is handed; `port` is the one it asks for, 0 for any.
+     */
+    template <typename Bind, typename Start>
+    bool
+    start_on_a_socket(const bool given, const bool serves, const std::uint16_t port, Bind const &bind, Start const &start) {
+        if (_state != state::closed && _socket.is_open()) {
+            static_cast<void>(bind(_socket)); // a live endpoint's: bound already, the system refuses it with its error
             return false;
+        }
+        taken_by_a_start taken{*this};
+        if (bind(taken.socket) != 0) {
+            if (!its_socket_holds(port))
+                return false;
+            release_closed_transport();
+            if (bind(taken.socket) != 0)
+                return false;
+        }
+        if (!configure_socket(taken.socket)) [[unlikely]]
+            return false;
+        taken.watchers();
+        if (given) {
+            restart_after_close();
+            ensure_backend(); // its notice's handler may have taken the backend away
+        }
+        _socket = std::move(taken.socket);
+        start_on_the_bound_socket(start);
+        _state               = serves ? state::listening : state::connecting;
+        _server_role         = serves;
+        _open                = true;
+        _transport_failed    = false;
+        _listener_close_told = false;
+        taken.stands         = true;
+        register_io_watcher();
+        register_timer_watcher();
+        begin_a_generation();
+        flush_the_start(); // it may fail the transport: that close's handler is held (Huly QB-1283)
+        return true;
+    }
+
+    /// The backend given its settings, then started, on the socket just bound. What either throws goes on with nothing left
+    /// bound -- the next start binds again (Huly QB-1283, QB-1389) --, nor an owned backend it may have started: the next one
+    /// makes a fresh one. A backend whose `configure()` threw refused no start.
+    template <typename Start>
+    void
+    start_on_the_bound_socket(Start const &start) {
         bool asked = false;
         try {
             _local_endpoint = _socket.local_endpoint();
@@ -2423,64 +2522,40 @@ private:
         _backend_started = true;
         _ask_the_backend = false; // the endpoint's own start serves it
         supersede_own_closes();   // the backend started
-        return true;
     }
 
-    /// The start of `listen()`, once what the close left was settled: false when the socket cannot be bound or made
-    /// non-blocking; what the backend's start throws goes on, nothing left bound.
+    /// The start of `listen()`: false when the socket cannot be bound or made non-blocking; what the backend's start throws
+    /// goes on, nothing left bound.
     bool
-    start_listening(qb::io::uri const &bind_uri, std::filesystem::path const &cert_file, std::filesystem::path const &key_file,
-                    std::vector<std::string> const &alpn_protocols) {
+    start_listening(const bool given, qb::io::uri const &bind_uri, std::filesystem::path const &cert_file,
+                    std::filesystem::path const &key_file, std::vector<std::string> const &alpn_protocols) {
         ensure_backend();
         qb::io::quic::tls_config tls; // before the socket is bound: what these copies throw leaves nothing to undo
         tls.certificate_file = cert_file;
         tls.private_key_file = key_file;
-        if (_socket.bind(bind_uri) != 0)
-            return false;
-        if (!start_on_the_bound_socket([&] { _backend->start_server(_local_endpoint, alpn_protocols, tls); }))
-            return false;
-        _state               = state::listening;
-        _server_role         = true;
-        _open                = true;
-        _transport_failed    = false;
-        _listener_close_told = false;
-        register_io_watcher();
-        register_timer_watcher();
-        begin_a_generation();
-        flush_the_start();
-        return true;
+        return start_on_a_socket(
+            given, true, bind_uri.u_port(), [&](qb::io::udp::socket &socket) { return socket.bind(bind_uri); },
+            [&] { _backend->start_server(_local_endpoint, alpn_protocols, tls); });
     }
 
-    /// The start of `connect()`, once what the close left was settled: false when the address does not resolve or the
-    /// socket cannot be bound or made non-blocking; what the backend's start throws goes on, nothing left bound.
+    /// The start of `connect()`: false when the address does not resolve or the socket cannot be bound or made non-blocking;
+    /// what the backend's start throws goes on, nothing left bound.
     bool
-    start_connecting(qb::io::uri const &remote_uri, qb::io::quic::tls_config tls, std::vector<std::string> const &alpn_protocols) {
+    start_connecting(const bool given, qb::io::uri const &remote_uri, qb::io::quic::tls_config tls,
+                     std::vector<std::string> const &alpn_protocols) {
         ensure_backend();
         qb::io::endpoint remote;
         if (!remote_uri.host().empty())
             remote = qb::io::endpoint(std::string(remote_uri.host()).c_str(), remote_uri.u_port());
         if (!remote)
             return false;
-        if (!_socket.is_open() && !_socket.init(remote.af()))
-            return false;
         if (tls.server_name.empty())
             tls.server_name.assign(remote_uri.host()); // before the socket is bound, as `start_listening()`'s copies
         qb::io::endpoint bind_any;
         bind_any.as_in(remote.af() == AF_INET ? "0.0.0.0" : "::", 0);
-        if (_socket.bind(bind_any) != 0)
-            return false;
-        if (!start_on_the_bound_socket([&] { _backend->start_client(_local_endpoint, remote, alpn_protocols, tls); }))
-            return false;
-        _state               = state::connecting;
-        _server_role         = false;
-        _open                = true;
-        _transport_failed    = false;
-        _listener_close_told = false;
-        register_io_watcher();
-        register_timer_watcher();
-        begin_a_generation();
-        flush_the_start(); // it may fail the transport: that close's handler is held (Huly QB-1283)
-        return true;
+        return start_on_a_socket(
+            given, false, 0, [&](qb::io::udp::socket &socket) { return socket.bind(bind_any); },
+            [&] { _backend->start_client(_local_endpoint, remote, alpn_protocols, tls); });
     }
 
     /// The end of `close()`: the watchers stopped, what the close left unsent written once more

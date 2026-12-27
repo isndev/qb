@@ -488,6 +488,89 @@ TEST(QuicCloseAlloc, AStartThatThrowsLeavesNothingBoundWhateverItsAllocationsDo)
 }
 
 /**
+ * @test A start refused the memory of a watcher has started nothing
+ * @brief Huly QB-1389: each allocation of a thread's first `listen()`, then of its first `connect()`, is refused in turn -- the
+ *        registrations of the socket's watcher and of the timer are among them, which a later start of the thread takes from
+ *        those an earlier one gave back --, on an endpoint never started, and on a closed one given a backend that the program
+ *        started. A start that throws leaves the endpoint as it was, that backend's word included, and nothing on the loop; made
+ *        again, it succeeds. It left the endpoint open, its backend started, without its reads or without its timer.
+ */
+TEST(QuicCloseAlloc, AStartRefusedAWatcherHasStartedNothing) {
+    namespace t = quic_close_told_test;
+    if (quic_close_alloc_test::debug_library())
+        GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
+    struct started {
+        qb::io::test::FakeQuicBackend *raw = nullptr;
+        std::unique_ptr<t::Told>       ep;
+        bool const                     listens;
+
+        started(bool as_a_server, bool given)
+            : listens(as_a_server) {
+            raw = new qb::io::test::FakeQuicBackend;
+            std::unique_ptr<qb::io::quic::backend> its{raw};
+            ep = std::make_unique<t::Told>(given ? std::make_unique<qb::io::test::FakeQuicBackend>() : std::move(its));
+            if (!given)
+                return;
+            ep->close();
+            raw->start_server(qb::io::endpoint{"127.0.0.1", 0}, {"h3"}, {});
+            ep->set_backend(std::move(its));
+            raw->queued_events.push_back({t::kind::connection_closed, 5, 0, 7, "told by the backend given", {}});
+        }
+        bool
+        start() {
+            return listens ? ep->listen(qb::io::uri{"quic://127.0.0.1:0"}, {}, {}) : ep->connect(qb::io::uri{"quic://127.0.0.1:4433"});
+        }
+    };
+    using quic_close_alloc_test::injection::asked;
+    for (const bool listens : {true, false})
+        for (const bool given : {false, true}) {
+            bool met = true;
+            for (int nth = 0; met; ++nth) {
+                ASSERT_LT(nth, 64) << "the sweep does not end";
+                std::thread{[&] {
+                    SCOPED_TRACE(std::string(listens ? "listen()" : "connect()")
+                                 + (given ? ", a backend given since a close" : ", a first start") + ", allocation " + std::to_string(nth)
+                                 + " refused");
+                    qb::io::async::init();
+                    static_cast<void>(qb::io::async::run(EVRUN_NOWAIT)); // the thread's loop is built
+                    started    one{listens, given};
+                    const auto registered = qb::io::async::listener::current.size();
+                    const auto state      = one.ep->current_state();
+                    const int  calls      = one.raw->start_server_calls + one.raw->start_client_calls;
+                    const auto before     = asked;
+                    bool       threw      = true;
+                    met                   = t::refusing(nth, [&] {
+                        EXPECT_TRUE(one.start());
+                        threw = false;
+                    });
+                    if (!met) { // nothing was refused: what the start asks for
+                        const auto first = asked - before;
+                        EXPECT_EQ(qb::io::async::listener::current.size(), registered + 2) << "the socket's watcher and the timer";
+                        one.ep.reset();
+                        started    next{listens, given};
+                        const auto again = asked;
+                        EXPECT_TRUE(next.start());
+                        EXPECT_EQ(first, asked - again + 2) << "the two registrations were not asked of the allocator: the case proves nothing";
+                        return;
+                    }
+                    if (!threw)
+                        return;
+                    EXPECT_FALSE(one.ep->is_open()) << "a start that threw left the endpoint open";
+                    EXPECT_EQ(static_cast<int>(one.ep->current_state()), static_cast<int>(state));
+                    EXPECT_EQ(qb::io::async::listener::current.size(), registered) << "a start that threw left a watcher on the loop";
+                    if (given && one.raw->configure_calls == 0) {
+                        EXPECT_EQ(one.raw->start_server_calls + one.raw->start_client_calls, calls);
+                        one.ep->poll();
+                        EXPECT_EQ(one.ep->times('-', 5), 1u) << "what the backend given since the close had still to tell was dropped";
+                    }
+                    EXPECT_TRUE(one.start()) << "a start that threw left its socket bound, or its backend started";
+                    EXPECT_TRUE(one.ep->is_open());
+                }}.join();
+            }
+        }
+}
+
+/**
  * @test A batch kept after a refused listing is told with its texts whole
  * @brief The listing of a server's first peer is refused: the batch is kept -- that peer's `connected` and, behind it,
  *        its close, each with a text longer than a string keeps in place. The listing comes before anything is taken

@@ -516,6 +516,46 @@ TEST(QuicNativeAllocFailure, AClientsStartThatAnAllocationRefusedIsMadeAgainOnTh
 }
 
 /**
+ * @test An endpoint's start that an allocation refused is made again on the backend its program attached
+ * @brief Huly QB-1389: a native backend starts once. Refused the registration of its socket's watcher, or of its timer, once
+ *        the backend had started, a `connect()` threw and left the endpoint open, and none could be made again. Every
+ *        allocation of a thread's first `connect()` is refused in turn: the endpoint is open when it returned, closed when it
+ *        threw, and the same start then returns.
+ */
+TEST(QuicNativeAllocFailure, AnEndpointsStartThatAnAllocationRefusedIsMadeAgainOnTheBackendAttached) {
+    if (kStlAllocatesInNoexcept)
+        GTEST_SKIP() << "MSVC's debug STL allocates a container proxy in noexcept moves: an injected failure there terminates in the library";
+    qb::io::quic::tls_config tls;
+    tls.verify_peer     = false;
+    std::size_t refused = 0, n = 1;
+    for (bool reached = true; reached && n < kBound; ++n)
+        std::thread{[&] { // the first start of its thread: the loop's registrations are allocated, none is given again
+            SCOPED_TRACE("allocation " + std::to_string(n));
+            qb::io::async::init();
+            static_cast<void>(qb::io::async::run(EVRUN_NOWAIT));
+            qb::io::async::quic::endpoint ep{qb::io::quic::make_native_backend()};
+            const qb::io::uri             remote{"quic://127.0.0.1:4433"};
+            bool                          threw = false;
+            arm(n);
+            try {
+                static_cast<void>(ep.connect(remote, tls));
+            } catch (std::bad_alloc const &) {
+                threw = true;
+            }
+            reached = disarm();
+            refused += threw ? 1 : 0;
+            EXPECT_EQ(ep.is_open(), !threw);
+            if (threw) {
+                EXPECT_NO_THROW(EXPECT_TRUE(ep.connect(remote, tls))) << "the start that threw had started the backend";
+                EXPECT_TRUE(ep.is_open());
+            }
+        }}
+            .join();
+    EXPECT_LT(n, kBound) << "the sweep never reached the start's last allocation";
+    EXPECT_GE(refused, 3u) << "the two registrations, and one of the backend's";
+}
+
+/**
  * @test A queued send that an allocation refused counts nothing: the queue's frames stay free
  * @brief Huly QB-1283: the native send counted a chunk before it
  *        queued it, and an allocation that failed in between left a frame counted that was never queued -- the queue's

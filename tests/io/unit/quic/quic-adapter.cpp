@@ -9267,6 +9267,213 @@ TEST(QuicAdapterConnector, ABackendStartedAndGivenAfterACloseIsServedPastAStartT
         }
 }
 
+namespace quic_adapter_started_test {
+/// What refuses a start of the endpoint's own before its backend is reached.
+enum class refusal {
+    address, ///< the remote address does not resolve: a client's
+    port,    ///< the port is another socket's: a server's
+    mode     ///< the system keeps the socket blocking
+};
+/// How the endpoint closed: the port of a close that its backend told stays its own, and serves the backend given since.
+enum class closed_by { itself, its_backend, its_backend_given_there };
+
+/// A start of the endpoint's own refused so: what `listen()` or `connect()` answered, and the system's error.
+template <typename Endpoint>
+void
+is_refused(Endpoint &endpoint, bool serves, refusal how) {
+    qb::io::udp::socket holder;
+    ASSERT_EQ(holder.bind(qb::io::endpoint{"127.0.0.1", 0}), 0);
+    const auto port  = how == refusal::port ? holder.local_endpoint().port() : 0;
+    const auto start = [&] {
+        return serves ? endpoint.listen(qb::io::uri{"quic://127.0.0.1:" + std::to_string(port)}, "", "")
+                      : endpoint.connect(qb::io::uri{how == refusal::address ? "quic://256.0.0.1:4433" : "quic://127.0.0.1:4433"});
+    };
+    if (how == refusal::mode) {
+        const qb::io::test::modes_kept kept;
+        EXPECT_FALSE(start());
+        EXPECT_EQ(qb::io::socket::get_last_errno(), kept.refusal);
+        EXPECT_EQ(kept.asked, 1);
+        return;
+    }
+    EXPECT_FALSE(start());
+    if (how == refusal::port) {
+        EXPECT_EQ(qb::io::socket::get_last_errno(), EADDRINUSE) << "the refusal's own error was lost";
+    }
+}
+
+/// What a refused start leaves of a closed endpoint and of the backend it was given since, which the program started: its
+/// sessions, what it had still to tell, its socket when it has one, and the start that follows.
+template <typename Endpoint>
+void
+a_refused_start_leaves_the_backend_given_since(bool serves) {
+    const std::uint64_t peer = serves ? 5 : 0;
+    for (const auto closed : {closed_by::itself, closed_by::its_backend, closed_by::its_backend_given_there})
+        for (const auto how : {refusal::address, refusal::port, refusal::mode}) {
+            if (how == (serves ? refusal::address : refusal::port))
+                continue; // a server resolves no remote address, a client asks for no port
+            SCOPED_TRACE("closed " + std::to_string(static_cast<int>(closed)) + ", refused " + std::to_string(static_cast<int>(how)));
+            FakeQuicBackend *first = nullptr, *raw = nullptr;
+            Endpoint         endpoint{make_fake(first)};
+            ASSERT_TRUE(serves ? endpoint.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", "")
+                               : endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+            const auto port = endpoint.local_endpoint().port();
+            const auto give = [&] {
+                auto next = make_fake(raw);
+                if (serves)
+                    raw->start_server(qb::io::endpoint{"127.0.0.1", 0}, {"h3"}, {});
+                else
+                    start(*raw);
+                endpoint.set_backend(std::move(next));
+                quic_adapter_test::queue_stream_data(*raw, peer, 1, "ping");
+            };
+            if (closed == closed_by::itself)
+                endpoint.close();
+            else {
+                if (closed == closed_by::its_backend_given_there)
+                    endpoint.at_close = [&] {
+                        give();
+                        is_refused(endpoint, serves, how); // the start a close's handler makes
+                    };
+                queue_close_of(*first, 0);
+                endpoint.poll();
+            }
+            ASSERT_EQ(endpoint.current_state(), State::closed);
+            if (closed != closed_by::its_backend_given_there)
+                give();
+            endpoint.poll();
+            const auto session = endpoint.session_handle(peer, 1);
+            ASSERT_NE(session, nullptr) << "the backend given since the close is not served";
+            endpoint.closes.clear();
+            quic_adapter_test::queue_stream_data(*raw, peer, 5, "pong"); // still to tell
+            const int configured = raw->configure_calls, started = raw->start_server_calls + raw->start_client_calls;
+
+            is_refused(endpoint, serves, how);
+
+            EXPECT_EQ(endpoint.backend(), raw);
+            EXPECT_EQ(endpoint.current_state(), State::closed);
+            EXPECT_EQ(raw->configure_calls, configured) << "a start that was refused reached the backend";
+            EXPECT_EQ(raw->start_server_calls + raw->start_client_calls, started);
+            EXPECT_EQ(endpoint.session_handle(peer, 1), session) << "the session of the backend given since the close was cleared";
+            endpoint.poll();
+            EXPECT_NE(endpoint.session_handle(peer, 5), nullptr) << "what the backend had still to tell was dropped";
+            EXPECT_TRUE(endpoint.closes.empty());
+            EXPECT_FALSE(session->is_disposed());
+            if (closed != closed_by::itself) { // the socket its backend's close left serves the one given since
+                qb::io::udp::socket from;
+                ASSERT_TRUE(from.init(AF_INET));
+                const int  read = raw->udp_datagrams;
+                const char byte = 'x';
+                ASSERT_EQ(from.write(&byte, 1, qb::io::endpoint{"127.0.0.1", port}), 1);
+                ASSERT_TRUE(qb::io::test::pump_until([&] { return raw->udp_datagrams > read; })) << "the refused start closed its socket";
+            }
+            // A start that nothing refuses takes that backend out of what it did, and starts it.
+            ASSERT_TRUE(serves ? endpoint.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", "")
+                               : endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+            EXPECT_EQ(raw->start_server_calls + raw->start_client_calls, started + 1);
+            EXPECT_EQ(endpoint.session_count(), 0u);
+            EXPECT_TRUE(endpoint.is_open());
+        }
+}
+
+/// A facade with stream sessions that keeps the closes it is told, and runs a step in the next one.
+template <template <typename, typename> class Facade>
+class Steps : public Facade<Steps<Facade>, qb::io::test::DummyQuicStreamSession> {
+public:
+    using Facade<Steps<Facade>, qb::io::test::DummyQuicStreamSession>::Facade;
+
+    std::vector<std::uint64_t> closes;
+    std::function<void()>      at_close;
+
+    void
+    on(qb::io::async::quic::event::connection_closed const &ev) {
+        closes.push_back(ev.connection_id);
+        if (at_close)
+            std::exchange(at_close, nullptr)();
+    }
+};
+} // namespace quic_adapter_started_test
+
+/**
+ * @test A start refused before it reached the backend given since a close leaves that backend, and all that it says, in place
+ * @brief Huly QB-1389: the sessions of a backend that the program started were cleared, and what it had still to tell dropped,
+ *        by a `connect()` whose address does not resolve, a `listen()` whose port is taken, or a socket the system keeps
+ *        blocking. The socket it was served by, when the close before it was told by a backend, was closed too.
+ */
+TEST(QuicAdapterConnector, AStartRefusedBeforeItsBackendLeavesTheOneGivenSinceTheClose) {
+    namespace t = quic_adapter_started_test;
+    t::a_refused_start_leaves_the_backend_given_since<t::Steps<qb::io::async::quic::connector>>(false);
+}
+TEST(QuicAdapterServer, AStartRefusedBeforeItsBackendLeavesTheOneGivenSinceTheClose) {
+    namespace t = quic_adapter_started_test;
+    t::a_refused_start_leaves_the_backend_given_since<t::Steps<qb::io::async::quic::server>>(true);
+}
+
+/**
+ * @test A server whose listener's close was told listens again on the port its own socket still holds
+ * @brief The socket of a close that the backend told stays bound, and serves the backend given since (Huly QB-1283): the next
+ *        `listen()` on that port is refused by no one but it, and takes it -- the backend in place, or another given since.
+ */
+TEST(QuicAdapterServer, AServerListensAgainOnThePortItsToldCloseLeftBound) {
+    namespace t = quic_adapter_started_test;
+    for (const bool given : {false, true}) {
+        SCOPED_TRACE(given ? "a backend given since" : "the backend in place");
+        FakeQuicBackend                      *raw = nullptr;
+        t::Steps<qb::io::async::quic::server> server{make_fake(raw)};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        const auto port = server.local_endpoint().port();
+        t::queue_close_of(*raw, 0);
+        server.poll();
+        ASSERT_EQ(server.current_state(), State::closed);
+        if (given)
+            server.set_backend(make_fake(raw));
+        const int started = raw->start_server_calls;
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:" + std::to_string(port)}, "", ""));
+        EXPECT_EQ(raw->start_server_calls, started + 1);
+        EXPECT_EQ(server.local_endpoint().port(), port);
+        EXPECT_TRUE(server.is_open());
+    }
+}
+
+/// @test A start's notice may take away the backend given since the close: the start makes one of the endpoint's own (Huly
+///       QB-1389)
+TEST(QuicAdapterEndpoint, AStartWhoseNoticeTakesTheGivenBackendAwayMakesItsOwn) {
+    class Taker : public qb::io::async::quic::endpoint {
+    public:
+        using endpoint::endpoint;
+        bool takes = false;
+
+    protected:
+        void
+        dispatch(qb::io::async::quic::backend_replaced const &) noexcept override {
+            if (std::exchange(takes, false))
+                set_backend(nullptr);
+        }
+    };
+    FakeQuicBackend *raw = nullptr;
+    Taker            client{make_fake(raw)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    client.close();
+    client.set_backend(make_fake(raw));
+    client.takes = true;
+    EXPECT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    EXPECT_FALSE(client.takes) << "the start told no notice: the case proves nothing";
+    EXPECT_NE(client.backend(), nullptr);
+    EXPECT_TRUE(client.is_open());
+}
+
+/// @test A start refused at its socket leaves none behind: the next one may be of another address family (Huly QB-1389)
+TEST(QuicAdapterEndpoint, AStartRefusedAtItsSocketLeavesNoSocketOfItsFamily) {
+    qb::io::udp::socket holder, probe;
+    ASSERT_EQ(holder.bind(qb::io::endpoint{"127.0.0.1", 0}), 0);
+    if (probe.bind(qb::io::endpoint{"::1", 0}) != 0)
+        GTEST_SKIP() << "no IPv6 loopback here";
+    FakeQuicBackend              *raw = nullptr;
+    qb::io::async::quic::endpoint server{make_fake(raw)};
+    ASSERT_FALSE(server.listen(qb::io::uri{"quic://127.0.0.1:" + std::to_string(holder.local_endpoint().port())}, "", ""));
+    EXPECT_TRUE(server.listen(qb::io::uri{"quic://[::1]:0"}, "", "")) << "the socket of the refused start was kept, of its family";
+    EXPECT_EQ(server.local_endpoint().af(), AF_INET6);
+}
+
 /// @test The generation a close ended, begun by the endpoint or by the program, stays over when the next start fails, until
 ///       its backend says that none stands; so does a backend that does not say whether it is started, once it refused one
 ///       (Huly QB-1389)
