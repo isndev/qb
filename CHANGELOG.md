@@ -1178,6 +1178,11 @@ policy.
   CPU taken a yield can cost a whole time slice, and one pass could hold the core's timers and messages for seconds.
   Nothing is lost there: the events stay queued, in order, for the next pass.
 
+- **An oversize event sent in answer to the dead letter of another no longer holds the core (Huly QB-1375).** A
+  `DeadLetterHandler` that sent an event wider than the mailbox to the same core, each time it was told of one, kept the
+  pass of its core going for as long as it answered. A pass now discards one such event for each destination, and goes
+  on with what is queued behind it the next time.
+
 - **A session leaves its registry when its server's own `disconnected()` throws (3.4, Huly QB-1352).** A server that
   overrides `disconnected(uuid)` runs its code, then calls the registry's, which removes the session. When that code
   threw first, the session that had ended stayed registered. The exception is now contained and logged, as those of the

@@ -362,12 +362,13 @@ The ring enqueue is all-or-nothing, so an event wider than 1023 buckets is not *
 ```cpp
 if (unlikely(event.bucket_size > kMaxDeliverableBuckets)) {
     QB_LOG_CRIT(…);
+    const std::size_t width = event.bucket_size; // before the event is destroyed
     __dead_letter__(event, DeadLetterReason::oversize);
     _router.dispose(event);
 ```
 <!-- src: qb/src/qb/core/VirtualCore.cpp:650-657 -->
 
-The event is disposed (its destructor *does* run), the pipe advances past it, and the rest of the pipe keeps flowing. **The message is lost and nothing at the call site says so** — the traces are a `LOG_CRIT` naming source, destination and bucket count, and an `oversize` dead letter on the sending core (counted in `CoreStats`, handed to its `DeadLetterHandler`). A malformed `bucket_size == 0`, reachable only by overflowing that `uint16_t` with a ≥ 65536-bucket `allocated_push`, cannot even be stepped over, so the rest of that pipe is discarded instead (`src/qb/core/VirtualCore.cpp:639-647`). Pinned by `OversizeEvent.OversizedEventDoesNotWedgeTheEngine` in `qb/tests/core/system/messaging/oversize-event-probe.cpp`.
+The event is disposed (its destructor *does* run), the pipe advances past it, and the next pass goes on with the rest of the pipe (until 3.4 the same pass did, Huly QB-1375). **The message is lost and nothing at the call site says so** — the traces are a `LOG_CRIT` naming source, destination and bucket count, and an `oversize` dead letter on the sending core (counted in `CoreStats`, handed to its `DeadLetterHandler`). A malformed `bucket_size == 0`, reachable only by overflowing that `uint16_t` with a ≥ 65536-bucket `allocated_push`, cannot even be stepped over, so the rest of that pipe is discarded instead (`src/qb/core/VirtualCore.cpp:639-647`). Pinned by `OversizeEvent.OversizedEventDoesNotWedgeTheEngine` in `qb/tests/core/system/messaging/oversize-event-probe.cpp`.
 
 ### `allocated_push` sizes the **tail**, not the event
 

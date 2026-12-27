@@ -671,10 +671,14 @@ VirtualCore::__flush_pipes__() noexcept {
                                       << " buckets exceeds the " << kMaxDeliverableBuckets
                                       << "-bucket mailbox ring, so it can never be delivered cross-core. Keep events small and move bulk "
                                          "data behind a pointer member (see Pipe::allocated_push).");
+                    const std::size_t width = event.bucket_size; // before the event is destroyed
                     __dead_letter__(event, DeadLetterReason::oversize);
                     _router.dispose(event);
-                    cur += event.bucket_size;
-                    continue;
+                    cur += width;
+                    // One a pass (Huly QB-1375): the letter's handler and the event's destructor are the program's, and what
+                    // they queue for this same core, an oversize event again, is behind this one. The next pass goes on.
+                    left = Refusal::kept;
+                    break;
                 }
 
                 // The ring is full: backpressure. The cold half of this function -- the count, the stopped core, the

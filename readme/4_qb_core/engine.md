@@ -287,7 +287,7 @@ A failed `try_send` falls into one of five cases, tested in this order (`src/qb/
 | Case | Test | Action |
 |---|---|---|
 | Malformed | `bucket_size == 0` | cannot be stepped over — log `LOG_CRIT` and **discard the rest of that pipe** |
-| Permanently undeliverable | `bucket_size > kMaxDeliverableBuckets` | log `LOG_CRIT`, **dispose** the event (its destructor runs) and skip it — an `oversize` dead letter |
+| Permanently undeliverable | `bucket_size > kMaxDeliverableBuckets` | log `LOG_CRIT`, **dispose** the event (its destructor runs) and skip it — an `oversize` dead letter; what is queued behind it goes with the next pass (Huly QB-1375) |
 | Stopped destination | the destination's core has published its "stopped" flag | **dispose** what is queued for it, this event first — `peer_stopped` dead letters (Huly QB-1370), or a drop counted in `events_dropped` for a best-effort event: nothing will read that mailbox again, so there is nothing to wait for; the refused attempt is counted in `sends_blocked`, once a pass |
 | Best-effort | `state.bits.qos == 0` | drop it **without** disposing — this is the drop path the `EventQOS0` `static_assert` protects; counted in `events_dropped` |
 | Guaranteed | otherwise | a partial flush at once when the peer is stalled and this core has inbound work of its own; otherwise a bounded backoff, then a partial flush; every failed attempt is counted in `sends_blocked` |

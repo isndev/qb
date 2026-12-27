@@ -30,14 +30,20 @@
  * Pinned here at the exact boundary: `kMaxBuckets` buckets must deliver, `kMaxBuckets + 1`
  * must NOT wedge the engine. The oversize case is run on a detached thread with a watchdog
  * so a regression fails this test instead of hanging the whole suite.
+ *
+ * The last case (Huly QB-1375) is the program that answers the `oversize` dead letter with another such
+ * event for the same core, from its `DeadLetterHandler`: the answer joins the very pipe the flush walks,
+ * and a pass that went on to it would end only when the program stopped answering.
  */
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <chrono>
 #include <string>
 #include <future>
+#include <utility>
 #include <gtest/gtest.h>
 #include <qb/actor.h>
 #include <qb/main.h>
@@ -154,6 +160,55 @@ run_case(std::size_t extra, std::chrono::seconds budget) {
     return true;
 }
 
+/// Sends one oversize event, which its core's dead-letter handler answers `kAnswers` times with another, and counts at
+/// each tick the letters of that pass. Written by core 0's thread, read by the test after join().
+class OvAnswered final
+    : public qb::Actor
+    , public qb::ICallback {
+    const qb::ActorId         _to;
+    const qb::mono_time       _give_up = qb::mono_now() + std::chrono::seconds(30);
+    static inline OvAnswered *_self    = nullptr;
+
+public:
+    static constexpr int kAnswers = 64;
+    static inline int    letters = 0, in_this_pass = 0, most_in_a_pass = 0;
+
+    explicit OvAnswered(qb::ActorId to)
+        : _to(to) {
+        _self   = this;
+        letters = in_this_pass = most_in_a_pass = 0;
+    }
+    ~OvAnswered() override {
+        _self = nullptr;
+    }
+    void
+    send_oversize() {
+        static_cast<void>(getPipe(_to).allocated_push<BigEvent>(extra_for_buckets(kMaxBuckets + 1)));
+    }
+    static void
+    on_letter(qb::DeadLetter const &letter) {
+        if (letter.reason != qb::DeadLetterReason::oversize || _self == nullptr)
+            return;
+        ++in_this_pass;
+        if (++letters <= kAnswers)
+            _self->send_oversize();
+    }
+    qb::io::async::task<bool>
+    onInit() override {
+        registerCallback(*this);
+        send_oversize();
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) override {
+        most_in_a_pass = std::max(most_in_a_pass, std::exchange(in_this_pass, 0));
+        if (letters <= kAnswers && qb::mono_now() < _give_up)
+            return;
+        push<TailEvent>(_to);
+        kill();
+    }
+};
+
 } // namespace
 
 // The largest event that still fits the ring must be delivered intact.
@@ -184,4 +239,27 @@ TEST(OversizeEvent, OversizedEventDoesNotWedgeTheEngine) {
     EXPECT_EQ(g_payload_alive.load(), 0) << "the undeliverable event's payload was not disposed — dropping it must free "
                                             "its heap exactly like every other terminal path";
     EXPECT_EQ(g_oversize_reported.load(), 1) << "the drop is a dead letter, reported by the sending core as `oversize`";
+}
+
+// Each pass meets the one event the pipe holds as it begins, and leaves its answer to the next (Huly QB-1375).
+TEST(OversizeEvent, AnOversizeEventSentBackByTheHandlerWaitsForTheNextPass) {
+    if (std::thread::hardware_concurrency() < 2u)
+        GTEST_SKIP() << "requires-multicore: needs a second core to exercise cross-core delivery";
+    g_big           = 0;
+    g_tail          = 0;
+    g_payload_alive = 0;
+    {
+        qb::Main main;
+        main.core(0).setDeadLetterHandler(&OvAnswered::on_letter);
+        const auto receiver = main.addActor<OvRecv>(1);
+        main.addActor<OvAnswered>(0, receiver);
+        main.start(false);
+        main.join();
+        ASSERT_FALSE(main.hasError());
+    }
+    EXPECT_EQ(OvAnswered::letters, OvAnswered::kAnswers + 1) << "the first event and every answer are dropped, each reported once";
+    EXPECT_EQ(OvAnswered::most_in_a_pass, 1) << "one flush went on with what its own drops had the program send";
+    EXPECT_EQ(g_big.load(), 0) << "an oversized event cannot be delivered cross-core";
+    EXPECT_EQ(g_tail.load(), 1) << "traffic queued behind them must still be delivered";
+    EXPECT_EQ(g_payload_alive.load(), 0) << "every dropped event is destroyed once";
 }
