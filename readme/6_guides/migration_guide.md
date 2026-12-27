@@ -769,6 +769,12 @@ Then read the two tables. The first holds what stops your build, with the edit t
 | a class template of yours on a private or protected client base, given a type that cannot be instantiated | qb finds a base that is not public by a call that completes the type | make the base public |
 | `ch.register_select_waiter(state, idx)` on a `qb::io::async::channel`, in an awaiter of yours | the node and the state are the caller's: the channel keeps no share of them | a `channel<T>::select_entry entry` beside the state, `ch.register_select_waiter(entry, *state, idx)`, and `ch.unregister_select_waiter(entry)` before either goes away |
 | a function pointer to `pipeline_worker()`, or to `async_stream<T>::backpressure_fill_task()` or `debounce_produce_task()`, declared with the parameters of 3.3 | the last parameter is a type of qb's own; a call compiles as it did | `auto p = ...` |
+| `get_state()->callbacks` of a `cancellation_token`, used as a `std::vector` | it is a type of qb's own, which answers `size()` and `empty()` alone | `on_cancel()` to add a callback, `remove_on_cancel()` to take one away |
+| a structured binding of `quic::event::connection_closed`, `quic::event::stream_closed` or `qb::io::quic::backend_event` | each has new members at its end: `code_space`; `one_half`; `one_half`, `direction` and `code_space` | name every member |
+| a call of `pause_reading()`, `resume_reading()`, `reading_paused()` or `protocol_pass()` in a class on one of qb's streams and on another base that has a function of that name | qb's streams have these four too: the call is ambiguous | `other_base::pause_reading()`, or another name for yours |
+| `connect<Socket>(uri, [](auto &&...args) { ... })`, written for one argument | a callback that can take `(Socket &&, std::error_code const &)` is given the error too | `[](Socket &&s) { ... }` |
+| a `switch` without `default` on `event::disconnect_reason` or on the `kind` of `qb::io::quic::backend_event`, built with `-Werror` | new values: `handler_error` for the first, `stream_limit_raised` and `peer_stop_sending` for the second | a case for each, or a `default` |
+| `report_abandoned_coroutine_frames(count, scheduler)` | it takes the reason too | a `coroutine_abandon_reason` as third argument |
 | OpenSSL older than 3.0, LibreSSL, BoringSSL or AWS-LC | qb never compiled with them; the configure now says so | OpenSSL 3.0 or later |
 | in a Debug build with `cl` or `clang-cl`, a static C++ library, or a source built outside qb's CMake targets, at Microsoft's default `_ITERATOR_DEBUG_LEVEL` | qb is compiled at level 0, so that an event may hold a `std::vector` by value in Debug too; the linker answers `LNK2038`, qb's headers an `#error` | `_ITERATOR_DEBUG_LEVEL=0` for the whole program: [the three cases](../7_reference/building.md#microsofts-iterator-checks). Release does not change |
 | `find_package(qb)` beside an OpenSSL of another major than qb's, or a libngtcp2 older than the one qb was built with | the program failed at its link or when it ran; qb now reports itself not found, with the reason | the command that the message gives, or build qb again |
@@ -795,6 +801,25 @@ Four functions that judge something no longer answer "refused" when they could n
 | Where | In 3.3 | In 3.4 | What to do |
 |---|---|---|---|
 | `qb::deadline` built by hand from a date | `at_ns` counted from the Unix epoch | it counts the monotonic clock: a date never expires | `qb::deadline_in(ctx, d)`, or `qb::deadline_at(qb::mono_now() + d)`. Do not send one to another process: send what is left |
+| a `qb::CircuitBreaker` or a `qb::rate_limiter` that `ask_guarded()` or `acquire(ctx)` uses, and that you also call yourself with `ctx.time()` | both functions read `ctx.time()`, a date | both read the monotonic clock. With a date beside it, a breaker stays open or lets a call in at once, and a limiter stops refilling or fills at once | give `allow()`, `on_failure()`, `on_abandoned()`, `try_acquire()` and `tokens()` the same clock: `std::chrono::duration_cast<std::chrono::nanoseconds>(qb::mono_now().time_since_epoch()).count()` |
+| the id that `on_cancel()` returns, kept in an `int` | a small number | takes more than 32 bits from the first one: an `int` cuts it, and `remove_on_cancel()` removes nothing | keep it in a `cancellation_token::id_type` |
+| `open_bidirectional_stream(id)` or `open_unidirectional_stream(id)` of a QUIC server, `id` a connection it no longer holds | opened the stream on its only connection | throws `std::runtime_error` | use the id that `event::connected` gives, and drop it at `event::connection_closed` |
+| `error_code` and `reason_phrase` of `quic::event::connection_closed`, when the peer closed | 0 and a fixed text | the code and the reason that the peer sent | read `code_space` first: it says what the code is a code of |
+| an async UDP object that receives a datagram longer than `max_read_buffer_size()` leaves room for, or sends one that the system refuses | ended | goes on: the datagram is dropped and counted | read `transport::udp::dropped_reads()` and `dropped_writes()`, not `on(event::disconnected&&)`; a `read()` or a `write()` you call answers `qb::io::ErrDatagramDropped` |
+| an exception that leaves a handler: `on(message)`, `on(event::timer&)`, `on(Session&)` of a server | ended the process, for most handlers | ends the connection, with `disconnect_reason::handler_error` and a line at `WARN`; a UDP object, an acceptor or a QUIC endpoint goes on | catch it in the handler, and drop the `noexcept` of an `onMessage()` of yours: with it, the process still ends. If something restarts your program when it stops, stop it yourself at that reason |
+| a `CoroutineScheduler` that your program owns, destroyed while coroutines wait on it | left them, and their destructors never ran | destroys them | destroy it on its own thread, before that thread's listener and before what the coroutines use, and not from one of them |
+| `disconnect()` of a TLS socket | closed without `close_notify` | sends it: the peer reads a clean end | `quiet_shutdown()` first, for a stream that you cut |
+| a TCP session that your program still holds when its server ends | went on | ends with it: its transport is closed, and `on(event::disconnected&&)` is not called | do its last work before the server ends |
+| a member of your class that has the name of one of qb's, such as `transport()`, `server()` or `is_connected()` | could answer for qb | qb asks its own: yours is not called | do not count on it to change what qb does; the CHANGELOG lists the names, under `Changed` |
+| `%z`, `%Z` and `%s` in `format_utc()` | the time zone of the machine | UTC's | nothing, unless you read them back as local |
+| a date that the clock does not hold: past 2262 with libstdc++ | another date | `wall_time::max()`, or `std::nullopt` from `parse_utc()` and `from_iso8601()` | test the `nullopt` |
+| `parse_time_of_day("14:30:45.5")` | 5 microseconds past the second | half a second past | remove what corrected it |
+| `ev_now()` after `updateTimeout()` or `setTimeout()` | had just been read again | is what the loop read last | `qb::wall_now()` for the time of day |
+| the error of a `connect()` that failed before it reached the network: a name with no address, a TLS setup refused | the last error of the thread | its own: `EADDRNOTAVAIL`, `qb::io::ssl::failure_marker` | take it as the second argument of the callback, a `std::error_code const &` |
+| `set_max_read_buffer_size(n)`, `n` under 64 KiB | every read was refused, and the connection ended | reads up to `n` | nothing |
+| the window of a `qb::batcher` | counted from the first run of its timer | counts from the first item of the batch | nothing: a batch may leave earlier |
+| `coroutine_scope::join_any()`, when several tasks have ended | the lowest index among them | the one that ended first | nothing |
+| `getTimeout()` of a `with_timeout` given a negative value | that value | zero | test for zero |
 | a program your process launches | inherited the sockets of qb and the files of `sys::file` | inherits none | to hand one over: `fcntl(s.native_handle(), F_SETFD, 0)`, or `SetHandleInformation()` on Windows |
 | `Context::client().trust("ca.pem")` on Windows | trusted that file alone | trusts the file and what Windows trusts, as on Linux and macOS | for the file alone: `Context::adopt(SSL_CTX_new(TLS_client_method()))`, then `trust()` and `verify()` |
 | `md5()`, `sha1()`, `sha256()`, `sha512()` of a string that OpenSSL refuses to digest | returned zeros, or an earlier iteration | an empty string | refuse an empty digest before you compare two |
@@ -827,15 +852,23 @@ Callbacks given by name are copied in the three modules, where some calls kept a
 
 **qbm-pgsql**
 
+- What follows the `]` of a connection string is read, where 3.3 ignored it. With `?ssl_verify=full`, the certificate of the server is verified, and `tcp::database` or a Unix socket refuses the string: use `tcp::ssl::database`. To connect as 3.3 did, take the parameter out. An `=` in the user or the password is sent as you wrote it, where it was dropped.
+- These connection strings are refused, where 3.3 read them: a text after the `]` that is not `?name=value&...` with `channel_binding`, `require_auth` or `ssl_verify` as names; a `?` before the `]`; an `=` in the host or in the database; no `[database]`, or no `]`; an IPv6 address in brackets, to be written `tcp://user:password@::1:5432[database]`. `error()` says what is wrong. The form is in `readme/connection.md` of the module.
+- `connect()` given a string or options, on a connection that is ready, answers `true` only if the session was made under the same options, the alias aside. Under others it answers `false` and keeps the session, where 3.3 answered `true`: `disconnect()` first.
+- `error::field_type_mismatch` is an `error::client_error`, where it was a `db_error` alone: put its `catch` before the one of `client_error`.
 - A structured binding of `connection_options` or of `stats()` names the new members at its end.
 - `result()` of a temporary reply is the value itself: a non-const reference bound to it no longer compiles. Name the reply first.
 - A binary column is read as the types that hold its values, else `error::field_type_mismatch`. Write `sum(n)::bigint` where you read a `sum(bigint)` as an `int64_t`.
 - A number read from a text column is the whole text, blanks around it aside: `12.75` read as an `int`, or a street address, throws `error::client_error`, where it gave the number the text began with. Every column of `execute(sql)` with no argument comes as text. Convert in the SQL: `trunc(price)::int`.
 - A `connect()` kept in a variable answers, at each `co_await`, of the connection as it is then, and dials with the options it was given.
 - A failed query is read with `r.error()`: the member `_err` is empty where there is no error, and `r._err.code` no longer compiles. A `COMMIT` of a failed transaction answers its error (`25P02`), where it answered ok.
-- `connect(dsn)` answers `false` for a string it cannot read, where it threw. `connect_timeout` bounds the whole attempt, transport and handshake together, where each had it: raise it if a slow network needs more.
+- `connect(dsn)` answers `false` for a string it cannot read, where it threw; `connection_options::parse()` still throws. `connect_timeout` bounds the whole attempt, transport and handshake together, where each had it: raise it if a slow network needs more.
 - What an error callback throws no longer leaves `disconnect()`: handle it in the callback.
 - `query_stream()` whose rows all came answers an error, `34000`, when another statement of the connection rolled its block back before its end.
+- A statement that waits in a block that failed has its error callback called, with a `client_error` that starts `not sent`; 3.3 called nothing.
+- A float in `results.json()`, in a text parameter or in an array is written as PostgreSQL writes it: `100000`, where it was `1e+05`.
+- After `disconnect()`, `error()` reads `database disconnected by client`.
+- A reconnection run ends when the server asks for an authentication method that the module does not have, such as GSSAPI, where it tried again. A refused login ends it, as before.
 
 **qbm-redis**
 
@@ -847,31 +880,56 @@ Callbacks given by name are copied in the three modules, where some calls kept a
 - A failure text that starts `"reconnection attempts exhausted"` says more after those words.
 - `connect(uri)` sets `uri()` when its attempt begins, and no longer at the call. Kept in a variable, it dials its address at each `co_await`, and answers of the client as it is then.
 - `on_connected()`, `on_message()` and the other functions that set a hook throw `std::bad_alloc` when they cannot keep it, and are no longer `noexcept`: the hook set before stays.
+- `state()` of a parser says `PARSING_LENGTH`, `PARSING_BULK` and the like, or `COMPLETE`, where it said `READY` or `FAULT` alone: ask `is_parsing()` and `has_error()`.
+- `has_complete_value()` answers `true` for an error too, until `parse()` has returned it: read what `parse()` returns, and call `reset()` after an error.
+- The input buffer of a parser is one block: `readable_span_second()` is always empty. A reply that needs 512 MiB or more there is refused with `BUFFER_OVERFLOW`.
+- A command is not sent again by a retry while a `multi()` is open.
 
 **qbm-http, what stops a build**
 
-- A structured binding of `event::disconnected`, `ws::CloseResult`, `RedirectOptions` or `Http2GoAwayEvent`, of the `RequestContext` of a client, or of the `BatchRequestContext` of an HTTP/2 or HTTP/3 client, names every member.
+- A structured binding of `event::disconnected`, `ws::CloseResult`, `RedirectOptions`, `Http2GoAwayEvent` or `Http2StreamErrorEvent`, of the `RequestContext` of a client, or of the `BatchRequestContext` of an HTTP/2 or HTTP/3 client, names every member.
 - A `switch` on `PushPromiseFailureReason` that names every case has one more, `PEER_HEADER_LIST_SIZE_EXCEEDED`.
 - `HeaderValidator::validate_request_pseudo_headers()` is gone, and so is `detail::lower_header_name()`: the names of a message's headers are lowercase already.
+- `Http2ServerStream` no longer has `method`, `request_uri`, `decoded_header_fields`, `last_received_header_block_fragment`, `last_received_frame_header` and `application_tracking_id`: read `assembled_request.method()` and `assembled_request.uri()`. `send_continuation_frames()` of an HTTP/2 protocol is private: `send_headers_with_continuation()` sends the whole block.
 - `qbm::llhttp` is no longer installed: the parser is inside qbm-http. A program that declares `http_execute()` itself includes `<qbm/http/vendor/llhttp.h>` instead.
 - An HTTP/1.1 or HTTP/2 server session of yours that declares an `inactivity_timer_t` no longer compiles: rename it.
 - The functions that ask for memory, the non-const `Body::raw()` and `Body::try_as()` among them, are no longer `noexcept`: drop the word from an assertion or a function pointer of yours that names one.
 
 **qbm-http, a client**
 
+- On HTTP/1.1, `set_request_timeout()` covers a request from its push to its answer, the wait behind other requests included; 3.3 gave the whole time to that wait, and again to the answer. Under 1 s, a request that waits 0.7 s and is answered 0.7 s after it was sent got its answer: it now fails with `504`, or with `408` if its time ends before it is sent. Where requests queue, raise the timeout, to 2 s in this example.
+- On the three clients, a request keeps the timeout in force when it is pushed; in 3.3 a later `set_request_timeout()` could still change it. Set it before the push. A coroutine pushes at its first `co_await`.
+- A request with a field that cannot be sent, such as one with a line feed in its value, is answered `400` with the name of the field, and nothing is sent. The HTTP/2 client dropped the field and sent the rest, and the HTTP/3 client answered `503`. Clean the fields that you forward.
 - A response the client made itself says why in `Response::failure`, and no longer in its text alone.
 - A body that only the end of the connection delimits fails over TLS without `close_notify`: `set_ignore_tls_truncation(true)` accepts it.
 - An HTTP/2 or HTTP/3 request past the server's stream limit waits, where it failed.
-- `disconnect()` called from a callback gives its answers on the next turn of the loop, and the client keeps a copy of a callback given by name.
+- `disconnect()` called from a callback gives its answers on the next turn of the loop, and the client keeps a copy of a callback given by name. A push that the HTTP/1.1 client refuses under one of its callbacks is answered on that turn too, where it was inside the push. What a callback throws is logged, and no longer leaves `disconnect()`.
 - `Body::try_as()` answers without a value where the body does not decode.
+- `connect(cb)` of an HTTP/3 client that is closing answers `true` and connects after the close, where it answered `false`.
+- An HTTP/1.1 client destroyed while a `connect(cb)` waits calls `cb` with `false`, where it called nothing: what `cb` captured must live as long as the client.
+- A response of an HTTP/1.1 client whose `Content-Encoding` cannot be decoded is `502`, where it was `400`.
+- A `101` ends the connection of the persistent HTTP/1.1 client. One to a protocol that the request did not offer is `502`: name in its `Upgrade` each protocol you accept.
+- `push_requests({}, nullptr)` of the HTTP/1.1 client answers `true`, where it answered `false`.
+- `close_async()` of a WebSocket, when the peer closes first, completes once this side's Close has left.
 
 **qbm-http, a server**
 
+- `GET //host/path` has the path `//host/path`, which the router serves as `/host/path`; 3.3 read `host` as the host and `/path` as the path. Read the host in the `Host` field. Put a guard on the route group, not on the text of `path()`, and collapse the leading slashes before you build a file path or a `Location`.
+- A chunk of a request that declares more than `max_chunk_size`, 16 MiB by default, is answered `413`; 3.3 compared the limit with each piece it read, 64 KiB at most. A qb 3.3 client sends a chunked body as one chunk. For larger ones, raise `max_chunk_size` with `set_request_limits()`, 0 for no limit. The body as a whole keeps its own limit, `max_body_size`, 100 MiB by default.
+- `parse_cookies()` leaves out a name without `=`, where it gave a cookie with no value, and leaves out a malformed pair alone, where the others went with it. It takes double quotes off a value, and keeps single quotes and backslashes as they are. `parse_cookie_pairs()` gives every pair, a name that comes twice included.
+- `Connection: close` wins over `keep-alive` and over `session::keep_alive(true)`. An HTTP/1.0 request with a `Transfer-Encoding` is served, then its connection closes: a client that wants to keep it sends a `Content-Length`.
+- A field of a response whose value starts or ends with a space or a tab is refused on HTTP/2 and HTTP/3, and the stream is reset: trim the value.
 - A request with no `Host`, or two, is answered `400`, and so is any malformed one, where the connection closed without an answer. `CONNECT` is refused on HTTP/2 and HTTP/3.
 - An HTTP/1.1 request is cancelled with its connection, whichever side ended it: 3.3 cancelled it when the peer did, and HTTP/2 and HTTP/3 in every case.
 - An HTTP/2 handler that writes nothing for the session's inactivity timeout, 60 s by default, has its stream reset: write a heartbeat, or raise it.
 - An HTTP/3 server resets, as HTTP/2 does, a request whose body brings nothing for 10 s, and a response of which its client takes nothing for 30 s.
 - A static file over 1 MiB is streamed: `with_stream_threshold()` sets the size.
+- A request line with no version, or with `HTTP/2.0`, is answered `505`, where it was served.
+- An HTTP/3 request whose fields pass 1 MiB is answered `431`.
+- A response that the HTTP/2 server refuses for what it holds resets its stream with `INTERNAL_ERROR`, where it was `PROTOCOL_ERROR`, or `ENHANCE_YOUR_CALM` for a body too large.
+- An HTTP/2 connection holds 128 pushed streams at most. At that number `send_push_promise()` answers `PEER_CONCURRENCY_LIMIT_REACHED`: answer some, then promise the rest.
+- The `500` of a handler that threw no longer carries the body it had begun, nor the fields that describe a body.
+- A request whose cookies there is no memory for is answered `503`, where it was served with none.
 
 ## See also
 
