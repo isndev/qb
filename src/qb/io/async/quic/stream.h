@@ -237,7 +237,15 @@ public:
             this->disconnect(qb::io::async::event::disconnect_reason::buffer_overflow);
             return false;
         }
-        std::memcpy(_in.allocate_back(data.size()), data.data(), data.size());
+        char *place = nullptr;
+        if (!_in.take_back(data.size(), place)) [[unlikely]] {
+            // The memory refused: these octets are lost, and the stream with them. The session's caller ends it, with
+            // what a stream transport's read answers there: no reason, the error ENOMEM (Huly QB-1397).
+            static_cast<void>(qb::detail::refused_growth());
+            this->_system_error = qb::io::socket_error_no_memory;
+            return false;
+        }
+        std::memcpy(place, data.data(), data.size());
         this->account_read(data.size());
         return true;
     }

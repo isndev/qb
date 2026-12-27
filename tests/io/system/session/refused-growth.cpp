@@ -23,6 +23,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <memory>
 #include <new>
 #include <string>
 #include <string_view>
@@ -51,6 +53,7 @@
 #endif
 
 #include "../../shared/loopback_fixture.h"
+#include "../../shared/quic_test_doubles.h"
 #include "qb_test_global_allocation.h" // the twenty global allocation forms, replaced: admit() below refuses some
 
 using namespace std::chrono_literals;
@@ -462,6 +465,100 @@ TEST(RefusedStreamGrowth, AQuicSessionsPublishAnswersNullAndQueuesNothing) {
     EXPECT_TRUE(session.is_connected()) << "a publish the system refuses ended the session";
     EXPECT_NE(session.publish(LARGE.data(), LARGE.size()), nullptr);
     EXPECT_EQ(held(session.out()), "kept" + LARGE);
+}
+
+namespace refused_growth_test {
+
+/// What a QUIC stream's session heard, kept past the session.
+struct StreamLog {
+    std::string     heard;         ///< Its data, each piece with a ';': the text when it is short, its size otherwise.
+    int             ends   = 0;    ///< Times it was told its end.
+    int             reason = 1000; ///< The end's reason...
+    std::error_code error;         ///< ...and error.
+};
+
+class QuicStreams;
+
+/// A raw stream session: it takes what comes as it comes.
+class QuicStream : public qb::io::use<QuicStream>::quic::client<QuicStreams> {
+public:
+    using Base = qb::io::use<QuicStream>::quic::client<QuicStreams>;
+    using Base::Base;
+    void on(qb::io::async::event::pending_read &&event);
+    void on(qb::io::async::event::disconnected &&event);
+};
+
+class QuicStreams : public qb::io::async::quic::server<QuicStreams, QuicStream> {
+public:
+    using Base = qb::io::async::quic::server<QuicStreams, QuicStream>;
+    using Base::Base;
+    std::map<std::uint64_t, StreamLog> logs; ///< By stream id.
+};
+
+void
+QuicStream::on(qb::io::async::event::pending_read &&) {
+    auto &log = server().logs[id()];
+    log.heard += in().size() < 100 ? held(in()) : std::to_string(in().size());
+    log.heard += ';';
+    flush(in().size());
+}
+
+void
+QuicStream::on(qb::io::async::event::disconnected &&event) {
+    auto &log = server().logs[id()];
+    ++log.ends;
+    log.reason = event.reason;
+    log.error  = event.error_code;
+}
+
+/// `text` for stream `stream` of the connection 5, as the backend delivers it.
+qb::io::quic::backend_event
+stream_data(std::uint64_t const stream, std::string_view const text) {
+    const auto *const at = reinterpret_cast<std::byte const *>(text.data());
+    return {qb::io::quic::backend_event::kind::stream_data, 5, stream, 0, {}, {at, at + text.size()}};
+}
+
+} // namespace refused_growth_test
+
+// The input of a QUIC session grows under what the backend delivered: the one the system refuses ends as a stream
+// transport's, once; its stream is reset, and every octet that came for it is given back to its peer's window, what its
+// batch still held included. One that grows in the same batch is served (Huly QB-1397).
+TEST(RefusedStreamGrowth, AQuicSessionWhoseInputIsRefusedEndsAndItsStreamIsReset) {
+    auto        backend = std::make_unique<qb::io::test::FakeQuicBackend>();
+    auto       &wire    = *backend;
+    QuicStreams server{std::move(backend)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    wire.queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "h3", {}});
+    wire.queued_events.push_back(stream_data(0, "one"));
+    server.poll();
+    ASSERT_EQ(server.logs[0].heard, "one;");
+    ASSERT_NE(server.stream_session(5, 0), nullptr);
+
+    wire.queued_events.push_back(stream_data(0, LARGE));
+    wire.queued_events.push_back(stream_data(0, "three"));
+    wire.queued_events.push_back(stream_data(4, LARGE));
+    {
+        refusing const once{1};
+        EXPECT_NO_THROW(server.poll()) << "one stream's refused growth went out of the endpoint's drain";
+        EXPECT_EQ(asked, 2) << "the two sessions did not grow in this batch: the case proves nothing";
+    }
+    ended_with_enomem(server.logs[0]);
+    EXPECT_EQ(server.logs[0].heard, "one;") << "it was given what follows a hole in its stream";
+    EXPECT_EQ(server.stream_session(5, 0), nullptr);
+    EXPECT_EQ(wire.reset_stream_calls, 1);
+    EXPECT_EQ(wire.reset_stream_id, 0u);
+    EXPECT_EQ(server.logs[4].heard, "20000;");
+    const std::uint64_t came = 3 + LARGE.size() + 5 + LARGE.size();
+    EXPECT_EQ(wire.extended_bytes, came) << "octets of a session that ended never given back";
+
+    server.poll(); // the close of the reset stream, and nothing more for its session
+    wire.queued_events.push_back(stream_data(4, "more"));
+    server.poll();
+    EXPECT_EQ(server.logs[0].ends, 1);
+    EXPECT_EQ(wire.reset_stream_calls, 1);
+    EXPECT_EQ(server.logs[4].heard, "20000;more;");
+    EXPECT_EQ(server.logs[4].ends, 0);
+    EXPECT_EQ(wire.extended_bytes, came + 4);
 }
 
 // file_to_pipe asks for what is left of the file in one growth: a file is as large as whoever wrote it made it.

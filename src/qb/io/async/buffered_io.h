@@ -194,6 +194,8 @@ class buffered_io {
 
     template <typename, typename>
     friend class quic::io_handler;
+    template <typename>
+    friend class quic::detail::session_base; // the error its append() ends with
 
     template <typename T>
     static constexpr bool qb_has_a_stream = !std::is_same_v<detail::write_part_t<T>, T>;

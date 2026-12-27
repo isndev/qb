@@ -2877,6 +2877,12 @@ policy.
   `ENOMEM` (`WSAENOBUFS` on Windows), the queue as it was and the session connected: code that caught `std::bad_alloc`
   there tests the pointer it gets. `publish(args...)` and `*this << x` throw, as before.
 
+- **A QUIC stream session whose input the system refuses to grow ends, its stream reset and every octet given back
+  (Huly QB-1397).** In 3.3.0 the exception went on from the endpoint's call: the data was lost with its credit, and the
+  session stayed registered. It now ends as a stream transport's does: `on(event::disconnected)` once, with the error
+  `ENOMEM` (`WSAENOBUFS` on Windows) in `error_code`, its stream reset with code 1. The data and what its input held go
+  back to the peer's credit; the connection and its other streams go on.
+
 - **A one-shot of `compression.h` over a `pipe<char>` may be given octets of that pipe (Huly QB-1284).** `compress()`
   and `uncompress()`, `deflate` or `gzip`, and `pipe << to_compress` / `to_uncompress`: each window of the output may
   move the pipe, and zlib read its input where it used to be, in 3.3.0 too. The input that lies in the pipe is copied

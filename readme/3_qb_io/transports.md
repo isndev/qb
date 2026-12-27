@@ -213,6 +213,7 @@ Under its cap, a buffer still asks the system for memory, and the system may ref
 | Call | On memory refused |
 |---|---|
 | `istream::read()`, `transport::stcp::read()` | `-1`, the last error `ENOMEM` (`WSAENOBUFS` on Windows), nothing read. An `io<>` or an `input<>` ends with that error in `event::disconnected::error_code`; the others go on, one that grows in the same pass of the loop included |
+| the input of a QUIC stream session | the session ends with that error in `event::disconnected::error_code`, its stream reset, every octet given back to the peer's credit; the connection and its other streams go on (Huly QB-1397) |
 | `stream::publish(data, size)` | `nullptr`, the same last error, the queue as it was. The caller decides, as at the cap |
 | `publish(args...)`, `*this << x` | throws `std::bad_alloc`, as `<<` into a pipe does. A handler that lets it out ends its session, `handler_error` |
 | `transport::udp::read()` | `ErrDatagramDropped`, the same last error: that datagram is dropped and counted (`dropped_reads()`), the object goes on |
