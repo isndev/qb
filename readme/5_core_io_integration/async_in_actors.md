@@ -58,7 +58,7 @@ VirtualCore::__workflow__                          ← pass N
              └─ pump(done):
                  while (!done)
                      listener::current.run(EVRUN_NOWAIT)   ×≤16 while coroutines are ready
-                     sleep_for(1ms)                        when nothing is ready
+                     run_once_for(1ms)                     when nothing is ready
              ↑ does not return until the awaitable completes
      ✗ the remaining inbound events of this pass are never dispatched
  ✗ no ICallback tick, no reap, no next __flush_all__, no next __receive__
@@ -288,7 +288,7 @@ Each of these is a *delay owned by an actor*, so each is a `spawn` + `co_await c
 
 - **Operation timeouts.** Arm the deadline when you start something; success and expiry erase the same pending record, so only the first outcome is accepted, as above.
 - **Retry with backoff.** On a failed attempt, sleep for a growing delay and then push yourself a retry event.
-- **Yielding between steps.** Split a long computation into chunks and sleep between them so the loop can service other actors. Use a strictly positive delay — a zero delay yields nothing. (`co_await ctx.cancellation_point()` is the cheaper way to yield inside one coroutine's loop.)
+- **Yielding between steps.** Split a long computation into short steps. Use `co_await ctx.sleep(d)` with a positive delay between steps so the core can serve other actors. A zero delay or `co_await ctx.cancellation_point()` can put the coroutine back on the ready queue in the same turn.
 - **Periodic work.** The tick handler re-arms the next sleep. For strictly every-iteration work, prefer `qb::ICallback`.
 
 Use a bare `qb::io::async::callback(func, delay)` only with a **positive** delay and a fast,

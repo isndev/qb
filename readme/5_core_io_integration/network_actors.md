@@ -58,10 +58,10 @@ The `Session` class itself is a `use<Session>::tcp::client<Manager>`: from qb-io
 
 ## TCP client actor
 
-The following client actor connects to a server, frames messages with a custom protocol, and reconnects on connection loss. It is derived from `examples/05-services/01-tcp-chat/client/ClientActor.{h,cpp}`, re-grounded against the current `connect` and timeout APIs. The reconnect delay below matches the shipped example: both of its retry paths now go through one `scheduleReconnect()` that waits inside the actor's cancellation scope and wakes the actor with a `ReconnectTickEvent`. They used to arm `qb::io::async::callback([this]{ … }, RECONNECT_DELAY)` at two sites with no liveness guard at all — that is the shape to move away from, for the reasons in [Capture safety](./async_in_actors.md#capture-safety-the-actor-may-be-gone). <!-- src: examples/05-services/01-tcp-chat/client/ClientActor.cpp:151-156 -->
+This client adapts the TCP chat example. It awaits the connection and delivers the socket to a handler. If the connection fails or closes, an actor-scoped coroutine schedules a retry. The event loop can outlive the actor. See [Capture safety](./async_in_actors.md#capture-safety-the-actor-may-be-gone). <!-- src: qb/src/qb/io/async/tcp/connector.h:459,1406-1410 -->
 
 ```cpp
-// src: examples/05-services/01-tcp-chat/client/ClientActor.h (adapted)
+// Adapted TCP chat client.
 #include <qb/actor.h>
 #include <qb/io/async.h>      // qb::io::use<>, qb::io::async::tcp::connect
 #include <qb/io/uri.h>
@@ -73,6 +73,8 @@ using namespace std::chrono_literals;   // 5s literal; qb re-exports these via q
 
 // Self-addressed: "the backoff has elapsed, try connecting again".
 struct Reconnect : qb::Event {};
+// The outcome of an attempt: a closed socket says it failed.
+struct Connected : qb::Event { qb::io::tcp::socket socket; };
 
 class ClientActor : public qb::Actor,
                     public qb::io::use<ClientActor>::tcp::client<> {
@@ -85,6 +87,7 @@ public:
 
     qb::io::async::task<bool> onInit() override {
         registerEvent<Reconnect>(*this);
+        registerEvent<Connected>(*this);
         connect();
         co_return true;
     }
@@ -104,6 +107,12 @@ public:
     // The retry lands here — an ordinary handler, on an actor that is live by construction.
     void on(Reconnect const &) { connect(); }
 
+    void on(Connected &e) {
+        if (e.socket.is_open())
+            onConnected(std::move(e.socket));
+        else if (_should_reconnect)
+            arm_reconnect();
+    }
 private:
     // The delay belongs to this actor: kill() cancels the pending sleep, and the
     // coroutine captures no `this` — `ctx` carries the ActorId by value.
@@ -116,16 +125,13 @@ private:
     }
 
     void connect() {
-        // connect() takes a qb::duration; a chrono literal satisfies it.
-        qb::io::async::tcp::connect<qb::io::tcp::socket>(
-            _server_uri,
-            [this](qb::io::tcp::socket socket) {
-                if (socket.is_open())
-                    onConnected(std::move(socket));
-                else if (_should_reconnect)
-                    arm_reconnect();
-            },
-            CONNECT_TIMEOUT);
+        // Keep only values across the wait. The actor can die before the connection completes.
+        spawn([uri = _server_uri](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+            auto socket = co_await qb::io::async::tcp::connect<qb::io::transport::tcp>(uri, CONNECT_TIMEOUT);
+            auto &e = ctx.template push<Connected>();
+            if (socket)
+                e.socket = std::move(*socket);   // an empty result leaves the event socket closed
+        });
     }
 
     void onConnected(qb::io::tcp::socket &&socket) {
@@ -147,7 +153,8 @@ private:
 
 Points worth noting:
 
-- `qb::io::async::tcp::connect<Socket>(uri, callback, timeout, verify_peer)` performs the non-blocking connect; `timeout` is a `qb::duration` and defaults to `qb::duration::zero()` (no deadline). The callback receives a `Socket` whose `is_open()` is `false` on failure or timeout. For SSL clients, instantiate `connect<qb::io::tcp::ssl::socket>`; `verify_peer` (default `true`) controls certificate-chain and hostname verification.
+- The awaitable overload takes a transport type. It returns an optional socket on resume. The callback overload `qb::io::async::tcp::connect<Socket>(uri, callback, timeout, verify_peer)` performs the non-blocking connect; `timeout` is a `qb::duration` and defaults to `qb::duration::zero()` (no deadline). The callback receives a `Socket` whose `is_open()` is `false` on failure or timeout. For SSL clients, instantiate `connect<qb::io::tcp::ssl::socket>`; `verify_peer` (default `true`) controls certificate-chain and hostname verification.
+- The connector can call back after the actor dies. Never capture the actor’s `this` in that callback. Await the connection in a `spawn` coroutine and send the socket to yourself as above.
 - After adopting the socket, call `switch_protocol<Protocol>(*this)` and then `start()`. `start()` registers the descriptor with the event loop; until it runs, no reads or writes are dispatched.
 - Reconnection is scheduled with `spawn(...)` + `co_await ctx.sleep(delay)`, not with `qb::io::async::callback`. Both arm a real timer, but only the coroutine's is bound to the actor: `kill()` cancels it, whereas a `callback` timer is owned by the event loop and fires after the actor is gone. See [async operations in actors](./async_in_actors.md#capture-safety-the-actor-may-be-gone) for why the `is_alive()` guard people reach for cannot fix that.
 
@@ -162,7 +169,7 @@ For a single-actor server, inherit from `use<Self>::tcp::server<Session>`. This 
 #include <qb/actor.h>
 #include <qb/io/async.h>
 #include <qb/io/uri.h>
-#include <vector>
+#include <csignal>
 #include "MyClientSession.h"   // a use<MyClientSession>::tcp::client<MyServer>
 
 class MyServer : public qb::Actor,
@@ -174,6 +181,7 @@ public:
 
     qb::io::async::task<bool> onInit() override {
         registerEvent<qb::KillEvent>(*this);
+        registerEvent<qb::SignalEvent>(*this);
         // transport().listen(uri) returns 0 on success (non-zero is an error).
         if (this->transport().listen(_listen_at) != 0) {
             qb::io::cerr() << "listen failed on " << _listen_at.source() << "\n";
@@ -190,14 +198,15 @@ public:
         session << "welcome\n";
     }
 
-    void on(const qb::KillEvent &) {
-        std::vector<qb::uuid> ids;
-        ids.reserve(this->session_count());
-        for (auto const &[id, session] : this->sessions())
-            ids.push_back(id);
-        for (auto const &id : ids)
-            if (auto session = this->session(id)) session->disconnect();
-        this->clear_sessions();
+    void on(const qb::KillEvent &) { finish(); }
+    void on(const qb::SignalEvent &e) {
+        if (e.signum == SIGINT || e.signum == SIGTERM)
+            finish();
+    }
+
+private:
+    void finish() {
+        this->clear_sessions();  // Release the registry. This does not dispatch on(disconnected).
         this->kill();
     }
 };
@@ -400,7 +409,7 @@ See [SSL/TLS transport](../3_qb_io/ssl_transport.md) for context creation, certi
 - **Ignoring `on(qb::io::async::event::disconnected const&)`.** Clients and sessions should handle it to reset state and (for clients) schedule reconnection. Acceptors should treat listener disconnection as fatal, typically `broadcast<qb::KillEvent>()`.
 - **A reconnect timer that captures `this` and re-enters a dead actor.** `qb::io::async::callback` keeps no claim on the actor: a 5-second retry armed from `on(disconnected&)` fires whenever the loop says so, and by then the actor is typically destroyed — `VirtualCore` reaps in the same or the next loop turn, seconds before the timer. An `is_alive()` guard inside the closure does **not** rescue this: `is_alive()` reads an actor member, so on a destroyed actor evaluating the guard is itself the use-after-free. Use a timer whose lifetime is the actor's — `spawn(...)` + `co_await ctx.sleep(delay)` + a self-addressed event, as in the client above, or a `scoped_callback` handle held as a member so the actor's own destructor cancels the watcher. See [Capture safety](./async_in_actors.md#capture-safety-the-actor-may-be-gone) and [Error handling](../6_guides/error_handling.md#fire-and-forget-callbacks-outlive-their-captures). <!-- src: qb/src/qb/core/Actor.h:876-879, qb/src/qb/io/async/io.h:1773-1781,1808 -->
 - **Reconnecting from inside the handler that is destroying the connection.** If the retry path frees and recreates the connection object the handler is running on, do not run it inline — `qb::io::async::callback(fn)` with no delay does exactly that. Use `qb::io::async::defer(fn)`, which runs at the tail of the loop turn, after the handler unwinds. <!-- src: qb/src/qb/io/async/listener.h:2529 -->
-- **Leaking on shutdown.** In a `qb::KillEvent` handler, disconnect or clear sessions and close listeners before `kill()`. RAII closes descriptors, but an orderly drain avoids resetting live clients abruptly.
+- **Leaking on shutdown.** Register handlers for both `qb::KillEvent` and `qb::SignalEvent`. A peer can send the former. `Main::stop()`, SIGINT and SIGTERM deliver the latter. For either shutdown path, call one cleanup member to clear sessions and close listeners before `kill()`. Ignore other signals unless you handle them separately.
 
 ## See also
 
