@@ -120,7 +120,7 @@ registry, or as a member — never relocate them.
   (`src/qb/io/async/coroutine/utils.h:310`, `:234`). A second, deeper
   per-scheduler `in_run_ready_` guard inside `run_ready()` itself makes a
   nested drain a no-op: it resumes nothing and returns `0`
-  (`src/qb/io/async/coroutine/scheduler.h:1113-1115`). That is what the member
+  (`src/qb/io/async/coroutine/scheduler.h:1130-1132`). That is what the member
   `listener::run()` meets when it is nested inside a drain — the library
   drains `Redis::await()` and `Transaction::await()` run one from a coroutine
   body: the pass runs its watchers and deferred callbacks and leaves the
@@ -569,7 +569,7 @@ with I/O lifetime are:
   is bound, so a waiter queued before anything bound a scheduler is drained by
   that loop. `schedule_via_current()` used to assert in debug and drop the
   handle in release, and `current()` to create a private scheduler no loop pumped
-  (`src/qb/io/async/coroutine/scheduler.h:1262-1266`, `:1998-2034`).
+  (`src/qb/io/async/coroutine/scheduler.h:1279-1283`, `:2015-2051`).
 - **Awaiters must remain alive until `await_resume()`**
   (`src/qb/io/async/coroutine/awaiter.h:30-33`). Never create a temporary
   awaiter that goes out of scope before resumption; watchers are stopped in
@@ -588,11 +588,11 @@ with I/O lifetime are:
   QB-1246).
 - `spawn()` takes ownership of the coroutine handle and runs it to completion
   even if the original `task` object is destroyed
-  (`src/qb/io/async/coroutine/scheduler.h:801-816`). Pass a callable to `spawn`
+  (`src/qb/io/async/coroutine/scheduler.h:818-833`). Pass a callable to `spawn`
   **without invoking it** (`spawn(f)`, not `spawn(f())`): creating a coroutine
   from a temporary lambda with reference or loop-variable captures dangles after
   the first suspension. `spawn(Callable)` moves the closure into an owning frame
-  (`src/qb/io/async/coroutine/scheduler.h:963-970`).
+  (`src/qb/io/async/coroutine/scheduler.h:980-987`).
 
 ---
 

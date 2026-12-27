@@ -430,7 +430,7 @@ auto s = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::move
 
 A coroutine that never resumes says nothing by itself. `CoroutineScheduler::dump()` lists the coroutines
 parked on THIS thread — the roots it owns, by the name given at spawn, and, with suspension tracking on,
-what each one waits on, for how long, and the coroutine it awaits — longest waits first. _(scheduler.h:1013)_
+what each one waits on, for how long, and the coroutine it awaits — longest waits first. _(scheduler.h:1030)_
 
 ```cpp
 // on the thread that runs the coroutines (a VirtualCore thread: inside a handler, onInit, a coroutine)
@@ -443,11 +443,11 @@ sched.dump(std::cerr); // "fetch-price" 0x… task 2.1 s -> 0x… ask 2.1 s
 - **Off costs one branch.** Every awaiter of qb and of the modules records in `await_suspend` — first, or, a
   task's and a generator's, last, just before the transfer: while no thread tracks, names or not, it is one load of
   a process-wide count and one branch — no thread-local access, no clock, nothing in the frame. On, a suspension
-  records its kind and the CPU counter. _(scheduler.h:999)_
+  records its kind and the CPU counter. _(scheduler.h:1016)_
 - **A name is given at spawn** — `spawn("name", fn)`, `spawn_detached("name", fn)`, the scheduler's
   `spawn(name, task)` — and lives as long as the frame; an unnamed spawn stores nothing. While a named coroutine
   lives, every frame destruction on its thread pays one name lookup and on another thread one thread-local read;
-  suspensions pay nothing for names. _(Actor.h:1561, scheduler.h:977)_
+  suspensions pay nothing for names. _(Actor.h:1561, scheduler.h:994)_
 - **An awaitable of your own labels itself**: `qb::io::async::track_suspension(h, "my queue")` first in its
   `await_suspend`. One that does not leaves the coroutine with the record of its PREVIOUS wait, ageing.
   `scripts/check-awaiter-tracking.py` holds every awaiter of qb and of the modules to it. _(tracking.h:209)_
@@ -468,7 +468,7 @@ sched.dump(std::cerr); // "fetch-price" 0x… task 2.1 s -> 0x… ask 2.1 s
   name. `scripts/check-awaiter-copy.py` holds every awaiter of qb and of the modules to it. _(channel.h:332)_
 - A `parked_coroutine` gives `frame`, `name`, `kind` (`"sleep"`, `"io"`, `"ask"`, `"mutex"`, `"task"`, … —
   `"watcher"` for a coroutine parked on a loop watcher with no record), `age`, `waits_on` (the awaited
-  coroutine, for `"task"` and `"generator next"`) and `root`. Call `dump()` on the scheduler's thread; it allocates. _(scheduler.h:562)_
+  coroutine, for `"task"` and `"generator next"`) and `root`. Call `dump()` on the scheduler's thread; it allocates. _(scheduler.h:579)_
 
 ### Network actors via `qb::io::use<>`
 
@@ -835,7 +835,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   failure removes the actor; a pre-start id is only a reservation. Gate use on readiness, not id validity.
   No scheduler is bound for that first resume: a `sleep(0)` or an inline callback that queues during
   it binds the loop's own on a cold path, so it lands on the loop's ready drain.
-  _(Actor.cpp:668-683; VirtualCore.cpp:777-789, :942-954, :1316-1338; coroutine/scheduler.h:1262-1266)_
+  _(Actor.cpp:668-683; VirtualCore.cpp:777-789, :942-954, :1316-1338; coroutine/scheduler.h:1279-1283)_
 - **An `offload` callable runs on a pool thread, not on the loop.** Capturing `this`, an actor member,
   a qb-io object or a reference into the loop's state is a data race with the loop that owns it; hand
   the call values and take its result back by `co_await`. A running call cannot be interrupted, and a
@@ -1039,7 +1039,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
 - **`callback(fn)` and `callback(fn, delay<=0)` run `fn` inline immediately,** not next iteration — despite the name they do NOT defer. To break re-entrancy (run after the current handler unwinds) use **`qb::io::async::defer(fn)`**, never a bare `callback` or a magic tiny-delay timer. _(io.h:1818-1858)_ _(listener.h:2529)_
 - **Coroutine lambdas with reference/loop-variable captures dangle after the first suspension.** Store
   the lambda in a variable, pass loop vars by value, and pass `spawn_detached`/`spawn` the callable
-  without trailing `()` so its closure is moved into an owning frame. _(scheduler.h:934-970)_
+  without trailing `()` so its closure is moved into an owning frame. _(scheduler.h:951-987)_
 - **A coroutine scheduler destroys the coroutines it owns when it is destroyed** (sixteen passes at most), and
   abandons them -- destroying nothing, one WARNING line that names the order, the count in
   `abandoned_coroutine_frames_total()` -- only after its thread's `listener::current`, on another thread than its own,

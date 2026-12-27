@@ -113,14 +113,14 @@ llm/qb.llm.api.md	offload.h:240-240	2c8069f7c8d0	class offload_awaiter final : p
 llm/qb.llm.api.md	offload.h:313-313	fec5045b6b24	offload(F &&fn, Args &&...args) {
 llm/qb.llm.api.md	request.h:111-111	34270c98a08c	class ask_operation {
 llm/qb.llm.api.md	request.h:202-202	54e40aa6bc8d	class ask_emplace_operation {
-llm/qb.llm.api.md	scheduler.h:1003-1003	8cd772062a6b	suspension_tracking() noexcept {
-llm/qb.llm.api.md	scheduler.h:1013-1013	1ef3f88ff236	[[nodiscard]] std::vector<parked_coroutine> dump() const;
-llm/qb.llm.api.md	scheduler.h:1017-1017	1acc0272cc17	void dump(std::ostream &os) const;
-llm/qb.llm.api.md	scheduler.h:1236-1239	1cdfb1dc422b	[[nodiscard]] bool
-llm/qb.llm.api.md	scheduler.h:562-562	9764932307e8	struct parked_coroutine {
-llm/qb.llm.api.md	scheduler.h:977-977	7dc21eb4cb92	void spawn(std::string_view name, task<void> &&t);
-llm/qb.llm.api.md	scheduler.h:984-984	bfcf25cd125c	spawn(std::string_view name, Callable fn) {
-llm/qb.llm.api.md	scheduler.h:999-999	d4378b7b6e55	bool set_suspension_tracking(bool on);
+llm/qb.llm.api.md	scheduler.h:1001-1001	bfcf25cd125c	spawn(std::string_view name, Callable fn) {
+llm/qb.llm.api.md	scheduler.h:1016-1016	d4378b7b6e55	bool set_suspension_tracking(bool on);
+llm/qb.llm.api.md	scheduler.h:1020-1020	8cd772062a6b	suspension_tracking() noexcept {
+llm/qb.llm.api.md	scheduler.h:1030-1030	1ef3f88ff236	[[nodiscard]] std::vector<parked_coroutine> dump() const;
+llm/qb.llm.api.md	scheduler.h:1034-1034	1acc0272cc17	void dump(std::ostream &os) const;
+llm/qb.llm.api.md	scheduler.h:1253-1256	1cdfb1dc422b	[[nodiscard]] bool
+llm/qb.llm.api.md	scheduler.h:579-579	9764932307e8	struct parked_coroutine {
+llm/qb.llm.api.md	scheduler.h:994-994	7dc21eb4cb92	void spawn(std::string_view name, task<void> &&t);
 llm/qb.llm.api.md	spawn.h:282-290	2cea84d8a328	struct SpawnRequest : qb::Request<spawn_result> {
 llm/qb.llm.api.md	spawn.h:321-497	5113909383ed	class Spawner : public qb::ServiceActor<Spawner> {
 llm/qb.llm.api.md	spawn.h:561-591	e5d1b4002a3c	template <class A, class... Args>
@@ -291,7 +291,7 @@ llm/qb.llm.md	coroutine/cancellation.h:1451-1452	9fa685984d83	with_deadline(task
 llm/qb.llm.md	coroutine/cancellation.h:287-304	46df22c06e52	struct child_state final : state {
 llm/qb.llm.md	coroutine/cancellation.h:399-400	3d323ac75765	if (snapshot->_child_links)
 llm/qb.llm.md	coroutine/cancellation.h:417-432	f6dcf6739edf	// Every still-linked public hook is noexcept and is dispatched before
-llm/qb.llm.md	coroutine/scheduler.h:1262-1266	26fa5d69b282	current() {
+llm/qb.llm.md	coroutine/scheduler.h:1279-1283	26fa5d69b282	current() {
 llm/qb.llm.md	coroutine/task.h:240-240	03e5017e8c12	class CoroutineFrameAllocator {
 llm/qb.llm.md	coroutine/task.h:249-249	ff761a1dcfcc	static constexpr std::size_t kAlign     = QB_LOCKFREE_CACHELINE_BYTES;
 llm/qb.llm.md	coroutine/utils.h:233-233	c6608bac00ef	run_for(qb::duration duration) {
@@ -386,11 +386,11 @@ llm/qb.llm.md	request.h:111-111	34270c98a08c	class ask_operation {
 llm/qb.llm.md	request.h:202-202	54e40aa6bc8d	class ask_emplace_operation {
 llm/qb.llm.md	request.h:286-286	caff73e28888	qb::io::async::pin_frame_copy(req); // QB-213: the copy stays at its ...
 llm/qb.llm.md	resilience.h:469-469	322b61e18000	qb::io::async::pin_frame_copy(req);                                  ...
-llm/qb.llm.md	scheduler.h:1013-1013	1ef3f88ff236	[[nodiscard]] std::vector<parked_coroutine> dump() const;
-llm/qb.llm.md	scheduler.h:562-562	9764932307e8	struct parked_coroutine {
-llm/qb.llm.md	scheduler.h:934-970	3ba146f7cd6c	/**
-llm/qb.llm.md	scheduler.h:977-977	7dc21eb4cb92	void spawn(std::string_view name, task<void> &&t);
-llm/qb.llm.md	scheduler.h:999-999	d4378b7b6e55	bool set_suspension_tracking(bool on);
+llm/qb.llm.md	scheduler.h:1016-1016	d4378b7b6e55	bool set_suspension_tracking(bool on);
+llm/qb.llm.md	scheduler.h:1030-1030	1ef3f88ff236	[[nodiscard]] std::vector<parked_coroutine> dump() const;
+llm/qb.llm.md	scheduler.h:579-579	9764932307e8	struct parked_coroutine {
+llm/qb.llm.md	scheduler.h:951-987	3ba146f7cd6c	/**
+llm/qb.llm.md	scheduler.h:994-994	7dc21eb4cb92	void spawn(std::string_view name, task<void> &&t);
 llm/qb.llm.md	socket.cpp:1432-1439	431f09f97668	socket::release_handle() noexcept {
 llm/qb.llm.md	src/qb/core/ActorId.h:414-420	8cdd532fc651	valid_raw(std::uint64_t raw) noexcept {
 llm/qb.llm.md	src/qb/core/ActorId.h:435-478	4b567f72bffc	static constexpr std::uint64_t NotFound        = 0;
