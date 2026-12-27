@@ -165,11 +165,15 @@ public:
 
 using steady = std::chrono::steady_clock;
 
-/// Holds its core for the time it names: no pass runs there meanwhile -- a host that stalls, on demand.
+/// Holds its core for the time it names: no pass runs there meanwhile -- a host that stalls, on demand. Says when the
+/// hold begins to a case that waits for it.
 struct Stall : qb::Event {
-    qb::duration held;
-    explicit Stall(qb::duration h)
-        : held(h) {}
+    qb::duration                       held;
+    std::shared_ptr<std::atomic<bool>> begun;
+
+    explicit Stall(qb::duration h, std::shared_ptr<std::atomic<bool>> b = {})
+        : held(h)
+        , begun(std::move(b)) {}
 };
 
 class Staller : public qb::Actor {
@@ -181,22 +185,26 @@ public:
     }
     void
     on(Stall const &s) {
+        if (s.begun)
+            s.begun->store(true);
         std::this_thread::sleep_for(s.held);
     }
 };
 
-/// Takes `_wait` to become active, and says so only then: its `Hello` leaves in the pass that ends its init.
+/// Becomes active once its gate opens -- read from a timer, a millisecond apart -- and says so only then: its `Hello`
+/// leaves in the pass that ends its init.
 class HelloOnceActive : public qb::Actor {
-    qb::ActorId  _report;
-    qb::duration _wait;
+    qb::ActorId                        _report;
+    std::shared_ptr<std::atomic<bool>> _gate;
 
 public:
-    HelloOnceActive(qb::ActorId report, qb::duration wait)
+    HelloOnceActive(qb::ActorId report, std::shared_ptr<std::atomic<bool>> gate)
         : _report(report)
-        , _wait(wait) {}
+        , _gate(std::move(gate)) {}
     qb::io::async::task<bool>
     onInit() override {
-        co_await context().sleep(_wait);
+        while (!_gate->load())
+            co_await context().sleep(1ms);
         push<Hello>(_report, getIndex(), std::string("active"), std::size_t{0});
         co_return true;
     }
@@ -255,22 +263,35 @@ struct Spawned : qb::Event {
         : status(s) {}
 };
 
+/// What a case sees of a `spawn_on` called before the engine's start barrier, and the word its target core waits for.
+struct EarlyCall {
+    std::atomic<bool> called{false};
+    std::atomic<bool> returned{false};
+    std::atomic<bool> waited{false}; ///< called, and not returned, when the target core was let go on
+    std::atomic<bool> go_on{false};  ///< the target core goes on building its actors
+};
+
 /// A pool whose `onInit()` -- it runs while the other cores still build their actors -- spawns on `core`, and tells
 /// `told` how it ended.
 class EarlyPool : public qb::Actor {
-    qb::CoreId  _core;
-    qb::ActorId _told;
+    qb::CoreId                 _core;
+    qb::ActorId                _told;
+    std::shared_ptr<EarlyCall> _call;
 
 public:
-    EarlyPool(qb::CoreId core, qb::ActorId told)
+    EarlyPool(qb::CoreId core, qb::ActorId told, std::shared_ptr<EarlyCall> call = std::make_shared<EarlyCall>())
         : _core(core)
-        , _told(told) {}
+        , _told(told)
+        , _call(std::move(call)) {}
     qb::io::async::task<bool>
     onInit() override {
         registerEvent<qb::SpawnRequest>(*this);
         auto       ctx  = context();
         const auto told = _told;
+        const auto call = _call;
+        call->called    = true;
         const auto w    = co_await qb::spawn_on<Idle>(ctx, _core, 30s);
+        call->returned  = true;
         ctx.push_to<Spawned>(told, w.status);
         co_return true;
     }
@@ -385,13 +406,36 @@ public:
     }
 };
 
-/// An `onInit()` that waits by running its thread's loop -- what a module's blocking call does -- before the engine's
-/// start barrier: every timer and every yield of the thread resumes under it.
-class Pumper : public qb::Actor {
+/// Holds its core in its constructor until the word is given: the actors added to that core after it exist no sooner.
+class BuiltOnTheWord : public qb::Actor {
 public:
+    explicit BuiltOnTheWord(std::shared_ptr<EarlyCall> const &call) {
+        while (!call->go_on.load())
+            std::this_thread::sleep_for(1ms);
+    }
     qb::io::async::task<bool>
     onInit() override {
-        qb::io::async::run_for(10ms);
+        co_return true;
+    }
+};
+
+/// Behind the pool on its core: its `onInit()` runs once the pool's has gone as far as it goes before the engine's start
+/// barrier. Runs the thread's loop for `pump` first -- what a module's blocking call does: every timer and every yield of
+/// the thread resumes under it -- then says whether the call waits, and gives the target core the word.
+class GivesTheWord : public qb::Actor {
+    std::shared_ptr<EarlyCall> _call;
+    qb::duration               _pump;
+
+public:
+    explicit GivesTheWord(std::shared_ptr<EarlyCall> call, qb::duration pump = qb::duration::zero())
+        : _call(std::move(call))
+        , _pump(pump) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        if (_pump > qb::duration::zero())
+            qb::io::async::run_for(_pump);
+        _call->waited = _call->called.load() && !_call->returned.load();
+        _call->go_on  = true;
         co_return true;
     }
 };
@@ -597,11 +641,31 @@ public:
     }
 };
 
-/// A handler that runs its thread's loop for `d`: what a module's blocking call does, inside a pass's receive.
+/// What the thread of a held caller does: opens the gate of the actor the caller asked core 1 for, passes the time with
+/// `pass` until that core's `Spawner` is destroyed -- an `EndAfterPasses` ends it once the actor is active, its answer gone --
+/// then two periods of the watch more: a reading is due when the caller's core is given its thread back. True when the
+/// end was seen; the twenty seconds are a net.
+template <typename Pass>
+bool
+open_and_see_the_spawner_end(std::atomic<bool> &gate, Pass pass) {
+    const auto spawner = qb::Actor::getServiceId<qb::Spawner>(1);
+    gate.store(true);
+    for (const auto net = steady::now() + 20s; qb::detail::spawners().seen(spawner) != 0 && steady::now() < net;)
+        pass(qb::duration{1ms});
+    const bool ended = qb::detail::spawners().seen(spawner) == 0;
+    pass(2 * qb::detail::spawner_watch_period);
+    return ended;
+}
+
+/// A handler that runs its thread's loop -- what a module's blocking call does, inside a pass's receive -- while the
+/// `Spawner` its core asked answers and ends: `ended` says that it saw the end.
 struct RunTheLoop : qb::Event {
-    qb::duration d;
-    explicit RunTheLoop(qb::duration x)
-        : d(x) {}
+    std::shared_ptr<std::atomic<bool>> gate;
+    std::shared_ptr<std::atomic<bool>> ended;
+
+    RunTheLoop(std::shared_ptr<std::atomic<bool>> g, std::shared_ptr<std::atomic<bool>> e)
+        : gate(std::move(g))
+        , ended(std::move(e)) {}
 };
 
 class LoopRunner : public qb::Actor {
@@ -613,17 +677,20 @@ public:
     }
     void
     on(RunTheLoop const &r) {
-        qb::io::async::run_for(r.d);
+        r.ended->store(open_and_see_the_spawner_end(*r.gate, [](qb::duration d) { qb::io::async::run_for(d); }));
     }
 };
 
 /// Sends `target` a `RunTheLoop` from ITS core: the event reaches the target's core through this core's ring.
 struct RelayTheRun : qb::Event {
-    qb::ActorId  target;
-    qb::duration d;
-    RelayTheRun(qb::ActorId t, qb::duration x)
+    qb::ActorId                        target;
+    std::shared_ptr<std::atomic<bool>> gate;
+    std::shared_ptr<std::atomic<bool>> ended;
+
+    RelayTheRun(qb::ActorId t, std::shared_ptr<std::atomic<bool>> g, std::shared_ptr<std::atomic<bool>> e)
         : target(t)
-        , d(x) {}
+        , gate(std::move(g))
+        , ended(std::move(e)) {}
 };
 
 class Relay : public qb::Actor {
@@ -635,7 +702,7 @@ public:
     }
     void
     on(RelayTheRun const &r) {
-        push<RunTheLoop>(r.target, r.d);
+        push<RunTheLoop>(r.target, r.gate, r.ended);
     }
 };
 
@@ -1140,13 +1207,16 @@ TEST(SpawnOn, ASpawnerWhoseCoreStopsOnAnErrorIsReadAsGone) {
 
 TEST(SpawnOn, ASpawnFromAnOnInitWaitsForTheTargetsSpawnerToBeBuilt) {
     // onInit() runs while the other cores still build their actors: the target's Spawner does not exist yet -- its
-    // core is building, for 400 ms, the actor added ahead of it. spawn_on lets its core take a turn first.
+    // core is building the actor added ahead of it, which waits for the caller's core to say that spawn_on waits.
+    // spawn_on lets its core take a turn first.
     const qb::test::ScopedDeadline off{0}; // no bound of the core's on the init either: only the run's
     KitOfParkingCores              kit;
     const auto                     told = kit.probe<Spawned>(0);
-    (void) kit.add<SlowToBuild>(1, 400ms);
+    const auto                     call = std::make_shared<EarlyCall>();
+    (void) kit.add<BuiltOnTheWord>(1, call);
     (void) kit.add<qb::Spawner>(1);
-    (void) kit.add<EarlyPool>(0, 1, told);
+    (void) kit.add<EarlyPool>(0, 1, told, call);
+    (void) kit.add<GivesTheWord>(0, call);
     const auto run = kit.run(
         [told](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             const auto said = co_await qb::test::expect<Spawned>(ctx, told, std::chrono::hours(1));
@@ -1155,18 +1225,18 @@ TEST(SpawnOn, ASpawnFromAnOnInitWaitsForTheTargetsSpawnerToBeBuilt) {
         },
         30s);
     EXPECT_TRUE(run) << run.describe();
+    EXPECT_TRUE(call->waited.load()) << "spawn_on was not waiting when core 1 went on to build its Spawner";
 }
 
 TEST(SpawnOn, AnAnswerOfASpawnerEndedAtOnceIsReadBeforeItIsReadAsGone) {
     // The caller reads whether its Spawner still exists at the head of a pass, and what it was sent later in that
     // pass. A Spawner that is killed waits for the caller to have read; one ended at once does not. Here the caller's
-    // thread is held INSIDE a pass, ahead of that reading -- by a wait that came due first -- while the Spawner
-    // answers `spawned` and is ended by a terminal signal -- sent from its own core, six passes after the new actor
-    // said it was active, the answer gone: the reading is the next thing the thread does, "gone" is what it reads,
-    // and the answer sits unread in its mailbox.
+    // thread is held INSIDE a pass, ahead of that reading -- by a wait that came due first -- until the Spawner has
+    // answered `spawned` and is gone: the hold opens the new actor's gate, and a terminal signal -- sent from the
+    // Spawner's own core, six passes after that actor said it was active, the answer gone -- ends it. The reading is
+    // the next thing the thread does, "gone" is what it reads, and the answer sits unread in its mailbox.
     // The caller concludes one pass later, and the answer has won by then; concluding at the reading returned
-    // `not_ready`, of an actor the Spawner had said was active. (An init that ends outside the hold -- 250 ms into a
-    // hold from 150 to 550 -- proves less, and cannot fail for it.)
+    // `not_ready`, of an actor the Spawner had said was active.
     const qb::test::ScopedDeadline off{0}; // no bound of the core's on the init either: only the run's
     KitOfParkingCores              kit;
     const auto                     staller = kit.add<Staller>(0);
@@ -1174,17 +1244,17 @@ TEST(SpawnOn, AnAnswerOfASpawnerEndedAtOnceIsReadBeforeItIsReadAsGone) {
     (void) kit.add<qb::Spawner>(1);
     const auto run = kit.run<qb::SpawnRequest>(
         [staller, stopper](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            auto hold_ahead_of_the_reading = [](qb::ScopedCoroContext c, qb::ActorId staller) -> qb::io::async::task<bool> {
+            const auto gate                      = std::make_shared<std::atomic<bool>>(false);
+            auto       hold_ahead_of_the_reading = [](qb::ScopedCoroContext c, qb::ActorId staller,
+                                                      std::shared_ptr<std::atomic<bool>> gate) -> qb::io::async::task<bool> {
                 co_await qb::detail::core_wait{qb::duration::zero()}; // the pass the request leaves in, and the watch starts
                 c.push_to<Stall>(staller, 150ms);                     // it lasts 150 ms: the first reading is due by the next
                 co_await qb::detail::core_wait{qb::duration::zero()}; // the next pass, ahead of that reading: it came due first
-                std::this_thread::sleep_for(400ms);                   // the Spawner answers, and is ended
-                co_return true;
+                co_return open_and_see_the_spawner_end(*gate, [](qb::duration d) { std::this_thread::sleep_for(d); });
             };
-            auto [w, held] =
-                co_await qb::io::async::when_all(qb::spawn_on<HelloOnceActive>(ctx, 1, std::chrono::hours(1), stopper, qb::duration{250ms}),
-                                                 hold_ahead_of_the_reading(ctx, staller));
-            EXPECT_TRUE(held);
+            auto [w, ended] = co_await qb::io::async::when_all(qb::spawn_on<HelloOnceActive>(ctx, 1, std::chrono::hours(1), stopper, gate),
+                                                               hold_ahead_of_the_reading(ctx, staller, gate));
+            EXPECT_TRUE(ended) << "the Spawner did not answer and end while the caller's thread was held";
             EXPECT_EQ(w.status, qb::spawn_status::spawned) << "the Spawner had answered: it was read as gone first";
             EXPECT_TRUE(w.id.is_valid());
         },
@@ -1345,16 +1415,17 @@ TEST(SpawnOn, ASpawnedAnswerBehindABacklogOutlivesTheKillOfItsSpawner) {
 
 TEST(SpawnOn, ASpawnFromAnOnInitIsNotSentByAPumpOfItsCoresLoop) {
     // Beside the pool, an actor whose onInit() runs the thread's loop before the engine's start barrier: a spawn_on
-    // that only yielded resumed under that pump, read a census the target core had not reached yet -- it is building,
-    // for 400 ms, the actor added ahead of its Spawner -- and returned `unreachable` for good. A pass of the core is
-    // what it waits for, and no pump stands in for one.
+    // that only yielded resumed under that pump, read a census the target core had not reached yet -- it is building
+    // the actor added ahead of its Spawner, which waits for the pump to end -- and returned `unreachable` for good. A
+    // pass of the core is what it waits for, and no pump stands in for one.
     const qb::test::ScopedDeadline off{0}; // no bound of the core's on the init either: only the run's
     KitOfParkingCores              kit;
     const auto                     told = kit.probe<Spawned>(0);
-    (void) kit.add<SlowToBuild>(1, 400ms);
+    const auto                     call = std::make_shared<EarlyCall>();
+    (void) kit.add<BuiltOnTheWord>(1, call);
     (void) kit.add<qb::Spawner>(1);
-    (void) kit.add<EarlyPool>(0, 1, told);
-    (void) kit.add<Pumper>(0); // on the caller's core, its onInit() after the pool's
+    (void) kit.add<EarlyPool>(0, 1, told, call);
+    (void) kit.add<GivesTheWord>(0, call, 10ms); // on the caller's core, its onInit() after the pool's
     const auto run = kit.run(
         [told](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
             const auto said = co_await qb::test::expect<Spawned>(ctx, told, std::chrono::hours(1));
@@ -1364,6 +1435,7 @@ TEST(SpawnOn, ASpawnFromAnOnInitIsNotSentByAPumpOfItsCoresLoop) {
         },
         30s);
     EXPECT_TRUE(run) << run.describe();
+    EXPECT_TRUE(call->waited.load()) << "spawn_on was not waiting when the pump ended and core 1 went on to build its Spawner";
 }
 
 TEST(SpawnOn, ASpawnerBuiltAfterARequestWasSentCreatesNothingForIt) {
@@ -1759,8 +1831,11 @@ TEST(SpawnOn, ASpawnerWaitingForACoreThatStopsUnderItEnds) {
             const auto spawner = qb::Actor::getServiceId<qb::Spawner>(1);
             const auto pooled  = co_await qb::test::expect<Spawned>(ctx, told, 10s); // core 2 has been answered
             EXPECT_EQ(pooled ? pooled->status : qb::spawn_status::unreachable, qb::spawn_status::spawned);
-            ctx.push_to<Stall>(staller, 200ms);
+            const auto held = std::make_shared<std::atomic<bool>>(false);
+            ctx.push_to<Stall>(staller, 200ms, held);
             ctx.push_to<Boom>(thrower); // behind the hold, in the one pipe to core 2
+            while (!held->load())       // from here core 2 reads nothing but that: the question comes too late for it
+                co_await ctx.sleep(1ms);
             ctx.push_to<qb::KillEvent>(spawner);
             co_await until_it_is_destroyed(ctx, spawner);
         },
@@ -1783,15 +1858,15 @@ TEST(SpawnOn, AParkingCallerReadsAnAnswerThatLeftBeforeItsSpawnerEndedAtOnce) {
     kit.engine().core(1).setLatency(idle_park);
     const auto run = kit.run<qb::SpawnRequest>(
         [stopper](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            auto hold_from_a_timer = [](qb::ScopedCoroContext c) -> qb::io::async::task<bool> {
+            const auto gate              = std::make_shared<std::atomic<bool>>(false);
+            auto       hold_from_a_timer = [](qb::ScopedCoroContext c, std::shared_ptr<std::atomic<bool>> gate) -> qb::io::async::task<bool> {
                 co_await qb::detail::core_wait{qb::duration::zero()}; // the pass the request leaves in, and the watch starts
                 co_await c.sleep(qb::detail::spawner_watch_period);   // due when the first reading is
-                std::this_thread::sleep_for(400ms);                   // the Spawner answers (250 ms), and is ended
-                co_return true;
+                co_return open_and_see_the_spawner_end(*gate, [](qb::duration d) { std::this_thread::sleep_for(d); });
             };
-            auto [w, held] = co_await qb::io::async::when_all(
-                qb::spawn_on<HelloOnceActive>(ctx, 1, std::chrono::hours(1), stopper, qb::duration{250ms}), hold_from_a_timer(ctx));
-            EXPECT_TRUE(held);
+            auto [w, ended] = co_await qb::io::async::when_all(qb::spawn_on<HelloOnceActive>(ctx, 1, std::chrono::hours(1), stopper, gate),
+                                                               hold_from_a_timer(ctx, gate));
+            EXPECT_TRUE(ended) << "the Spawner did not answer and end while the caller's thread was held";
             EXPECT_EQ(w.status, qb::spawn_status::spawned) << "the Spawner had answered: it was read as gone with no receive in between";
             EXPECT_TRUE(w.id.is_valid());
         },
@@ -1800,11 +1875,11 @@ TEST(SpawnOn, AParkingCallerReadsAnAnswerThatLeftBeforeItsSpawnerEndedAtOnce) {
 }
 
 TEST(SpawnOn, ACallerWhoseLoopAHandlerRunsReadsAnAnswerThatLeftBeforeItsSpawnersCoreStopped) {
-    // And under a pump: the caller's core is inside a handler that runs its loop for 700 ms -- asked to through a
-    // third core, whose ring is read behind the Spawner's -- while the Spawner answers `spawned` and its core stops
-    // on an error four passes later, the answer gone. A timer fires under that pump, inside the receive, after the
-    // Spawner's ring was read: a reading made there would be followed by its verdict before the answer is read. (A
-    // pump that ends before the actor's init does -- a host that stalls -- proves less, and cannot fail for it.)
+    // And under a pump: the caller's core is inside a handler that runs its loop -- asked to through a third core,
+    // whose ring is read behind the Spawner's -- until the Spawner has answered `spawned` and its core has stopped on
+    // an error six passes later, the answer gone: the handler opens the new actor's gate, and pumps until the Spawner is
+    // destroyed. A timer fires under that pump, inside the receive, after the Spawner's ring was read: a reading made
+    // there would be followed by its verdict before the answer is read.
     const qb::test::ScopedDeadline off{0}; // no bound of the core's on the init either: only the run's
     KitOfParkingCores              kit;
     const auto                     runner  = kit.add<LoopRunner>(0);
@@ -1814,14 +1889,18 @@ TEST(SpawnOn, ACallerWhoseLoopAHandlerRunsReadsAnAnswerThatLeftBeforeItsSpawners
     const auto relay  = kit.add<Relay>(2);
     const auto run    = kit.run<qb::SpawnRequest>(
         [runner, relay, boomer](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-            auto run_the_loop = [](qb::ScopedCoroContext c, qb::ActorId runner, qb::ActorId relay) -> qb::io::async::task<bool> {
+            const auto gate   = std::make_shared<std::atomic<bool>>(false);
+            const auto ended  = std::make_shared<std::atomic<bool>>(false);
+            auto run_the_loop = [](qb::ScopedCoroContext c, qb::ActorId runner, qb::ActorId relay, std::shared_ptr<std::atomic<bool>> gate,
+                                   std::shared_ptr<std::atomic<bool>> ended) -> qb::io::async::task<bool> {
                 co_await qb::detail::core_wait{qb::duration::zero()}; // the pass the request leaves in
-                c.push_to<RelayTheRun>(relay, runner, qb::duration{700ms});
+                c.push_to<RelayTheRun>(relay, runner, gate, ended);
                 co_return true;
             };
-            auto [w, sent] = co_await qb::io::async::when_all(
-                qb::spawn_on<HelloOnceActive>(ctx, 1, std::chrono::hours(1), boomer, qb::duration{150ms}), run_the_loop(ctx, runner, relay));
+            auto [w, sent] = co_await qb::io::async::when_all(qb::spawn_on<HelloOnceActive>(ctx, 1, std::chrono::hours(1), boomer, gate),
+                                                              run_the_loop(ctx, runner, relay, gate, ended));
             EXPECT_TRUE(sent);
+            EXPECT_TRUE(ended->load()) << "the Spawner's core did not answer and stop under the pump";
             EXPECT_EQ(w.status, qb::spawn_status::spawned) << "the Spawner had answered: it was read as gone under a pump of the loop";
             EXPECT_TRUE(w.id.is_valid());
             co_await until_it_is_destroyed(ctx, qb::Actor::getServiceId<qb::Spawner>(1)); // its core has stopped: the run's error is set
