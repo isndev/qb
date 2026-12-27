@@ -290,6 +290,12 @@ private:
     std::shared_ptr<char const> _error; ///< First recorded config error, the copies' too: a copy asks for no memory. Null means healthy.
 };
 
+namespace detail {
+/// Sets OpenSSL's verification mode of `ctx`, never null, and keeps the hook `Context::on_verify` gave it: what `Context::verify()`
+/// and `configure_mtls_server_context()` do. Any other callback is replaced by OpenSSL's own check.
+void set_verify_mode(SSL_CTX *ctx, int mode) noexcept;
+} // namespace detail
+
 } // namespace qb::io::ssl
 
 #endif // QB_IO_TCP_SSL_CONTEXT_H_

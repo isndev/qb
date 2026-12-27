@@ -448,13 +448,15 @@ Context::max_version(TlsVersion v) {
 
 Context &
 Context::verify(VerifyMode mode) {
-    if (usable()) {
-        // Preserve any installed on_verify trampoline when changing the mode.
-        auto         *st = ctx_get_state(_ctx.get());
-        SSL_verify_cb cb = (st && st->verify) ? &ctx_verify_trampoline : nullptr;
-        SSL_CTX_set_verify(_ctx.get(), ctx_ossl_verify_mode(mode), cb);
-    }
+    if (usable())
+        detail::set_verify_mode(_ctx.get(), ctx_ossl_verify_mode(mode));
     return *this;
+}
+
+void
+detail::set_verify_mode(SSL_CTX *ctx, int const mode) noexcept {
+    auto const *const st = ctx_get_state(ctx);
+    SSL_CTX_set_verify(ctx, mode, st && st->verify ? &ctx_verify_trampoline : nullptr);
 }
 
 Context &

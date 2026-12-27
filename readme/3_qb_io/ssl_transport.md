@@ -713,7 +713,9 @@ public:
   including `configure_mtls()` for client-certificate (mTLS) authentication (it requires a certificate
   since 3.4, Huly QB-1384: the handshake of a client that presents none fails, as with
   `VerifyMode::peer_require` on a `Context`; `configure_mtls(ca, SSL_VERIFY_PEER)`, or
-  `VerifyMode::peer`, asks for one and serves a client that has none),
+  `VerifyMode::peer`, asks for one and serves a client that has none; an `on_verify` hook of the
+  context is kept, as by `Context::verify()`, since 3.4, Huly QB-1414, while a raw callback of
+  `set_custom_client_verify_callback()` is replaced: set it after),
   `set_tls_protocol_versions()`, `set_cipher_list()` / `set_ciphersuites_tls13()`,
   `set_supported_alpn_protocols()`, `enable_session_caching()`,
   `configure_dh_parameters()`, and `configure_ecdh_curves()`. Each returns `false` if the

@@ -153,6 +153,8 @@ bool set_tls_protocol_versions(SSL_CTX *ctx, int min_version, int max_version);
  *                          that presents none fails (`VerifyMode::peer_require` on a `Context`). `SSL_VERIFY_PEER` alone
  *                          makes it optional: such a client is served (`VerifyMode::peer`; the default before 3.4, Huly QB-1384).
  * @return true on success, false on failure.
+ * @note The context's `Context::on_verify` hook is kept, as by `Context::verify()` (3.4, Huly QB-1414). A callback of
+ *       `set_custom_verify_callback()` is replaced by OpenSSL's own check: set it after this call.
  */
 bool configure_mtls_server_context(SSL_CTX *ctx, const std::filesystem::path &client_ca_file_path,
                                    int verification_mode = SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT);
@@ -234,6 +236,7 @@ bool disable_client_session_cache(SSL_CTX *ctx);
  *                          This is passed to SSL_CTX_set_verify along with the callback.
  * @return true if the callback and mode were set, false on error (e.g., null context).
  * @note Writes the slot `Context::on_verify` uses. On one context, whichever of the two was set last is the one OpenSSL calls.
+ *       A later `configure_mtls_server_context()` or `Context::verify()` replaces it.
  */
 bool set_custom_verify_callback(SSL_CTX *ctx, int (*callback)(int, X509_STORE_CTX *), int verification_mode);
 

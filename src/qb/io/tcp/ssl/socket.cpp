@@ -281,7 +281,7 @@ configure_mtls_server_context(SSL_CTX *ctx, const std::filesystem::path &client_
     if (!ctx)
         return false;
 
-    SSL_CTX_set_verify(ctx, verification_mode, nullptr); // Using OpenSSL's default verify callback
+    detail::set_verify_mode(ctx, verification_mode); // a Context's on_verify hook is kept (Huly QB-1414)
 
     if (!client_ca_file_path.empty()) {
         if (SSL_CTX_load_verify_locations(ctx, qb::detail::utf8_name(qb::io::sys::resolve_resource(client_ca_file_path)).c_str(), nullptr)

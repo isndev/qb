@@ -314,6 +314,35 @@ TEST(SslContextValue, VerifyStaysInstalledAcrossModeChange) {
     EXPECT_NE(SSL_CTX_get_verify_callback(ctx.native()), nullptr) << "verify() must preserve the on_verify trampoline";
 }
 
+// configure_mtls_server_context() changes the mode as verify() does (Huly QB-1414): the on_verify hook stays, once removed it
+// is gone, and a raw callback is replaced by OpenSSL's own check, in both.
+TEST(SslContextValue, ConfigureMtlsKeepsTheOnVerifyHookAsVerifyDoes) {
+    const struct {
+        const char *what;
+        void (*set)(Context &);
+    } modes[] = {
+        {"verify()", [](Context &c) { c.verify(VerifyMode::peer); }},
+        {"configure_mtls_server_context()",
+         [](Context &c) { EXPECT_TRUE(qb::io::ssl::configure_mtls_server_context(c.native(), "", SSL_VERIFY_PEER)); }},
+    };
+    for (const auto &mode : modes) {
+        SCOPED_TRACE(mode.what);
+        auto ctx = Context::client().on_verify([](bool ok, VerifyContext &) { return ok; }).verify(VerifyMode::none);
+        ASSERT_TRUE(ctx.ok());
+        const auto hook = SSL_CTX_get_verify_callback(ctx.native());
+        ASSERT_NE(hook, nullptr);
+        mode.set(ctx);
+        EXPECT_EQ(SSL_CTX_get_verify_callback(ctx.native()), hook);
+        EXPECT_EQ(SSL_CTX_get_verify_mode(ctx.native()), SSL_VERIFY_PEER);
+        ctx.on_verify(nullptr);
+        mode.set(ctx);
+        EXPECT_EQ(SSL_CTX_get_verify_callback(ctx.native()), nullptr);
+        ASSERT_TRUE(qb::io::ssl::set_custom_verify_callback(ctx.native(), [](int ok, X509_STORE_CTX *) { return ok; }, SSL_VERIFY_PEER));
+        mode.set(ctx);
+        EXPECT_EQ(SSL_CTX_get_verify_callback(ctx.native()), nullptr);
+    }
+}
+
 // --- ALPN client vs server ------------------------------------------------------------------------
 
 TEST(SslContextValue, AlpnClientAndServer) {

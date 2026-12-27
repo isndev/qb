@@ -382,6 +382,39 @@ TEST(TlsPeerVerification, ConfigureMtlsRequiresAClientCertificateUnlessTheModeMa
             }
 }
 
+// An `on_verify` hook of the listener's context still judges the client's certificate once `configure_mtls()`, or the free
+// function, has set the mode, as after `Context::verify()` (Huly QB-1414).
+TEST(TlsPeerVerification, ConfigureMtlsKeepsTheOnVerifyHookOfItsContext) {
+    using qb::io::ssl::Context;
+    using qb::io::ssl::VerifyContext;
+    const generated_identity authority{"qb-clients-authority", nullptr, generated_identity::role::authority};
+    const generated_identity server_leaf{"localhost", &authority}, known{"qb-known-client", &authority};
+    ASSERT_TRUE(authority.ok() && server_leaf.ok() && known.ok()) << "could not generate the identities";
+    const struct {
+        const char *what;
+        bool (*configure)(qb::io::tcp::ssl::listener &, const std::string &);
+    } servers[] = {
+        {"configure_mtls(ca)", [](auto &s, const std::string &ca) { return s.configure_mtls(ca); }},
+        {"configure_mtls_server_context(ctx, ca)",
+         [](auto &s, const std::string &ca) { return qb::io::ssl::configure_mtls_server_context(s.ssl_handle(), ca); }},
+    };
+    for (const auto &server : servers)
+        for (const bool refuses : {false, true}) {
+            SCOPED_TRACE(std::string(server.what) + (refuses ? ", a hook that refuses" : ", a hook that agrees"));
+            int                        asked = 0;
+            qb::io::tcp::ssl::listener listener{server_leaf.context().on_verify([&asked, refuses](bool preverified, VerifyContext &) {
+                ++asked;
+                return preverified && !refuses;
+            })};
+            ASSERT_TRUE(server.configure(listener, authority.cert()));
+            ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), 0);
+            tls_pair pair{qb::io::tcp::ssl::socket{Context::client().trust(authority.cert()).identity(known.cert(), known.key())}};
+            ASSERT_TRUE(open_tls_connection(listener, listener.local_endpoint().port(), pair));
+            EXPECT_EQ(complete_tls_handshake(pair), !refuses);
+            EXPECT_GT(asked, 0) << "the hook was not asked about the client's certificate";
+        }
+}
+
 // The client the TLS page gives for a program that trusts its own authority ALONE. Context::client().trust(file) adds the
 // file to the system's authorities on every system; this one loads none of them. The system's are what SSL_CERT_FILE names
 // here, the place OpenSSL reads its default authorities from on every platform: Context::client() accepts their server,

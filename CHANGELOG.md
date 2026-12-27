@@ -1255,6 +1255,11 @@ policy.
   `connected()` or `handshake_status()`. The connection was reset when the client had more to send, and on Windows the
   alert was lost with it.
 
+- **`configure_mtls()` and `configure_mtls_server_context()` keep the `on_verify` hook of their context (Huly
+  QB-1414).** They change the verification mode as `Context::verify()` does: a hook set before the call judges the
+  client's certificate after it too. A callback of `set_custom_verify_callback()` or
+  `set_custom_client_verify_callback()` is replaced by OpenSSL's own check, as before: set it after the call.
+
 - **A core no longer waits for a core that has stopped, nor for seconds for a full mailbox (Huly QB-1370).** What is
   queued for a stopped core whose mailbox is full is now discarded, as `peer_stopped` dead letters. It stayed queued
   until the sender's core shut down: its memory grew with each event sent there, and each pass spent its whole wait on
