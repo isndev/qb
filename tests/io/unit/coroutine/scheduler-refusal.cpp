@@ -935,7 +935,7 @@ TEST_F(SchedulerRefusal, FirstWakeCanBindWithoutAnAllocation) {
 /// The address a frame of 128 bytes would have, `n` blocks into a page the pool cut.
 [[nodiscard]] void *
 framed(std::size_t const n) noexcept {
-    return reinterpret_cast<void *>(std::uintptr_t{0x600000000000} + n * 128);
+    return reinterpret_cast<void *>(std::uintptr_t{0x100000} + n * 128);
 }
 
 TEST_F(SchedulerRefusal, APointerTableTakesAQuarterOfItsSlotsThenHalf) {
