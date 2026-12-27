@@ -29,12 +29,19 @@ namespace part_contract {
 struct first_half {};
 struct second_half {};
 
+template <typename T>
+bool asked(T &on);
+
 #ifdef QB_CONTRACT_CONTROL
 struct object : private qb::io::async::io<first_half> {}; // one, that is not public: found
 #else
 struct object // two of one kind: the name is asked of the class, by every compiler
     : private qb::io::async::io<first_half>
-    , private qb::io::async::io<second_half> {};
+    , private qb::io::async::io<second_half> {
+    // Who asks may name them: Visual Studio 2022's compiler adds that it may not to its message (Huly QB-1360).
+    template <typename T>
+    friend bool asked(T &on);
+};
 #endif
 
 /// Where the class is asked: whether it is connected.

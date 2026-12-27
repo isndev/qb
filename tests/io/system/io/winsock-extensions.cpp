@@ -57,15 +57,22 @@ struct operation {
     }
 };
 
-TEST(WinsockExtensions, BeforeAnyAcceptThereIsNoAddressToRead) {
+/// The addresses read before main(): before any accept, in whatever order the cases run (Huly QB-1360).
+struct read_first {
     std::array<char, 2 * kAddress> written{};
     sockaddr                      *local = reinterpret_cast<sockaddr *>(written.data()), *remote = local;
     int                            local_size = 1, remote_size = 1;
-    socket::translate_sockaddrs(written.data(), 0, kAddress, kAddress, &local, &local_size, &remote, &remote_size);
-    EXPECT_EQ(local, nullptr);
-    EXPECT_EQ(remote, nullptr);
-    EXPECT_EQ(local_size, 0);
-    EXPECT_EQ(remote_size, 0);
+    read_first() {
+        socket::translate_sockaddrs(written.data(), 0, kAddress, kAddress, &local, &local_size, &remote, &remote_size);
+    }
+};
+const read_first before_any_accept;
+
+TEST(WinsockExtensions, BeforeAnyAcceptThereIsNoAddressToRead) {
+    EXPECT_EQ(before_any_accept.local, nullptr);
+    EXPECT_EQ(before_any_accept.remote, nullptr);
+    EXPECT_EQ(before_any_accept.local_size, 0);
+    EXPECT_EQ(before_any_accept.remote_size, 0);
 }
 
 TEST(WinsockExtensions, ACallOnNoSocketFailsAndSaysWhy) {

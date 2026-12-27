@@ -893,17 +893,22 @@ TEST(JsonPipe, AClassThatConvertsToAnythingIsAskedForAPipe) {
     EXPECT_EQ(an_empty_one.got, "");
 }
 
-/// `Lender` sent by a name, by a const name and as a temporary: what each stream got, and what a sent name was asked for.
+/// `Lender` sent by a name, by a const name and as a temporary: what each stream got, and what a sent name was asked for --
+/// what the parameter of 3.3.0's operator asks it for with the same compiler: a const pipe, but for a conversion to an
+/// rvalue reference with Visual Studio 2022's, which asks for a pipe and moves the one it is lent (Huly QB-1360).
 template <typename Lender>
 void
 lends_as_in_3_3_0(char const *which) {
+    Lender const in_3_3_0{};
+    [](json_pipe_test::pipe const &) {
+    }(in_3_3_0);
     Lender                                    lender;
+    Lender const                              const_lender{};
     json_pipe_test::takes_a_string_view_alone by_name, by_const_name, as_a_temporary;
     by_name << lender;
-    EXPECT_EQ(lender.asked, "const pipe") << which;
-    lender.asked.clear();
-    by_const_name << std::as_const(lender);
-    EXPECT_EQ(lender.asked, "const pipe") << which;
+    EXPECT_EQ(lender.asked, in_3_3_0.asked) << which;
+    by_const_name << const_lender;
+    EXPECT_EQ(const_lender.asked, in_3_3_0.asked) << which;
     as_a_temporary << Lender{};
     EXPECT_EQ(by_name.got, "lent") << which;
     EXPECT_EQ(by_const_name.got, "lent") << which;
