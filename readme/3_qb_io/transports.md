@@ -289,7 +289,7 @@ The server-side bind sets a platform-correct address-reuse option. On POSIX it s
 
 `qb::io::udp::socket` (`qb/io/udp/socket.h`) provides connectionless, datagram (message-oriented) communication over IPv4, IPv6, or datagram Unix domain sockets. It inherits `private` from `qb::io::socket` and re-exports the same handle accessors as `tcp::socket`. Note that `init()` here returns `bool` (`true` on success), unlike the TCP socket's `int`.
 
-Two datagram-size constants matter:
+Three datagram-size constants matter:
 
 - `DefaultDatagramSize` = `512` — a conservative size for an application that sizes its own datagrams: one this small crosses any path unfragmented. qb itself reads and sends larger ones.
 - `MaxDatagramSize` = `65507` — the largest IPv4 UDP payload, and the largest datagram the UDP transport sends: every family takes it. That is what the transport QUEUES. On macOS a socket sends no datagram longer than its send buffer -- 9216 octets as the system gives it over IPv4 and IPv6, 2048 over AF_UNIX (measured, macOS 27): a longer one is taken by `publish()`, refused at the send (`EMSGSIZE`), dropped and counted in `dropped_writes()`, and the object goes on. `set_buffer_size(n)` raises that bound to n (since 3.4 the bound is written, Huly QB-1284).

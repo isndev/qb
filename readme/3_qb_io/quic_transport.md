@@ -11,7 +11,7 @@
 QUIC in `qb-io` is transport infrastructure only. The layer owns UDP sockets, timers, connection-id routing, streams, stream credit, resets, stop-sending, datagrams, and typed lifecycle events. Request/response semantics such as HTTP/3 framing and QPACK belong to higher modules such as `qbm/http`, not to `qb-io`. The default Application-Layer Protocol Negotiation (ALPN) identifier is `h3`, so an endpoint is wired for HTTP/3 out of the box, but the transport itself carries opaque stream bytes.
 
 The feature is gated at build time, and it is worth being precise about *what* the gate removes. **The QUIC types always compile**: `quic.cpp` is unconditionally in the library's sources, all six headers are unconditional, and `use<_Derived>::quic` sits inside no `#ifdef` — unlike `use<>::tcp::ssl`. What `QB_HAS_QUIC` gates is the **native backend's body** and what `make_native_backend()` returns. An endpoint declared in a QUIC-off build compiles and links; `listen` or `connect` throws on a default endpoint with no backend, while a backend supplied through `set_backend()` bypasses that availability check. Branch on `qb::io::quic::available()` before **native** use, or on `QB_HAS_QUIC` at compile time — and note that `available()` is a compile-time constant: for whether the OpenSSL crypto helper actually initialised at process start, ask `qb::io::quic::native_backend_ready()`.
-<!-- src: qb/src/qb/io/CMakeLists.txt:85 (quic.cpp unconditional), qb/src/qb/io/async.h:147 (use<>::quic is not #ifdef'd), qb/src/qb/io/quic.cpp:3612-3621 (make_native_backend), qb/src/qb/io/async/quic/endpoint.h:524-533,1858-1887 (injected backend), qb/src/qb/io/quic/types.h:121 (available), :140 (native_backend_ready) -->
+<!-- src: qb/src/qb/io/CMakeLists.txt:85 (quic.cpp unconditional), qb/src/qb/io/async.h:147 (use<>::quic is not #ifdef'd), qb/src/qb/io/quic.cpp:3612-3621 (make_native_backend), qb/src/qb/io/async/quic/endpoint.h:524-533,1858-1887 (injected backend), qb/src/qb/io/quic/types.h:122 (available), :140 (native_backend_ready) -->
 
 ## Build
 
@@ -123,8 +123,8 @@ generate its output. Sent counters and writer-generated events therefore advance
 rather than during the credit call.
 When it reads, the endpoint dispatches the received events first, then generates and flushes the packets
 the read left -- its acknowledgements, a handshake's flight, a CONNECTION_CLOSE --, refreshes its readiness and
-arms its timer: what a handler sends leaves with them (3.4). Its statistics are sampled before the handlers:
-`stats()` read in a handler of a read's events counts what the read received, not yet what it writes. A handler
+arms its timer: what a handler sends leaves with them (3.4). Its statistics are read at the call:
+`stats()` in a handler of a read's events counts what the read received, not yet what it writes. A handler
 that closes the endpoint or a connection, fails its transport (a class's own `fail_transport()`), starts it again
 (`connect()`, `listen()` after a close) or puts another backend in place has the read's packets written first --
 over a backend `set_backend()` handed over too: nothing closes the socket or takes the backend away before them; on
@@ -339,7 +339,7 @@ Active migration is enabled at the transport-parameter level (`disable_active_mi
 
 <!-- src: qb/src/qb/io/quic/types.h:86-91 -->
 
-A server requires `certificate_file` and `private_key_file`. For a client, `verify_peer` validates the certificate chain against the system's authorities ([on Windows, those Windows trusts](./ssl_transport.md#the-systems-authorities-and-windows)), but chain validation alone accepts any CA-trusted certificate for any host. The backend binds OpenSSL hostname verification only when `verify_peer` is true **and** `server_name` is set: an IP literal through `X509_VERIFY_PARAM_set1_ip_asc`, any other name through `X509_VERIFY_PARAM_set1_host` (what `SSL_set1_host`, deprecated by OpenSSL 4.0, did), and a name OpenSSL refuses to install fails the handshake rather than leaving the chain check alone — OpenSSL 4.0 validates it (no single-character name, no label over 63 bytes, no trailing dot). **Every `connect` overload fills `server_name` from the URI host when it is empty** — the `tls_config` one included, since it takes its config by value and mutates the copy — so a hand-built `tls_config` still gets hostname verification. What defeats it is a `server_name` you set to something *wrong*, one you cleared deliberately, or a URI with no host at all.
+A server requires `certificate_file` and `private_key_file`. For a client, `verify_peer` validates the certificate chain against the system's authorities ([on Windows, those Windows trusts](./ssl_transport.md#the-systems-authorities-and-windows)), but chain validation alone accepts any CA-trusted certificate for any host. The backend binds OpenSSL hostname verification only when `verify_peer` is true **and** `server_name` is set: an IP literal through `X509_VERIFY_PARAM_set1_ip_asc`, any other name through `X509_VERIFY_PARAM_set1_host` (what `SSL_set1_host`, deprecated by OpenSSL 4.0, did), and a name OpenSSL refuses to install fails the handshake rather than leaving the chain check alone — OpenSSL 4.0 validates it (no single-character name, no label over 63 bytes, no trailing dot). **Every `connect` overload fills `server_name` from the URI host when it is empty** — the `tls_config` one included, since it takes its config by value and mutates the copy — so a hand-built `tls_config` still gets hostname verification. Use a URI with a host. If you override `server_name`, set it to the name you intend to verify.
 <!-- src: qb/src/qb/io/async/quic/endpoint.h:2419-2420 (server_name filled when empty); qb/src/qb/io/quic.cpp:1638-1655 (X509_VERIFY_PARAM_set1_host gated on verify_peer + server_name, fail closed) -->
 
 <!-- src: qb/src/qb/io/quic.cpp:1638-1655 -->
@@ -418,7 +418,7 @@ public:
 
 void run_client(Client &client) {
     // connect() is ASYNCHRONOUS: it reaches state::connecting and returns.
-    qb::io::async::quic::tls_config tls;
+    qb::io::quic::tls_config tls;
     tls.server_name = "example.org";  // certificate name, separate from routing
     client.connect(qb::io::uri{"quic://203.0.113.10:4433"}, std::move(tls));
 }
@@ -442,8 +442,7 @@ all — a braced list is otherwise ambiguous against the `tls_config` overload. 
 
 **Every** overload fills `tls.server_name` from the URI host when it is empty — including the
 `tls_config` one, which takes its argument by value and mutates the copy. A hand-built
-`tls_config` therefore still gets hostname verification; the risk to watch for is a *wrong* or
-deliberately cleared `server_name`, or a URI with no host, not a forgotten one.
+`tls_config` therefore still gets hostname verification when the URI supplies a host and verification is enabled. Check any explicit override for the correct name.
 
 <!-- src: qb/src/qb/io/async/quic/endpoint.h:1941-1945 (the no-tls_config overload), :1961-1964 (the initializer_list disambiguator), :1966-1991 (the tls_config overload), :2419-2420 (server_name filled from the URI host) -->
 <!-- src: qb/src/qb/io/quic.cpp:55-66 (make_wire_alpn), :58-59 (the 1..255 throw), :63-64 (the at-least-one throw), :198-209 (alpn_select_cb: no shared ALPN is a fatal alert), :2550-2555 (the client's check, the same alert), :1638-1655 (hostname verification) -->
@@ -591,7 +590,7 @@ handlers has unwound, then drains the accumulated credit and any events packet g
 before reaping closed connections. A send, reset, stop, datagram or close still drains synchronously
 and can flush credit accumulated so far; later credit in the batch needs its own final drain.
 
-If a handler or packet drain throws before credit is flushed, the endpoint retains the pending
+The endpoint holds a handler exception and continues the batch. If the packet drain itself throws before credit is flushed, the endpoint retains the pending
 credit obligation for the attached backend and arms a writable retry while the socket remains open.
 Replacing the backend clears the old obligation. A batch whose peer could not be listed is kept, and
 the next drain tells it from that event on. Nothing guarantees progress under persistent memory

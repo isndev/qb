@@ -270,6 +270,8 @@ int main() {
 
     // Blocks until break_parent() runs or no active watchers remain.
     qb::io::async::run();
+    // A pending tick can still refer to these locals. This main exits here.
+    // In a reusable function, cancel the pending timer before leaving scope.
     return 0;
 }
 ```
@@ -366,7 +368,7 @@ The read inside `read_all()` is a **blocking** `sys::file::read`, and a size *de
 | `extracted` | Connection extracted from an I/O handler | — | — |
 | `dispose` | Component is about to be destroyed | — | — |
 
-<!-- src: qb/src/qb/io/async/event/disconnected.h:94, eof.h:57, eof.h:68, eos.h:72, file.h:70, handshake.h:49, io.h:52, pending_read.h:60, pending_write.h:66, signal.h:82, timer.h:64, timer.h:108, extracted.h:49, dispose.h:86 -->
+<!-- src: qb/src/qb/io/async/event/disconnected.h:94, eof.h:57, eof.h:68, eos.h:72, file.h:70, handshake.h:49, io.h:51, pending_read.h:60, pending_write.h:66, signal.h:82, timer.h:64, timer.h:108, extracted.h:49, dispose.h:86 -->
 
 ### Disconnect reason codes
 

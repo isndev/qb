@@ -128,7 +128,7 @@ One more property of the same loop, easy to miss and occasionally load-bearing: 
 
 ## Built-in protocols
 
-`qb-io` provides protocols for the common framing strategies. Including `qb/io/async.h` pulls them all in; the individual headers are noted below.
+`qb-io` provides protocols for the common framing strategies. Include the header of the protocol you use, named in each section: `qb/io/async.h` does not bring them all.
 
 ### Delimiter-framed messages
 
