@@ -128,10 +128,10 @@ exception below.
 
 The callback forms of `connect()` and `starttls_connect()`, and calls of the three modules, kept a reference to a
 callback the caller named (Huly QB-1284). They keep a copy. One whose copy may not be the same callable no longer
-compiles where it is given by name (Huly QB-1362): `connect()` and `starttls_connect()` refuse a `std::function` and a
-`mutable` lambda with a capture, and they and the calls of the three modules refuse a class that cannot be copied and a
-polymorphic one that is not `final`. `std::ref(cb)` shares the callable; `std::move(cb)` hands over one that is not a part
-of a larger object. The message says which of the two fits.
+compiles where it is given by name (Huly QB-1362): a `std::function`, a `mutable` lambda with a capture, a class that
+cannot be copied, a class that shares itself, a polymorphic one that is not `final`, a CRTP base. `std::ref(cb)` shares
+the callable; `std::move(cb)` hands over one that is not a part of a larger object. The message says which of the two
+fits. A call that already copied in 3.3 takes any class, as it did.
 
 ### Approved 3.4 exception: the result of `qb::PubSub::subscribe()`
 
