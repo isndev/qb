@@ -188,14 +188,14 @@ llm/qb.llm.api.md	src/qb/io/quic.cpp:1236-1259	89159f8537f9	// A stateless refus
 llm/qb.llm.api.md	src/qb/io/quic.cpp:1332-1357	f8042319de79	native_backend *
 llm/qb.llm.api.md	src/qb/io/quic.cpp:1418-1424	73bd55085ba8	// Keep admission, Retry and TLS setup off the established-connection...
 llm/qb.llm.api.md	src/qb/io/quic.cpp:1709-1710	2fb715b5c05b	params.initial_max_streams_bidi            = _config.max_streams_bidi;
-llm/qb.llm.api.md	src/qb/io/quic.cpp:1974-1982	f4b8ced2987a	if (written == 0) {
-llm/qb.llm.api.md	src/qb/io/quic.cpp:1992-1998	218294b6cd09	if (written == NGTCP2_ERR_STREAM_DATA_BLOCKED) {
-llm/qb.llm.api.md	src/qb/io/quic.cpp:2436-2441	a8b7cba13412	static int
-llm/qb.llm.api.md	src/qb/io/quic.cpp:2443-2496	5bed095d8c91	static int
-llm/qb.llm.api.md	src/qb/io/quic.cpp:2471-2496	75fecc492c95	// A reset or a stop sets the application error code, 0 included; onl...
-llm/qb.llm.api.md	src/qb/io/quic.cpp:2751-2775	3a212770b113	with_stream_limit_callbacks(ngtcp2_callbacks callbacks) noexcept {
-llm/qb.llm.api.md	src/qb/io/quic.cpp:3580-3588	99c16e7ef430	std::optional<qb::duration>
-llm/qb.llm.api.md	src/qb/io/quic.cpp:3590-3593	6ccb375af839	std::optional<std::uint64_t>
+llm/qb.llm.api.md	src/qb/io/quic.cpp:1962-1970	f4b8ced2987a	if (written == 0) {
+llm/qb.llm.api.md	src/qb/io/quic.cpp:1980-1986	218294b6cd09	if (written == NGTCP2_ERR_STREAM_DATA_BLOCKED) {
+llm/qb.llm.api.md	src/qb/io/quic.cpp:2432-2437	a8b7cba13412	static int
+llm/qb.llm.api.md	src/qb/io/quic.cpp:2439-2492	5bed095d8c91	static int
+llm/qb.llm.api.md	src/qb/io/quic.cpp:2467-2492	75fecc492c95	// A reset or a stop sets the application error code, 0 included; onl...
+llm/qb.llm.api.md	src/qb/io/quic.cpp:2747-2771	3a212770b113	with_stream_limit_callbacks(ngtcp2_callbacks callbacks) noexcept {
+llm/qb.llm.api.md	src/qb/io/quic.cpp:3576-3584	99c16e7ef430	std::optional<qb::duration>
+llm/qb.llm.api.md	src/qb/io/quic.cpp:3586-3589	6ccb375af839	std::optional<std::uint64_t>
 llm/qb.llm.api.md	src/qb/io/quic.cpp:603-610	5fc843a799f5	wants_write() const noexcept override {
 llm/qb.llm.api.md	src/qb/io/quic.cpp:613-681	f63b878cadc0	drain_packets() override {
 llm/qb.llm.api.md	src/qb/io/quic.cpp:871-904	b0d127f957c1	extend_stream_credit(std::uint64_t connection_id, std::uint64_t strea...
@@ -203,8 +203,8 @@ llm/qb.llm.api.md	src/qb/io/quic/backend.h:109-113	19f80fbc9984	/// The named co
 llm/qb.llm.api.md	src/qb/io/quic/backend.h:115-123	cbc5dcc7cbbf	/// How many streams of `direction` this side may still open on the n...
 llm/qb.llm.api.md	src/qb/io/quic/backend.h:88-107	ec2d3314ea37	virtual void on_udp_datagram(packet_view datagram)                 = 0;
 llm/qb.llm.api.md	src/qb/io/quic/types.h:93-109	a8fbf3a1d458	struct stats {
-llm/qb.llm.api.md	src/qb/io/system/sys__socket.cpp:1408-1445	b855eda938a5	socket::peer_endpoint(void) const {
-llm/qb.llm.api.md	src/qb/io/system/sys__socket.h:1310-1321	d3c84ce551f8	/**
+llm/qb.llm.api.md	src/qb/io/system/sys__socket.cpp:1426-1463	b855eda938a5	socket::peer_endpoint(void) const {
+llm/qb.llm.api.md	src/qb/io/system/sys__socket.h:1316-1327	d3c84ce551f8	/**
 llm/qb.llm.api.md	src/qb/system/lockfree/spsc.h:415-440	c921a75d78cd	// Synchronous producer transaction: fill the two writable runs, then...
 llm/qb.llm.api.md	src/qb/system/lockfree/spsc.h:749-753	fa4f2498297e	template <typename Fill>
 llm/qb.llm.api.md	src/qb/system/lockfree/spsc.h:967-971	2c64ca2d9e32	template <typename Fill>
@@ -317,44 +317,44 @@ llm/qb.llm.md	io.h:1818-1858	0e2027553895	* @warning Despite the name, this over
 llm/qb.llm.md	io.h:2082-2093	9bc8804e215b	start(const std::filesystem::path &fpath, qb::duration interval = std...
 llm/qb.llm.md	io.h:2480-2482	fabdaff1412d	protocol_pass() noexcept {
 llm/qb.llm.md	io.h:2973-2990	ca33e3038e87	try {
-llm/qb.llm.md	io.h:4617-4642	beadf4a29410	begin_linger() noexcept {
-llm/qb.llm.md	io.h:4624-4628	f78db72c8af9	if (_linger <= qb::duration::zero())
-llm/qb.llm.md	io.h:4693-4695	5406b90dfc2e	// reset that can destroy what was just delivered (Huly QB-1089). beg...
-llm/qb.llm.md	io.h:4709-4724	e3a7bfd81cde	linger_read(event::io const &event) noexcept {
-llm/qb.llm.md	io.h:4752-4760	21353bca00b9	watch_write_for_read() noexcept {
-llm/qb.llm.md	io.h:4774-4783	a73f28d0e6f9	start_events() noexcept {
-llm/qb.llm.md	io.h:4825-4831	0ddbde471951	tls_held_flushed() noexcept {
-llm/qb.llm.md	io.h:4863-4865	f01fa836fe29	reads_watched_under_a_suspension() noexcept {
-llm/qb.llm.md	io.h:4898-4915	1fa2a99efb9e	resume_read_interest() noexcept {
-llm/qb.llm.md	io.h:4959-4994	381529daf4ba	suspended_read() noexcept -> detail::suspended_dispatch {
-llm/qb.llm.md	io.h:5027-5052	1869e031d8ea	tls_took_nothing() noexcept {
-llm/qb.llm.md	io.h:5127-5135	257ebebc97ff	clear_protocols() {
-llm/qb.llm.md	io.h:5156-5162	f96e57154d89	protocol_pass() noexcept {
+llm/qb.llm.md	io.h:4625-4650	beadf4a29410	begin_linger() noexcept {
+llm/qb.llm.md	io.h:4632-4636	f78db72c8af9	if (_linger <= qb::duration::zero())
+llm/qb.llm.md	io.h:4701-4703	5406b90dfc2e	// reset that can destroy what was just delivered (Huly QB-1089). beg...
+llm/qb.llm.md	io.h:4717-4732	e3a7bfd81cde	linger_read(event::io const &event) noexcept {
+llm/qb.llm.md	io.h:4760-4768	21353bca00b9	watch_write_for_read() noexcept {
+llm/qb.llm.md	io.h:4782-4791	a73f28d0e6f9	start_events() noexcept {
+llm/qb.llm.md	io.h:4833-4839	0ddbde471951	tls_held_flushed() noexcept {
+llm/qb.llm.md	io.h:4871-4873	f01fa836fe29	reads_watched_under_a_suspension() noexcept {
+llm/qb.llm.md	io.h:4906-4923	1fa2a99efb9e	resume_read_interest() noexcept {
+llm/qb.llm.md	io.h:4967-5002	381529daf4ba	suspended_read() noexcept -> detail::suspended_dispatch {
+llm/qb.llm.md	io.h:5035-5060	1869e031d8ea	tls_took_nothing() noexcept {
+llm/qb.llm.md	io.h:5135-5143	257ebebc97ff	clear_protocols() {
+llm/qb.llm.md	io.h:5164-5170	f96e57154d89	protocol_pass() noexcept {
 llm/qb.llm.md	io.h:517-517	1491316d20de	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
 llm/qb.llm.md	io.h:517-563	6dc45a6178e9	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
-llm/qb.llm.md	io.h:5227-5281	5cf6117c1af9	start() noexcept {
-llm/qb.llm.md	io.h:5264-5265	1562c9e8844c	// A TLS read that waited to write when the object was stopped waits ...
-llm/qb.llm.md	io.h:5289-5290	c5d88cd82bcf	if (reading_paused())
-llm/qb.llm.md	io.h:5291-5297	02ed0dcc2012	if constexpr (detail::tls_io<_Derived>) {
-llm/qb.llm.md	io.h:5346-5352	f728ecd94660	pause_reading() noexcept
-llm/qb.llm.md	io.h:5366-5373	6bbd198104bf	resume_reading() noexcept
-llm/qb.llm.md	io.h:5449-5450	00bb073d41db	if (unlikely(!(this->_async_event.events & EV_READ)))
-llm/qb.llm.md	io.h:6013-6021	dbb8976fafdf	disconnect_now(int reason = static_cast<int>(event::disconnect_reason...
-llm/qb.llm.md	io.h:6141-6149	a67870c92686	/// The end of a pass whose message, `to_flush` octets, is still in t...
-llm/qb.llm.md	io.h:6496-6496	1491316d20de	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
-llm/qb.llm.md	io.h:6533-6550	6c21845f84d8	if (_read_paused != detail::read_flowing) [[unlikely]] {
-llm/qb.llm.md	io.h:6556-6557	62da8299f449	if (qb::detail::tls_part(detail::component_of(Derived).transport()).r...
-llm/qb.llm.md	io.h:6594-6631	7c890acdbdff	if constexpr (detail::destructible_object<_Derived>) {
-llm/qb.llm.md	io.h:6663-6668	cceff1370f96	&& qb::detail::tls_part(detail::component_of(Derived).transport()).re...
-llm/qb.llm.md	io.h:6709-6713	7125e5014727	if (_lingering) {
-llm/qb.llm.md	io.h:6832-6832	1491316d20de	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
-llm/qb.llm.md	io.h:6837-6841	11a1a6487901	// that is not ok (Huly QB-1060) --, and a socket refused for good, w...
-llm/qb.llm.md	io.h:6841-6841	cea1e63cca5d	[[maybe_unused]] const bool lingered = _lingering, complete = qb_all_...
-llm/qb.llm.md	io.h:6870-6873	0e05b4e1cf55	// The connection has ended, and the suspension of its reading with i...
-llm/qb.llm.md	io.h:6877-6911	c8467f21e9b5	if constexpr (detail::component_t<_Derived>::has_server) {
-llm/qb.llm.md	io.h:6915-6921	b20ac57a0984	this->_async_event.stop(); // Stop the watcher to prevent further events
-llm/qb.llm.md	io.h:6982-6983	1d5ba9591555	*          Call it where the next connection is set up, before its tr...
-llm/qb.llm.md	io.h:6991-7003	11208d8e8eb8	reset_for_reconnect() {
+llm/qb.llm.md	io.h:5235-5289	5cf6117c1af9	start() noexcept {
+llm/qb.llm.md	io.h:5272-5273	1562c9e8844c	// A TLS read that waited to write when the object was stopped waits ...
+llm/qb.llm.md	io.h:5297-5298	c5d88cd82bcf	if (reading_paused())
+llm/qb.llm.md	io.h:5299-5305	02ed0dcc2012	if constexpr (detail::tls_io<_Derived>) {
+llm/qb.llm.md	io.h:5354-5360	f728ecd94660	pause_reading() noexcept
+llm/qb.llm.md	io.h:5374-5381	6bbd198104bf	resume_reading() noexcept
+llm/qb.llm.md	io.h:5457-5458	00bb073d41db	if (unlikely(!(this->_async_event.events & EV_READ)))
+llm/qb.llm.md	io.h:6021-6029	dbb8976fafdf	disconnect_now(int reason = static_cast<int>(event::disconnect_reason...
+llm/qb.llm.md	io.h:6149-6157	a67870c92686	/// The end of a pass whose message, `to_flush` octets, is still in t...
+llm/qb.llm.md	io.h:6504-6504	1491316d20de	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
+llm/qb.llm.md	io.h:6541-6558	6c21845f84d8	if (_read_paused != detail::read_flowing) [[unlikely]] {
+llm/qb.llm.md	io.h:6564-6565	62da8299f449	if (qb::detail::tls_part(detail::component_of(Derived).transport()).r...
+llm/qb.llm.md	io.h:6602-6639	7c890acdbdff	if constexpr (detail::destructible_object<_Derived>) {
+llm/qb.llm.md	io.h:6671-6676	cceff1370f96	&& qb::detail::tls_part(detail::component_of(Derived).transport()).re...
+llm/qb.llm.md	io.h:6717-6721	7125e5014727	if (_lingering) {
+llm/qb.llm.md	io.h:6840-6840	1491316d20de	[[maybe_unused]] const auto frame = detail::frame_for(Derived);
+llm/qb.llm.md	io.h:6845-6849	11a1a6487901	// that is not ok (Huly QB-1060) --, and a socket refused for good, w...
+llm/qb.llm.md	io.h:6849-6849	cea1e63cca5d	[[maybe_unused]] const bool lingered = _lingering, complete = qb_all_...
+llm/qb.llm.md	io.h:6878-6881	0e05b4e1cf55	// The connection has ended, and the suspension of its reading with i...
+llm/qb.llm.md	io.h:6885-6919	c8467f21e9b5	if constexpr (detail::component_t<_Derived>::has_server) {
+llm/qb.llm.md	io.h:6923-6929	b20ac57a0984	this->_async_event.stop(); // Stop the watcher to prevent further events
+llm/qb.llm.md	io.h:6990-6991	1d5ba9591555	*          Call it where the next connection is set up, before its tr...
+llm/qb.llm.md	io.h:6999-7011	11208d8e8eb8	reset_for_reconnect() {
 llm/qb.llm.md	lingering_close.cpp:46-46	3fb443641aec	constexpr std::size_t sockets_cap = 64;
 llm/qb.llm.md	lingering_close.cpp:58-58	7f93e02c4e88	constexpr std::size_t byte_budget = std::size_t{16} << 20;
 llm/qb.llm.md	lingering_close.h:59-59	e5bda16cdb06	void close_after_peer(::socket_type socket, qb::duration bound, bool ...
@@ -410,16 +410,16 @@ llm/qb.llm.md	src/qb/io/async/tcp/client.h:239-253	85d04f79627d	[[nodiscard]] in
 llm/qb.llm.md	src/qb/io/async/tcp/client.h:93-97	c4a269094d08	using _Transport::max_read_buffer_size;       /**< The cap read() enf...
 llm/qb.llm.md	src/qb/io/quic.cpp:1090-1111	25db697f622d	std::optional<qb::duration>
 llm/qb.llm.md	src/qb/io/quic.cpp:1709-1710	2fb715b5c05b	params.initial_max_streams_bidi            = _config.max_streams_bidi;
-llm/qb.llm.md	src/qb/io/quic.cpp:1974-1982	f4b8ced2987a	if (written == 0) {
-llm/qb.llm.md	src/qb/io/quic.cpp:1992-1998	218294b6cd09	if (written == NGTCP2_ERR_STREAM_DATA_BLOCKED) {
-llm/qb.llm.md	src/qb/io/quic.cpp:2436-2441	a8b7cba13412	static int
-llm/qb.llm.md	src/qb/io/quic.cpp:2443-2496	5bed095d8c91	static int
-llm/qb.llm.md	src/qb/io/quic.cpp:3580-3588	99c16e7ef430	std::optional<qb::duration>
+llm/qb.llm.md	src/qb/io/quic.cpp:1962-1970	f4b8ced2987a	if (written == 0) {
+llm/qb.llm.md	src/qb/io/quic.cpp:1980-1986	218294b6cd09	if (written == NGTCP2_ERR_STREAM_DATA_BLOCKED) {
+llm/qb.llm.md	src/qb/io/quic.cpp:2432-2437	a8b7cba13412	static int
+llm/qb.llm.md	src/qb/io/quic.cpp:2439-2492	5bed095d8c91	static int
+llm/qb.llm.md	src/qb/io/quic.cpp:3576-3584	99c16e7ef430	std::optional<qb::duration>
 llm/qb.llm.md	src/qb/io/quic.cpp:603-610	5fc843a799f5	wants_write() const noexcept override {
 llm/qb.llm.md	src/qb/io/quic.cpp:871-904	b0d127f957c1	extend_stream_credit(std::uint64_t connection_id, std::uint64_t strea...
 llm/qb.llm.md	src/qb/io/quic/backend.h:109-113	19f80fbc9984	/// The named connection's smoothed RTT estimate, or no value when un...
-llm/qb.llm.md	src/qb/io/stream.h:238-243	4d5ad66b89d0	if (_in_buffer.size() >= _max_read_buffer_size) {
-llm/qb.llm.md	src/qb/io/system/sys__socket.h:1310-1321	d3c84ce551f8	/**
+llm/qb.llm.md	src/qb/io/stream.h:237-242	4d5ad66b89d0	if (_in_buffer.size() >= _max_read_buffer_size) {
+llm/qb.llm.md	src/qb/io/system/sys__socket.h:1316-1327	d3c84ce551f8	/**
 llm/qb.llm.md	ssl/context.cpp:494-494	6a5ed66e2196	if (SSL_CTX_use_certificate_chain_file(_ctx.get(), cert_s.c_str()) != 1)
 llm/qb.llm.md	ssl/context.h:157-157	3b96c5ab4fe6	class QB_API Context {
 llm/qb.llm.md	ssl/context.h:238-246	77b1eca342a4	// --- typed callbacks (no raw C function pointer, no void* arg) ---
@@ -441,8 +441,8 @@ llm/qb.llm.md	ssl/socket.h:829-843	93b49b73d2bb	/**
 llm/qb.llm.md	ssl/socket.h:85-85	111eae84930c	SSL_CTX *create_client_context(const SSL_METHOD *method);
 llm/qb.llm.md	ssl/socket.h:97-97	c1d7b0697db7	SSL_CTX *create_server_context(const SSL_METHOD *method, std::filesys...
 llm/qb.llm.md	string.h:289-289	f11444169765	_size = static_cast<size_type>(std::min(size, static_cast<std::size_t...
-llm/qb.llm.md	sys__socket.cpp:508-529	ead5d46ece8c	// SO_REUSEADDR means different things on POSIX and Windows, so guard...
-llm/qb.llm.md	sys__socket.cpp:540-547	81b92186098a	// Sharing the port is asked for by name and refused honestly: where ...
+llm/qb.llm.md	sys__socket.cpp:510-531	ead5d46ece8c	// SO_REUSEADDR means different things on POSIX and Windows, so guard...
+llm/qb.llm.md	sys__socket.cpp:542-549	81b92186098a	// Sharing the port is asked for by name and refused honestly: where ...
 llm/qb.llm.md	tcp/connector.h:1314-1314	e6381c56922f	connect_awaiter(const connect_awaiter &)            = delete;
 llm/qb.llm.md	tcp/connector.h:1431-1431	d4b230dd3d26	connect(std::vector<qb::io::endpoint> endpoints, std::string host, qb...
 llm/qb.llm.md	tcp/connector.h:162-201	741f56e1831d	* **Fallback through the addresses (3.3, Huly QB-164).** A host name ...

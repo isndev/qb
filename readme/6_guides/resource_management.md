@@ -39,7 +39,7 @@ qb adds owners for the resources it introduces. The key invariant for every one 
 
 <!-- src: src/qb/io/system/file.h:78-79 (copy deleted), :85 (move ctor), :91 (move assign), :99 (~file) -->
 <!-- src: src/qb/io/system/sys__socket.h:938,946,960,966 (copy deleted / move kept), :981 (~socket) -->
-<!-- src: src/qb/io/tcp/socket.h:100 (copy deleted), :105 (move ctor), :111 (move assign) -->
+<!-- src: src/qb/io/tcp/socket.h:106 (copy deleted), :111 (move ctor), :117 (move assign) -->
 <!-- src: src/qb/io/tcp/ssl/socket.h:369 (_ssl_handle unique_ptr); src/qb/io/tcp/ssl/listener.h:49 (listener _ctx is a value-semantic qb::io::ssl::Context, NOT a unique_ptr) -->
 
 ### The actor destruction guarantee
@@ -201,7 +201,7 @@ Two further facts shape correct TLS lifetime management:
 
 ### `qb::io::use<>` ties transport lifetime to the actor
 
-When an actor inherits from a `qb::io::use<>` base (for example `qb::io::use<MyClient>::tcp::client<>`), the networking transport — which owns the socket — is a subobject of that base. Its lifetime is therefore the actor's lifetime: when the actor is destroyed, the base subobject is destroyed, the transport's socket destructor runs, and the descriptor is closed. You do not manage the socket directly. `disconnect()` aborts pending I/O and schedules disposal; it does not flush an application-level goodbye. For a drain, request `close_after_deliver()`, keep the actor and loop alive until delivery completes, then terminate. A peer acknowledgement, when the protocol requires one, is a separate handshake. (`src/qb/io/async.h:77`, `src/qb/io/async/io.h:2938-2939,5767-5780,6409-6419,6249-6252,4662-4697`)
+When an actor inherits from a `qb::io::use<>` base (for example `qb::io::use<MyClient>::tcp::client<>`), the networking transport — which owns the socket — is a subobject of that base. Its lifetime is therefore the actor's lifetime: when the actor is destroyed, the base subobject is destroyed, the transport's socket destructor runs, and the descriptor is closed. You do not manage the socket directly. `disconnect()` aborts pending I/O and schedules disposal; it does not flush an application-level goodbye. For a drain, request `close_after_deliver()`, keep the actor and loop alive until delivery completes, then terminate. A peer acknowledgement, when the protocol requires one, is a separate handshake. (`src/qb/io/async.h:77`, `src/qb/io/async/io.h:2938-2939,5775-5788,6417-6427,6257-6260,4670-4705`)
 
 See [Networking with qb-io](../3_qb_io/README.md) for the transport hierarchy.
 

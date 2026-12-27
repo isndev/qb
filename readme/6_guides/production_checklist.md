@@ -122,7 +122,7 @@ After a handshake completes you can introspect the live connection — `get_nego
 
 When a server binds its listening port (`socket::pserve`), the address-reuse option differs by platform. POSIX sets `SO_REUSEADDR` so a restarted listener can rebind a port whose previous connections still linger in `TIME_WAIT`. **Windows does not** — there `SO_REUSEADDR` has hijack semantics (a bind to an in-use port *succeeds* but is silently shadowed by the existing socket, so the new listener never accepts). qb instead sets `SO_EXCLUSIVEADDRUSE` on Windows: an in-use bind fails fast with `WSAEADDRINUSE`, and no other process can hijack the port. Windows already permits rebinding `TIME_WAIT` ports with no option set, so this loses nothing. The behaviour is fully internal and guarded by `#ifdef _WIN32`; no application change is required, but be aware that on Windows a second instance bound to the same port fails at bind rather than starting silently broken.
 
-<!-- src: qb/src/qb/io/system/sys__socket.cpp:503-554 (socket::pserve), qb/src/qb/io/system/sys__socket.cpp:525-529 (the _WIN32 SO_EXCLUSIVEADDRUSE / POSIX SO_REUSEADDR fork) -->
+<!-- src: qb/src/qb/io/system/sys__socket.cpp:505-556 (socket::pserve), qb/src/qb/io/system/sys__socket.cpp:527-531 (the _WIN32 SO_EXCLUSIVEADDRUSE / POSIX SO_REUSEADDR fork) -->
 
 **Checklist**
 
@@ -140,7 +140,7 @@ qb caps inbound work per connection to resist oversized-message denial of servic
 
 Every protocol-driven I/O component carries a `_max_message_size`, initialized to `QB_MAX_MESSAGE_SIZE` (**100 MB** by default — note that a stale doc comment on `max_message_size()` in `qb/io/async/io.h` says 10 MB; the macro definition in `config.h` is the source of truth). A frame larger than the limit marks the protocol invalid and disconnects with reason `-2` ("message too large").
 
-<!-- src: qb/src/qb/io/config.h:174-176 (QB_MAX_MESSAGE_SIZE = 100MB), qb/src/qb/io/async/io.h:1998,2378,4572 (_max_message_size members), :3026-3029,:6104-6107 (reason -2, message too large) -->
+<!-- src: qb/src/qb/io/config.h:174-176 (QB_MAX_MESSAGE_SIZE = 100MB), qb/src/qb/io/async/io.h:1998,2378,4580 (_max_message_size members), :3026-3029,:6112-6115 (reason -2, message too large) -->
 
 100 MB is generous for most services. Lower it per component to match the largest legitimate message you accept:
 
@@ -151,7 +151,7 @@ this->set_max_message_size(1 * 1024 * 1024);
 
 You can read the active limit back with `max_message_size()`. Setting it too low rejects legitimate traffic; too high re-opens the DoS surface — size it to the workload.
 
-<!-- src: qb/src/qb/io/async/io.h:2746-2749 (max_message_size), :2773-2774 (set_max_message_size); the second copy lives on the bidirectional base, :5576-5578, :5607-5608 -->
+<!-- src: qb/src/qb/io/async/io.h:2746-2749 (max_message_size), :2773-2774 (set_max_message_size); the second copy lives on the bidirectional base, :5584-5586, :5615-5616 -->
 
 The framework also defines input/output buffer ceilings in the same header for the same reason; see [config.h](../../src/qb/io/config.h) for `QB_MAX_MESSAGE_SIZE` and the buffer-limit macros, all overridable at compile time with `-D`.
 
@@ -347,7 +347,7 @@ qb does not bundle a metrics exporter; instrument these signals from your applic
 | Shutdown latency | Time from signal to `join()` return | A drain that exceeds the orchestrator grace period gets SIGKILLed; tune `setLatency`. |
 | Log volume / level | The log file and roll behavior | `DEBUG`/`VERBOSE` left on in production inflates I/O and obscures real `WARN`/`ERROR` events. |
 
-<!-- src: qb/src/qb/core/Main.cpp:924-928 (LOG_CRIT/stderr on init failure), :932-935 (hasError), qb/src/qb/io/async/io.h:3026-3029,6104-6107 (disconnect reason -2), qb/src/qb/io/tcp/ssl/socket.h:1048,1093,1068 (introspection + get_last_ssl_error_string), qb/src/qb/io/async/io_handler.h:907 (set_max_sessions), qb/src/qb/io/system/ev_config.h:82 (MAX_CONNECTIONS hint) -->
+<!-- src: qb/src/qb/core/Main.cpp:924-928 (LOG_CRIT/stderr on init failure), :932-935 (hasError), qb/src/qb/io/async/io.h:3026-3029,6112-6115 (disconnect reason -2), qb/src/qb/io/tcp/ssl/socket.h:1048,1093,1068 (introspection + get_last_ssl_error_string), qb/src/qb/io/async/io_handler.h:907 (set_max_sessions), qb/src/qb/io/system/ev_config.h:82 (MAX_CONNECTIONS hint) -->
 
 **Checklist**
 
