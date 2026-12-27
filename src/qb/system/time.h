@@ -1561,6 +1561,12 @@ mono_deadline_after(double const seconds) noexcept {
 // A monotonic reading in nanoseconds (Huly QB-1199)
 // ---------------------------------------------------------------------------
 
+/// `at` as the nanoseconds of its clock: the form in which a deadline, a breaker or a limiter counts (Huly QB-1420).
+[[nodiscard]] inline std::uint64_t
+mono_nanos(mono_time at) noexcept {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<duration>(at.time_since_epoch()).count());
+}
+
 /**
  * @brief `mono_now()` in nanoseconds since the monotonic clock's epoch: the unit qb-core keeps the delays it measures
  *        itself in -- an activation's deadline, a supervisor's restart window -- which no step of the time of day moves.
@@ -1569,7 +1575,7 @@ mono_deadline_after(double const seconds) noexcept {
  */
 [[nodiscard]] inline std::uint64_t
 mono_nanos() noexcept {
-    return static_cast<std::uint64_t>(std::chrono::duration_cast<duration>(mono_now().time_since_epoch()).count());
+    return mono_nanos(mono_now());
 }
 
 /**

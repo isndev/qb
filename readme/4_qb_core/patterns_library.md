@@ -468,14 +468,15 @@ breaker, throttle with a token bucket, and isolate with a concurrency bulkhead.
   (`resilience.h:38-60`, `:447-486`). `jitter` in `[0,1]` draws the actual wait uniformly from
   `[backoff*(1-jitter), backoff]` to desynchronize retry storms (`resilience.h:51-59`).
 - **`CircuitBreaker`** is a timer-less single-thread state machine the caller drives with readings of a
-  monotonic clock, the same one for every call -- `ask_guarded` passes `qb::mono_now()`'s nanoseconds (since 3.4,
+  monotonic clock, the same one for every call: `breaker.allow(qb::mono_now())`, or the same in nanoseconds (the forms
+  that take a `qb::mono_time`: since 3.4, Huly QB-1420). `ask_guarded` reads `qb::mono_now()` (since 3.4,
   Huly QB-1199; on `ctx.time()` a step of the time of day skipped the cooldown, a step back by unsigned wrap); a reading
   older than the one its cooldown runs from counts as no time elapsed (since 3.4, Huly QB-1237: it wrapped too), and a
   stamp older than that start leaves it in place, a trial's admission being the start too (since 3.4, Huly QB-1264: it moved the start back). It trips **open** after `failure_threshold` consecutive failures, fails fast during
   `cooldown`, then admits exactly **one** half-open trial; a success closes it, a failure re-opens it
   (`resilience.h:108-169`). `on_abandoned` releases a half-open trial that ended without a verdict so
   the breaker is not wedged (`resilience.h:191-205`). Every half-open admission is numbered
-  (`trial()`), and `on_abandoned(now_ns, trial)` releases only the trial it names, if it is still the
+  (`trial()`), and `on_abandoned(now, trial)` releases only the trial it names, if it is still the
   one in flight — the form for a caller that may not hold it: a call admitted while closed, or a
   trial already superseded (`resilience.h:207-236`). Hold it by `std::shared_ptr` so a coroutine can
   capture it by value and outlive its actor (`resilience.h:116-119`).
@@ -487,7 +488,7 @@ breaker, throttle with a token bucket, and isolate with a concurrency bulkhead.
   cooldown is re-armed; a call admitted while closed releases nothing (`resilience.h:535-585`, the
   lease `:499-532`; Huly QB-297).
 - **`rate_limiter`** is a token bucket: starts full with `capacity` tokens, regenerates one every
-  `per_token`. `acquire(ctx)` waits (cancellation-aware) when empty; `try_acquire(now_ns)` is the
+  `per_token`. `acquire(ctx)` waits (cancellation-aware) when empty; `try_acquire(qb::mono_now())` is the
   non-blocking probe (`resilience.h:262-347`). Both run on a monotonic clock: `acquire(ctx)` reads `qb::mono_now()`
   (since 3.4, Huly QB-1199; on `ctx.time()` a step back stopped the refill until the time of day caught up).
 - **`bulkhead`** caps concurrent operations. `enter(ctx)` returns an RAII `slot` that frees the

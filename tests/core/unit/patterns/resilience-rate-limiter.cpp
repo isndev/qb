@@ -69,6 +69,20 @@ TEST(RateLimiterMath, NonMonotonicClockDoesNotGrantTokens) {
     EXPECT_DOUBLE_EQ(rl.tokens(100 * MS), 0.0);
 }
 
+TEST(RateLimiterMath, AMonotonicTimeAndItsNanosecondsAreOneClock) {
+    constexpr qb::mono_time start{5s}; // a machine up for five seconds
+    constexpr auto          ns = [](qb::mono_time at) {
+        return static_cast<std::uint64_t>(at.time_since_epoch() / 1ns);
+    };
+    qb::rate_limiter rl(1.0, 10ms);
+    EXPECT_TRUE(rl.try_acquire(start)); // primes the clock, and takes the first token
+    EXPECT_FALSE(rl.try_acquire(ns(start)));
+    EXPECT_NEAR(rl.tokens(ns(start + 5ms)), 0.5, 1e-9);
+    EXPECT_NEAR(rl.tokens(start + 5ms), 0.5, 1e-9);
+    EXPECT_FALSE(rl.try_acquire(start + 9ms));
+    EXPECT_TRUE(rl.try_acquire(start + 10ms));
+}
+
 TEST(RateLimiterMath, DegenerateConstructionClamps) {
     // capacity < 1 clamps to 1 token of burst.
     qb::rate_limiter small(0.0, 10ms);

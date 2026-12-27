@@ -324,6 +324,10 @@ policy.
   `take_back_from(size, source, place)` is the same for a copy whose source may lie in the pipe, as
   `allocate_back_from()` is.
 
+- **`qb::CircuitBreaker` and `qb::rate_limiter` take `qb::mono_now()` as it is (Huly QB-1420).** `allow()`,
+  `on_failure()`, `on_abandoned()`, `try_acquire()` and `tokens()` each have a form that takes a `qb::mono_time`, the
+  clock that `ask_guarded()` and `acquire(ctx)` read. The forms that take nanoseconds stay, and answer the same.
+
 ### Changed
 
 - **With `cl` and `clang-cl`, qb and what links it are compiled without the iterator checks of Microsoft's Debug
@@ -847,12 +851,11 @@ policy.
 
 - **`ask_guarded` and `rate_limiter::acquire(ctx)` drive their breaker and limiter on the monotonic clock (Huly
   QB-1199).** In 3.3.0 they passed `ctx.time()`, the wall clock: a step of the time of day stopped a refill or made it
-  at once, and let a breaker's trial through early. If you also call the same breaker or limiter by hand, pass the same
-  clock as `now_ns`: `std::chrono::duration_cast<std::chrono::nanoseconds>(qb::mono_now().time_since_epoch()).count()`,
-  not `ctx.time()`. Mixed, the cooldown and the refill compare a date with an uptime. On Linux a cooldown or a refill no
-  longer counts a system suspend. `rate_limiter` itself is unchanged, and `CircuitBreaker` changes only by QB-1237 (an
-  older reading no longer wraps) and QB-1264 (a verdict stamped before the trial's admission re-arms the cooldown from
-  that admission), both under Fixed.
+  at once, and let a breaker's trial through early. If you also call the same breaker or limiter by hand, give it
+  `qb::mono_now()` (Huly QB-1420), not `ctx.time()`. Mixed, the cooldown and the refill compare a date with an uptime.
+  On Linux a cooldown or a refill no longer counts a system suspend. What the two classes answer changes only by QB-1237
+  (an older reading no longer wraps) and QB-1264 (a verdict stamped before the trial's admission re-arms the cooldown
+  from that admission), both under Fixed.
 
 - **A channel that holds one value at a time makes one allocation in its life (Huly QB-1355).** The token that says a
   channel still exists and the first slot of its buffer are now one block, asked for when the channel is made. A channel

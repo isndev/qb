@@ -113,8 +113,8 @@ struct circuit_open_error : std::runtime_error {
  * Trips **open** after `failure_threshold` consecutive failures, then fails fast for a `cooldown`
  * window; afterwards it admits a **half-open** trial — a success closes it, a failure re-opens it.
  * It is a plain single-thread state machine (no timer of its own): the caller drives it with readings of a
- * monotonic clock, the same one for every call (`ask_guarded`: `qb::mono_now()`'s). Hold it by `std::shared_ptr` so a coroutine can capture
- * it **by value** and outlive its actor — see `qb::ask_guarded`.
+ * monotonic clock, the same one for every call (`ask_guarded`'s: `allow(qb::mono_now())`). Hold it by `std::shared_ptr` so a coroutine can
+ * capture it **by value** and outlive its actor — see `qb::ask_guarded`.
  * @note Half-open admits trial calls until the next result resolves the state; in a typical
  *       single-coroutine flow that is exactly one trial.
  * @note Each half-open admission is numbered (`trial()`). A caller that may not be holding the
@@ -167,6 +167,11 @@ public:
             return false; // a trial is already in flight — fail fast until it resolves
         return true;      // closed
     }
+    /// The same, told `qb::mono_now()` itself: the clock `ask_guarded` reads (since 3.4, Huly QB-1420).
+    [[nodiscard]] bool
+    allow(qb::mono_time now) noexcept {
+        return allow(qb::detail::mono_nanos(now));
+    }
 
     /** @brief Record a successful call: reset to closed. */
     void
@@ -187,6 +192,11 @@ public:
             _opened_at = (std::max) (_opened_at, now_ns);
         }
     }
+    /// The same, told `qb::mono_now()` itself (since 3.4, Huly QB-1420).
+    void
+    on_failure(qb::mono_time now) noexcept {
+        on_failure(qb::detail::mono_nanos(now));
+    }
 
     /**
      * @brief Release a half-open trial that was abandoned without a verdict (e.g. its caller was
@@ -202,6 +212,11 @@ public:
             _state     = State::open;
             _opened_at = (std::max) (_opened_at, now_ns);
         }
+    }
+    /// The same, told `qb::mono_now()` itself (since 3.4, Huly QB-1420).
+    void
+    on_abandoned(qb::mono_time now) noexcept {
+        on_abandoned(qb::detail::mono_nanos(now));
     }
 
     /**
@@ -222,6 +237,11 @@ public:
             _state     = State::open;
             _opened_at = (std::max) (_opened_at, now_ns);
         }
+    }
+    /// The same, told `qb::mono_now()` itself (since 3.4, Huly QB-1420).
+    void
+    on_abandoned(qb::mono_time now, std::uint32_t trial) noexcept {
+        on_abandoned(qb::detail::mono_nanos(now), trial);
     }
 
     /**
@@ -266,8 +286,9 @@ using circuit_breaker = CircuitBreaker;
  * @details
  * Starts full with `capacity` tokens; one token regenerates every `per_token`. `acquire(ctx)`
  * consumes a token, **waiting** (cancellation-aware via `ctx.sleep`) when the bucket is empty;
- * `try_acquire(now_ns)` is the non-blocking probe. It is a plain single-thread state machine (no
- * timer of its own) driven by readings of a monotonic clock (`acquire(ctx)`: `qb::mono_now()`'s; `now_ns`). Hold it by
+ * `try_acquire(qb::mono_now())` is the non-blocking probe. It is a plain single-thread state machine (no
+ * timer of its own) driven by readings of a monotonic clock, the same one for every call (`acquire(ctx)` reads
+ * `qb::mono_now()`). Hold it by
  * `std::shared_ptr` to share one limiter across coroutines that outlive their actor — like
  * `qb::CircuitBreaker`. Smooths bursts to a steady rate; pair with `ask_guarded` / `ask_retry`.
  * @code
@@ -303,6 +324,11 @@ public:
         }
         return false;
     }
+    /// The same, told `qb::mono_now()` itself: the clock `acquire(ctx)` reads (since 3.4, Huly QB-1420).
+    [[nodiscard]] bool
+    try_acquire(qb::mono_time now) noexcept {
+        return try_acquire(qb::detail::mono_nanos(now));
+    }
 
     /**
      * @brief Cancellation-aware: wait until a token is available, then consume it.
@@ -323,6 +349,11 @@ public:
     tokens(std::uint64_t now_ns) noexcept {
         refill(now_ns);
         return _tokens;
+    }
+    /// The same, told `qb::mono_now()` itself (since 3.4, Huly QB-1420).
+    [[nodiscard]] double
+    tokens(qb::mono_time now) noexcept {
+        return tokens(qb::detail::mono_nanos(now));
     }
 
 private:

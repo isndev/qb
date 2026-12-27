@@ -285,6 +285,34 @@ TEST(CircuitBreaker, NumberedReleaseIsNoOpOutsideHalfOpen) {
 }
 
 // ---------------------------------------------------------------------------
+// The clock of qb, given as it is (Huly QB-1420)
+// ---------------------------------------------------------------------------
+
+TEST(CircuitBreaker, AMonotonicTimeAndItsNanosecondsAreOneClock) {
+    constexpr qb::mono_time start{5s}; // a machine up for five seconds
+    constexpr auto          ns = [](qb::mono_time at) {
+        return static_cast<std::uint64_t>(at.time_since_epoch() / 1ns);
+    };
+    qb::CircuitBreaker cb(1, 100ms);
+
+    // Each step is told in one form and asked about in the other.
+    cb.on_failure(start);
+    EXPECT_FALSE(cb.allow(ns(start + 99ms)));
+    ASSERT_TRUE(cb.allow(ns(start + 100ms)));
+    cb.on_abandoned(start + 120ms); // the cooldown runs from here
+    EXPECT_FALSE(cb.allow(ns(start + 219ms)));
+    ASSERT_TRUE(cb.allow(start + 220ms));
+    cb.on_abandoned(start + 230ms, cb.trial() - 1); // another trial's: left alone
+    EXPECT_EQ(cb.state(), State::half_open);
+    cb.on_abandoned(start + 230ms, cb.trial());
+    EXPECT_FALSE(cb.allow(start + 329ms));
+    ASSERT_TRUE(cb.allow(ns(start + 330ms)));
+    cb.on_failure(ns(start + 340ms));
+    EXPECT_FALSE(cb.allow(start + 439ms));
+    EXPECT_TRUE(cb.allow(start + 440ms));
+}
+
+// ---------------------------------------------------------------------------
 // Negative-cooldown clamp (must recover, must not wrap to ~1.8e19 ns)
 // ---------------------------------------------------------------------------
 
