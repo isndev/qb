@@ -20,7 +20,7 @@ llm/qb.llm.api.md	Actor.h:1565-1565	f39703789923	void spawn_detached(std::string
 llm/qb.llm.api.md	Actor.h:1567-1583	fdcc13b19f97	/**
 llm/qb.llm.api.md	Actor.h:1732-1741	dadd4620b634	class CoroContext {
 llm/qb.llm.api.md	Actor.h:2239-2350	d5fe9c1e0f9d	struct activation_awaiter {
-llm/qb.llm.api.md	Actor.h:2369-2480	4b7f179a5d2d	class ScopedCoroContext : public CoroContext {
+llm/qb.llm.api.md	Actor.h:2369-2480	c9560fb3f802	class ScopedCoroContext : public CoroContext {
 llm/qb.llm.api.md	Actor.h:2400-2404	1ad81f0d146b	[[nodiscard]] qb::io::async::cancellation_token
 llm/qb.llm.api.md	Actor.h:2476-2479	4ce144bc7795	offload(F &&fn, Args &&...args) const {
 llm/qb.llm.api.md	Actor.h:2488-2492	9cc0b5b30044	inline ScopedCoroContext
@@ -234,7 +234,7 @@ llm/qb.llm.md	Actor.h:1551-1551	f9f0e3c13c7d	void spawn(Func &&func) const;
 llm/qb.llm.md	Actor.h:1561-1561	b86d140aa14a	void spawn(std::string_view name, Func &&func) const;
 llm/qb.llm.md	Actor.h:1567-1583	fdcc13b19f97	/**
 llm/qb.llm.md	Actor.h:1727-1733	7df8f4e2778e	* Provides a restricted interface for coroutines to interact with
-llm/qb.llm.md	Actor.h:2369-2480	4b7f179a5d2d	class ScopedCoroContext : public CoroContext {
+llm/qb.llm.md	Actor.h:2369-2480	c9560fb3f802	class ScopedCoroContext : public CoroContext {
 llm/qb.llm.md	Actor.h:2449-2479	b58dae224f2c	* @brief `qb::io::async::offload(fn, args...)` scoped to the actor: r...
 llm/qb.llm.md	Actor.h:2476-2479	4ce144bc7795	offload(F &&fn, Args &&...args) const {
 llm/qb.llm.md	Actor.h:2488-2492	9cc0b5b30044	inline ScopedCoroContext
@@ -253,7 +253,7 @@ llm/qb.llm.md	Event.h:915-928	63da79c13fa5	* @details Presence IS the status (a 
 llm/qb.llm.md	ICallback.h:16-19	88e747230d39	* @warning The tick handler is executed on the `VirtualCore`'s event-...
 llm/qb.llm.md	Main.cpp:707-709	74f8f97adb96	} else if (core_factory.empty()) {
 llm/qb.llm.md	Main.cpp:967-969	0f521c2df42b	Main::core(CoreId const index) {
-llm/qb.llm.md	Main.h:318-335	27e40ca75c18	CoreInitializer &setLatency(qb::duration latency = qb::duration::zero...
+llm/qb.llm.md	Main.h:318-335	2d2e22ece089	CoreInitializer &setLatency(qb::duration latency = qb::duration::zero...
 llm/qb.llm.md	Pipe.h:148-163	4ddfc7959391	* @warning **noexcept + allocation.** This method is `noexcept`, yet ...
 llm/qb.llm.md	VirtualCore.cpp:1163-1165	7796660a5f5b	if (killed) [[unlikely]] {
 llm/qb.llm.md	VirtualCore.cpp:1316-1338	54b3b98d5b04	VirtualCore::initActor(Actor &actor, bool const doInit) noexcept {
