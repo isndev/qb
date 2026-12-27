@@ -35,6 +35,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 #include <limits>
 #include <locale>
 #include <mutex> // qb fork (Huly QB-1207)
+#include <qb/system/cpu.h> // qb fork (Huly QB-1376): spin_loop_pause
 #include <qb/system/time.h>
 #include <qb/utility/branch_hints.h>
 #include <qb/utility/build_macros.h>
@@ -726,7 +727,7 @@ private:
     // std::bad_alloc out of the rotation left the queue full for good, and every later push spun here for ever.
     bool
     await_rotation(std::uint64_t const lines) noexcept {
-        for (;;) {
+        for (unsigned spins = 0;; ++spins) {
             if (m_write_index.load(std::memory_order_acquire) < Buffer::size)
                 return true;
             if (m_rotation_pending.load(std::memory_order_relaxed) && m_rotation_pending.exchange(false, std::memory_order_acquire)) {
@@ -741,6 +742,11 @@ private:
                 m_rotation_pending.store(true, std::memory_order_release);
                 return false;
             }
+            // qb fork (Huly QB-1376): the thread that makes the Buffer, 8 MB of it, may want this CPU.
+            if (spins < 64)
+                qb::spin_loop_pause();
+            else
+                std::this_thread::yield();
         }
     }
 
