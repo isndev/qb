@@ -22546,18 +22546,50 @@ struct HooksEndWithTheirTest final : ::testing::EmptyTestEventListener {
         quic_adapter_unmade_test::at_release = nullptr;
     }
 };
-const bool hooks_end_with_their_test = [] {
-    ::testing::UnitTest::GetInstance()->listeners().Append(new HooksEndWithTheirTest); // the framework's to delete
-    return true;
+/// The one the framework calls at each test's end: its to delete.
+HooksEndWithTheirTest *const hooks_end_with_their_test = [] {
+    auto *const listener = new HooksEndWithTheirTest;
+    ::testing::UnitTest::GetInstance()->listeners().Append(listener);
+    return listener;
 }();
+
+/// The hooks that are set, by their names.
+[[nodiscard]] std::vector<std::string>
+hooks_set() {
+    std::vector<std::string> set;
+    const auto               look = [&set](auto const &hook, char const *name) {
+        if (hook)
+            set.emplace_back(name);
+    };
+    look(quic_eos_hook, "quic_eos_hook");
+    look(quic_disconnected_hook, "quic_disconnected_hook");
+    look(quic_frame_hook, "quic_frame_hook");
+    look(own_eos_hook, "own_eos_hook");
+    look(quic_adapter_unmade_test::at_release, "at_release");
+    return set;
+}
 } // namespace quic_adapter_test
 
-/// @test No hook of a harness is left set by the tests that ran before this one
+/// @test A test's end takes off each hook of the harnesses: none is left by the tests that ran before this one, nor of the five
+///       set here once what the framework calls at a test's end has run (Huly QB-1447)
 TEST(QuicAdapterHarness, NoHookOutlivesTheTestThatSetIt) {
-    ASSERT_TRUE(quic_adapter_test::hooks_end_with_their_test);
-    EXPECT_FALSE(quic_adapter_test::quic_eos_hook);
-    EXPECT_FALSE(quic_adapter_test::quic_disconnected_hook);
-    EXPECT_FALSE(quic_adapter_test::quic_frame_hook);
-    EXPECT_FALSE(quic_adapter_test::own_eos_hook);
-    EXPECT_FALSE(quic_adapter_unmade_test::at_release);
+    namespace t = quic_adapter_test;
+    EXPECT_EQ(t::hooks_set(), std::vector<std::string>{}) << "left by a test that ran before";
+    t::quic_eos_hook = [](auto &) {
+    };
+    t::quic_disconnected_hook = [](auto &) {
+    };
+    t::quic_frame_hook = [](auto &, auto const &) {
+        return true;
+    };
+    t::own_eos_hook = [](auto &) {
+    };
+    quic_adapter_unmade_test::at_release = [] {
+    };
+    ASSERT_EQ(t::hooks_set().size(), 5u) << "a hook was not set: the case proves nothing";
+    auto &listeners = ::testing::UnitTest::GetInstance()->listeners();
+    ASSERT_EQ(listeners.Release(t::hooks_end_with_their_test), t::hooks_end_with_their_test) << "the framework does not hold it";
+    listeners.Append(t::hooks_end_with_their_test);
+    t::hooks_end_with_their_test->OnTestEnd(*::testing::UnitTest::GetInstance()->current_test_info());
+    EXPECT_EQ(t::hooks_set(), std::vector<std::string>{});
 }
