@@ -1,0 +1,77 @@
+# One build of qb-io on Windows with OpenSSL and ngtcp2 as static archives, and the run of its TLS and QUIC cases: a
+# check made once, on this branch alone (Huly QB-1325).
+name: static-openssl-windows
+
+on:
+  push:
+    branches: [p2/titan-try-static-openssl]
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    name: windows-msvc2022-static-openssl
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Read pinned vcpkg baseline
+        id: baseline
+        shell: pwsh
+        run: |
+          "sha=$((Get-Content .github/ci/quic-static/vcpkg.json -Raw | ConvertFrom-Json).'builtin-baseline')" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/checkout@v6
+        with:
+          repository: microsoft/vcpkg
+          ref: ${{ steps.baseline.outputs.sha }}
+          path: _vcpkg
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -version '[17.0,18.0)' -latest -products * -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" >> $env:GITHUB_ENV; Set-Item -Path "env:$($matches[1])" -Value $matches[2] }
+          }
+          $PSNativeCommandUseErrorActionPreference = $true
+          & .\_vcpkg\bootstrap-vcpkg.bat -disableMetrics
+          $env:VCPKG_ROOT = "$PWD\_vcpkg"
+          cmake -S . -B b -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl `
+            "-DCMAKE_TOOLCHAIN_FILE=$PWD/_vcpkg/scripts/buildsystems/vcpkg.cmake" `
+            "-DVCPKG_MANIFEST_DIR=$PWD/.github/ci/quic-static" "-DVCPKG_INSTALLED_DIR=$PWD/b/vcpkg_installed" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md -DOPENSSL_USE_STATIC_LIBS=ON `
+            -DQB_WITH_SSL=ON -DQB_WITH_QUIC=ON -DQB_REQUIRE_FEATURES=ON -DQB_WITH_COMPRESSION=OFF `
+            -DQB_USE_SYSTEM_NLOHMANN=ON -DQB_USE_SYSTEM_GTEST=ON -DQB_DEPS_FETCH_FALLBACK=OFF `
+            -DQB_BUILD_TESTS=ON -DQB_BUILD_BENCHMARKS=OFF -DQB_BUILD_EXAMPLES=OFF -DQB_INSTALL=OFF
+
+      - name: What was selected
+        if: always()
+        shell: pwsh
+        run: |
+          Get-ChildItem b/vcpkg_installed/x64-windows-static-md/lib -Filter *.lib | ForEach-Object Name
+          Get-ChildItem b/vcpkg_installed/x64-windows-static-md/bin -Filter *.dll -ErrorAction SilentlyContinue | ForEach-Object Name
+          Select-String -Path b/CMakeCache.txt -Pattern 'EAY|NGTCP2|QB_COMPILE_DEFINITIONS|OPENSSL_USE_STATIC'
+          exit 0
+
+      - name: Build the TLS and QUIC cases, and run them
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $made = @(ninja -C b -t targets all | ForEach-Object { if ($_ -match '^([\w.-]+): phony$') { $matches[1] } })
+          $named = @(ctest --test-dir b -N -L '^(quic|ssl)$' | ForEach-Object { if ($_ -match 'Test\s+#\d+: (\S+)') { $matches[1] } })
+          $entries = @($named | Where-Object { $made -contains $_ })
+          "registered $($named.Count), programs $($entries.Count): $($entries -join ' ')"
+          if ($entries.Count -lt 20) { throw 'too few programs' }
+          cmake --build b --target @entries -- -k 0
+          $rc = $LASTEXITCODE
+          $dumped = Get-ChildItem b/bin/tests -Filter *.exe | Select-Object -First 1
+          dumpbin /nologo /dependents $dumped.FullName
+          ctest --test-dir b --output-on-failure --no-tests=error --timeout 600 -L '^(quic|ssl)$'
+          if ($LASTEXITCODE -ne 0 -or $rc -ne 0) { throw "build $rc, ctest $LASTEXITCODE" }
