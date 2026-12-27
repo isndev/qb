@@ -44,7 +44,9 @@
  * measure's own proof that it sees a throttle on this host, in this run -- printed, `timing half: the measure sees a
  * throttle`, and without it the two children's waits at the millisecond would prove nothing on a host that throttles no
  * one by itself (the control VACUOUS); a child that claims the state and is not at the tick fails the case, the measure
- * blind. All of it where the system answers
+ * blind -- but on a system set to keep ONE timer resolution for every process, the finest any asks for
+ * (`GlobalTimerResolutionRequests`; GitHub's hosted Windows Server 2025 machines are): that child then waits the millisecond
+ * the others ask for, this process first, which is said and never judged. All of it where the system answers
  * the class -- and where it also knows the bit (this process's control mask holds it), a choice that could not be set or
  * a child whose state is not answered fails the case, never a printed skip. Every child is created suspended, and its
  * state read through its handle before anything is set on it: what a process this one creates starts with, printed. A
@@ -459,12 +461,24 @@ was_at_the_tick(long long const slow_ms, long long const time_ms) {
     return time_ms > 0 && slow_ms * 4 >= time_ms * 3;
 }
 
+/// Whether this system is set to keep ONE timer resolution for every process, the finest any of them asks for, as
+/// Windows did before Windows 10 2004: a process whose own requests are ignored waits what the others ask for.
+bool
+one_resolution_for_every_process() {
+    DWORD value = 0, size = sizeof(value);
+    return ::RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel", L"GlobalTimerResolutionRequests",
+                          RRF_RT_REG_DWORD, nullptr, &value, &size)
+               == ERROR_SUCCESS
+           && value != 0;
+}
+
 /// What the timing half rests on, from the child whose launcher ignored its timer requests (`judged`: its choice was
 /// set and its state answered): the measure sees a throttle here when that child's state reads back the bit and its
 /// waits lasted to the tick at the others' priority; it is BLIND when the child holds the state and waited the
-/// millisecond; it is not proven where the system does not know the bit.
+/// millisecond; it is not proven where the system does not know the bit, nor where it keeps one resolution for every
+/// process (`one_for_all`) and the child waited the millisecond another asks for.
 std::string
-measure_proof_of(bool const judged, std::string const &line) {
+measure_proof_of(bool const judged, std::string const &line, bool const one_for_all) {
     if (!judged || line.empty())
         return "timing half: the measure is not proven here -- the child whose launcher ignores its timer requests could not be "
                "given that state, or did not answer: nothing shows that a throttle would be seen";
@@ -481,6 +495,10 @@ measure_proof_of(bool const judged, std::string const &line) {
         return "timing half: the measure sees a throttle -- the child whose timer requests are ignored waited to the tick" + spent
                + ": the two measuring children's waits at the millisecond are their opt-out's or the host's doing, never a "
                  "measure that sees none";
+    if (one_for_all)
+        return "timing half: the measure is not proven here -- this system keeps one timer resolution for every process "
+               "(GlobalTimerResolutionRequests), and the child whose timer requests are ignored waited what the others ask for"
+               + spent;
     return "timing half: BLIND -- the child whose timer requests are ignored did not wait to the tick" + spent
            + ": the measure sees no throttle here, and the two measuring children's verdicts prove nothing";
 }
@@ -611,7 +629,9 @@ TEST(TimerResolution, AProcessNoOneSeesWaitsTheMillisecondQbIoAsksFor) {
     }
     std::printf("inheritance: this process %s; %s\n", described(self).c_str(), inheritance_of(self, children, std::size(children)).c_str());
     std::printf("%s\n", timing_half_of(children[2], runs[2]).c_str());
-    std::printf("%s\n", measure_proof_of(premise_of(self, children[4], line_of(runs[4])) == Premise::judged, line_of(runs[4])).c_str());
+    const bool one_for_all = one_resolution_for_every_process();
+    std::printf("%s\n",
+                measure_proof_of(premise_of(self, children[4], line_of(runs[4])) == Premise::judged, line_of(runs[4]), one_for_all).c_str());
     std::fflush(stdout);
     for (std::size_t i = 0; i < std::size(children); ++i) {
         char const *const kind = kind_of(launches[i]);
@@ -650,7 +670,8 @@ TEST(TimerResolution, AProcessNoOneSeesWaitsTheMillisecondQbIoAsksFor) {
             // The measure's own proof: this process is throttled, by that choice, and measured as the others did.
             EXPECT_EQ(field_of(line, "priority"), THREAD_PRIORITY_TIME_CRITICAL)
                 << "the child whose timer requests are ignored did not measure at the others' priority: " << line;
-            if ((field_of(line, "state") & static_cast<long long>(kIgnoreTimerResolution)) != 0) {
+            // Where one resolution serves every process, its waits are the others' -- the line above says it.
+            if ((field_of(line, "state") & static_cast<long long>(kIgnoreTimerResolution)) != 0 && !one_for_all) {
                 EXPECT_TRUE(was_at_the_tick(field_of(line, "sleep_slow_ms"), field_of(line, "sleep_ms")))
                     << "Sleep(1) in a process whose timer requests are ignored did not last to the tick: the measure sees no "
                        "throttle here, and the two measuring children's verdicts prove nothing: "
@@ -793,21 +814,28 @@ TEST(TimerResolution, ItsJudgementsReadWhatTheyAreGiven) {
     EXPECT_EQ(premise_of(with(true, 0, 0), unset, answered), Premise::skipped); // the bit not known: the first check fails there
 
     // what the timing half rests on, from the child whose launcher ignored its timer requests: at the tick -- three
-    // quarters is the boundary --, not at the tick, without the state, not judged
+    // quarters is the boundary --, not at the tick, without the state, not judged; and where one resolution serves every
+    // process, the child at the millisecond proves nothing either way, the child at the tick what it proves elsewhere
     const std::string ignored = std::string(kMarker) + " answered=1 error=0 control=0x4 state=0x4 ";
-    v = measure_proof_of(true, ignored + "sleep_ms=4000 sleep_slow_ms=4000 timer_ms=4000 timer_slow_ms=3000 priority=15");
+    v = measure_proof_of(true, ignored + "sleep_ms=4000 sleep_slow_ms=4000 timer_ms=4000 timer_slow_ms=3000 priority=15", false);
     EXPECT_TRUE(starts_with(v, "timing half: the measure sees a throttle -- ")) << v;
-    v = measure_proof_of(true, ignored + "sleep_ms=4000 sleep_slow_ms=4000 timer_ms=4000 timer_slow_ms=2999 priority=15");
+    v = measure_proof_of(true, ignored + "sleep_ms=4000 sleep_slow_ms=4000 timer_ms=4000 timer_slow_ms=2999 priority=15", false);
     EXPECT_TRUE(starts_with(v, "timing half: BLIND -- ")) << v;
-    v = measure_proof_of(true, ignored + "sleep_ms=4000 sleep_slow_ms=0 timer_ms=4000 timer_slow_ms=0 priority=15");
+    v = measure_proof_of(true, ignored + "sleep_ms=4000 sleep_slow_ms=0 timer_ms=4000 timer_slow_ms=0 priority=15", false);
     EXPECT_TRUE(starts_with(v, "timing half: BLIND -- ")) << v;
-    v = measure_proof_of(true, std::string(kMarker)
-                                   + " answered=1 error=0 control=0x4 state=0x0 sleep_ms=4000 sleep_slow_ms=0 "
-                                     "timer_ms=4000 timer_slow_ms=0 priority=15");
+    v = measure_proof_of(true, ignored + "sleep_ms=4000 sleep_slow_ms=0 timer_ms=4000 timer_slow_ms=0 priority=15", true);
+    EXPECT_TRUE(starts_with(v, "timing half: the measure is not proven here -- this system keeps one timer resolution")) << v;
+    v = measure_proof_of(true, ignored + "sleep_ms=4000 sleep_slow_ms=4000 timer_ms=4000 timer_slow_ms=4000 priority=15", true);
+    EXPECT_TRUE(starts_with(v, "timing half: the measure sees a throttle -- ")) << v;
+    v = measure_proof_of(true,
+                         std::string(kMarker)
+                             + " answered=1 error=0 control=0x4 state=0x0 sleep_ms=4000 sleep_slow_ms=0 "
+                               "timer_ms=4000 timer_slow_ms=0 priority=15",
+                         false);
     EXPECT_TRUE(starts_with(v, "timing half: the measure is not proven here -- ")) << v;
-    v = measure_proof_of(false, ignored + "sleep_ms=4000 sleep_slow_ms=4000 timer_ms=4000 timer_slow_ms=4000 priority=15");
+    v = measure_proof_of(false, ignored + "sleep_ms=4000 sleep_slow_ms=4000 timer_ms=4000 timer_slow_ms=4000 priority=15", false);
     EXPECT_TRUE(starts_with(v, "timing half: the measure is not proven here -- ")) << v;
-    v = measure_proof_of(true, "");
+    v = measure_proof_of(true, "", false);
     EXPECT_TRUE(starts_with(v, "timing half: the measure is not proven here -- ")) << v;
 }
 
