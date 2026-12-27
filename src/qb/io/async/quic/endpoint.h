@@ -2721,8 +2721,8 @@ public:
 
     /// The peer's address on the named connection, for a log or a limit: one the peer has proven it receives at, by the
     /// handshake, then on its new path once that is validated (RFC 9000 section 9). No value: no such connection -- none
-    /// started, ended, the transport failed --, or a backend that does not tell it. Id 0: a client's, or a server's sole
-    /// peer (Huly QB-1379).
+    /// started, its handshake not completed, ended, the transport failed --, or a backend that does not tell it. Id 0: a
+    /// client's, or a server's sole peer (Huly QB-1379).
     [[nodiscard]] std::optional<qb::io::endpoint>
     peer_endpoint(std::uint64_t connection_id = 0) const noexcept {
         if (!serves_a_started_backend() || _transport_failed)

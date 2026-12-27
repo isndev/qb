@@ -712,6 +712,62 @@ TEST(QuicHandshakeNativeBackend, DirectBackendsRouteServerChildOperations) {
 }
 
 /**
+ * @test The peer's address has no value until the handshake completes, on both sides
+ * @brief Huly QB-1379: a client knows from its start where it sends, a server from the first packet where a client says it is.
+ *        Neither is an address the peer has proven it receives at: each side tells it from the end of its handshake on.
+ */
+TEST(QuicHandshakeNativeBackend, ThePeersAddressHasNoValueBeforeTheHandshakeCompletes) {
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    const qb::io::endpoint server_endpoint{"127.0.0.1", 4433};
+    const qb::io::endpoint client_endpoint{"127.0.0.1", 54321};
+
+    auto server = qb::io::quic::make_native_backend();
+    auto client = qb::io::quic::make_native_backend();
+    server->configure({});
+    client->configure({});
+    qb::io::quic::tls_config server_tls;
+    server_tls.certificate_file = ssl_resource_path("cert.pem");
+    server_tls.private_key_file = ssl_resource_path("key.pem");
+    server->start_server(server_endpoint, {"h3"}, server_tls);
+    qb::io::quic::tls_config client_tls;
+    client_tls.server_name = "localhost";
+    client_tls.verify_peer = false;
+    client->start_client(client_endpoint, server_endpoint, {"h3"}, client_tls);
+    EXPECT_FALSE(client->peer_endpoint(0).has_value()) << "told by a client no server has answered";
+
+    // Each side, asked after each delivery until it has told its connection's end of the handshake.
+    struct side {
+        qb::io::quic::backend &backend;
+        char const            *name;
+        int                    asked     = 0; ///< how many times while it held a connection still in its handshake
+        bool                   connected = false;
+
+        void
+        look() {
+            for (auto const &event : backend.drain_events())
+                connected |= event.type == qb::io::quic::backend_event::kind::connected;
+            if (connected || backend.current_stats().active_connections == 0)
+                return;
+            ++asked;
+            EXPECT_FALSE(backend.peer_endpoint(0).has_value()) << name << " tells an address its peer has not proven";
+        }
+    } at_server{*server, "the server"}, at_client{*client, "the client"};
+    const auto deadline = std::chrono::steady_clock::now() + kHang;
+    while ((!at_client.connected || !at_server.connected) && std::chrono::steady_clock::now() < deadline) {
+        deliver_ready_quic_packets(*client, *server);
+        at_server.look();
+        deliver_ready_quic_packets(*server, *client);
+        at_client.look();
+    }
+    ASSERT_TRUE(at_client.connected && at_server.connected);
+    ASSERT_GT(at_server.asked, 0) << "the server held no connection before the end of its handshake: the case proves nothing";
+    ASSERT_GT(at_client.asked, 0);
+    ASSERT_TRUE(client->peer_endpoint(0).has_value() && server->peer_endpoint(0).has_value());
+    EXPECT_EQ(client->peer_endpoint(0)->to_string(), server_endpoint.to_string());
+    EXPECT_EQ(server->peer_endpoint(0)->to_string(), client_endpoint.to_string());
+}
+
+/**
  * @test A client whose packets come from another address: the server tells the new one once it has validated that path
  * @brief Huly QB-1379: a NAT gives the client another port in the middle of a connection (RFC 9000 section 9.3). Until the
  *        client has answered the challenge sent to its new address, the address told is the one already validated: a peer

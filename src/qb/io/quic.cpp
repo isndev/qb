@@ -2792,7 +2792,7 @@ public:
             const auto *child = server_connection(named);
             return child ? child->do_peer_endpoint(named, backend_hook{}) : std::nullopt;
         }
-        if (!_conn || connection_id != _connection_id)
+        if (!_conn || connection_id != _connection_id || !ngtcp2_conn_get_handshake_completed(_conn))
             return std::nullopt;
         if (!_moves) // the handshake's address, which it proved; a server's for a client
             return _remote;
