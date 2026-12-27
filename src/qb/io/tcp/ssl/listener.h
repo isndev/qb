@@ -229,7 +229,8 @@ public:
      * @param verification_mode Verification mode. The default requires a client certificate; `SSL_VERIFY_PEER` alone makes it
      *                          optional, as the default did before 3.4 (Huly QB-1384). An `on_verify` hook of the context is
      *                          kept (3.4, Huly QB-1414), a callback of `set_custom_client_verify_callback()` is not.
-     * @return true on success, false on failure or if context is not initialized.
+     * @return true on success, false on failure or if context is not initialized. The mode is set before the file is loaded,
+     *         and stays when the file cannot be: a listener used all the same refuses the clients it cannot verify.
      */
     bool configure_mtls(const std::filesystem::path &client_ca_file_path,
                         int                          verification_mode = SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT);

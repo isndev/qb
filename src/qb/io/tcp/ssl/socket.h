@@ -171,7 +171,8 @@ bool set_tls_protocol_versions(SSL_CTX *ctx, int min_version, int max_version);
  * @param verification_mode The verification mode. The default requires a client certificate: the handshake of a client
  *                          that presents none fails (`VerifyMode::peer_require` on a `Context`). `SSL_VERIFY_PEER` alone
  *                          makes it optional: such a client is served (`VerifyMode::peer`; the default before 3.4, Huly QB-1384).
- * @return true on success, false on failure.
+ * @return true on success, false on failure. The mode is set before the file is loaded, and stays when the file cannot be: a
+ *         context used all the same refuses the clients it cannot verify.
  * @note The context's `Context::on_verify` hook is kept, as by `Context::verify()` (3.4, Huly QB-1414). A callback of
  *       `set_custom_verify_callback()` is replaced by OpenSSL's own check: set it after this call.
  */
