@@ -37,6 +37,12 @@
 #include <openssl/ssl.h>
 #include <openssl/x509_vfy.h>
 
+#if defined(_WIN32)
+#include <process.h> // _getpid
+#else
+#include <unistd.h> // getpid
+#endif
+
 #include <gtest/gtest.h>
 
 #include <qb/io/tcp/ssl/context.h>
@@ -84,12 +90,22 @@ fixture_certificate() {
     return read;
 }
 
+/// The folder of this process: another run of this program at the same time, from the same directory, has its own.
+fs::path
+own_folder() {
+#if defined(_WIN32)
+    return fs::current_path() / ("ssl-file-names-" + std::to_string(::_getpid()));
+#else
+    return fs::current_path() / ("ssl-file-names-" + std::to_string(::getpid()));
+#endif
+}
+
 /// The files of a TLS context in a folder of this run, all of them under names written with `word`.
 struct files_named {
     fs::path root, certificate, key, parameters, directory;
 
     files_named(fs::path const &word, X509 *authority)
-        : root(fs::current_path() / fs::path(u8"ssl-file-names") / word)
+        : root(own_folder() / word)
         , certificate(root / with(word, ".cert.pem"))
         , key(root / with(word, ".key.pem"))
         , parameters(root / with(word, ".dh.pem"))
@@ -107,6 +123,7 @@ struct files_named {
     ~files_named() {
         std::error_code ignored;
         fs::remove_all(root, ignored);
+        fs::remove(root.parent_path(), ignored); // stays while it holds the files of another word
     }
     files_named(files_named const &)            = delete;
     files_named &operator=(files_named const &) = delete;
