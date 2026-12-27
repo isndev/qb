@@ -15,7 +15,7 @@ The framework ships as two libraries that compose:
 - **`qb-io`** — the asynchronous runtime: a libev-based event loop, non-blocking TCP, UDP, and SSL/TLS transports, an extensible protocol layer, C++20 coroutines, timers, filesystem watching, and shared utilities (canonical time vocabulary, lock-free queues, cryptography, compression, containers). It is usable on its own, with no dependency on the actor engine.
 - **`qb-core`** — the actor engine built on `qb-io`: lightweight actors, a type-safe event system with ordered delivery, multicore scheduling with optional CPU affinity, and lock-free inter-core message passing.
 
-Higher-level application protocols (HTTP/1.1, HTTP/2, and HTTP/3, WebSocket, PostgreSQL, Redis) are provided as optional [qbm modules](../../README.md#module-ecosystem) built on this foundation, not as part of the core distribution.
+Higher-level application protocols (HTTP/1.1, HTTP/2, and HTTP/3, WebSocket, PostgreSQL, Redis) are provided as optional [qbm modules](../../README.md#what-is-in-the-box) built on this foundation, not as part of the core distribution.
 
 ## The two libraries
 
@@ -25,7 +25,7 @@ Higher-level application protocols (HTTP/1.1, HTTP/2, and HTTP/3, WebSocket, Pos
 | `qb-core` | `qb/actor.h`, `qb/main.h`, `qb/event.h` | Actors, events, the `Main` engine, `VirtualCore` worker threads, inter-core messaging | No — depends on `qb-io` |
 
 Both are exposed to CMake as the aliases `qb::io` and `qb::core`. Link only `qb::io` when you need the asynchronous runtime without the actor model; link `qb::core` (which brings `qb::io` transitively) for the full engine.
-<!-- src: qb/CMakeLists.txt:124,124 -->
+<!-- src: qb/CMakeLists.txt:118,124 -->
 
 ## Architecture at a glance
 
@@ -165,7 +165,7 @@ qb is not the right tool when:
 - The work is **CPU-bound, embarrassingly parallel batch computation** (for example, numerical kernels) better served by a data-parallel or task-graph library than by a message-passing runtime.
 - You **cannot adopt C++20**. The framework does not support C++17 as a minimum anymore.
 - You need **blocking, request-per-thread I/O** semantics and do not want an event loop. qb is built around non-blocking I/O; forcing a blocking style works against the design.
-- Your platform or compiler is outside the [supported matrix](../../README.md#platform-support).
+- Your platform or compiler is outside the [supported matrix](../../README.md#platforms-and-toolchains).
 
 For a deeper treatment of the design choices behind these trade-offs, see [Design philosophy](./philosophy.md).
 

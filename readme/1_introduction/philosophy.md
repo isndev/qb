@@ -22,7 +22,7 @@ Three properties define the model:
 - **Sequential processing.** An actor processes the events in its mailbox one at a time. Within a single actor you write ordinary single-threaded code — there is no internal locking, because no two handlers for the same actor run concurrently.
 - **Message-passing only.** Actors interact by exchanging asynchronous events, never by reading or writing shared memory.
 
-**Why share-nothing.** Data races and deadlocks come from concurrent access to shared mutable state. If actors never touch one another's memory and each actor handles its mailbox sequentially, those failure modes cannot occur by construction — they are designed out, not guarded against at runtime. The result is code that is simpler to reason about (one actor at a time, like a single-threaded program), more resilient (a failure tends to be contained in one actor), and naturally testable (an isolated actor is exercised by feeding it events).
+**Why share-nothing.** An actor owns its mutable state and processes one event at a time. This lets you reason about its state like a single-threaded program. Failure can affect its neighbours. An exception that escapes a handler ends the whole core and stops every actor on it.
 
 The framework holds this line in code: all event handlers (`on(EventType&)`) for the actors on a given worker thread run sequentially on that thread, so actor state needs no mutexes or atomics (`src/qb/io/async.h:20`).
 
@@ -80,7 +80,7 @@ qb is engineered for systems where latency and throughput matter. Its performanc
 - **Multicore by placement.** Actors are distributed across `qb::VirtualCore` worker threads — one thread per core — for true parallelism. You assign actors to cores and pin those cores to CPUs with `qb::CoreIdSet` affinity (`engine.core(0).setAffinity(qb::CoreIdSet{2})`), which lets you keep related work on the same core for cache locality.
 - **Lock-free inter-core mailboxes.** When an event crosses from one core to another, it travels through a per-core multi-producer, single-consumer (MPSC) lock-free ring buffer (`src/qb/system/lockfree/mpsc.h`). The buffer is built from per-producer SPSC sub-rings, so producers on different cores never contend on the same ring, and the single owning consumer drains them all. Adding cores adds queues, not lock contention.
 - **Ordered and unordered delivery.** `push<Event>()` delivers in FIFO order relative to other pushes from the same source to the same destination (`src/qb/core/Pipe.h:141-142`); `send<Event>()` is unordered, fire-and-forget delivery, conventionally reserved for trivially-destructible events. Choosing the weaker guarantee where ordering is not needed avoids paying for it.
-- **Low-overhead buffers.** Resizable I/O and event buffers (`qb::allocator::pipe`) reduce allocation and copying on the data path.
+- **Low-overhead buffers.** Resizable I/O buffers (`qb::allocator::pipe`) and segmented event pipes (`qb::allocator::segmented_pipe`) reduce allocation and copying on the data path.
 
 **Why lock-free.** Locks serialize the threads that contend on them; under load a contended lock becomes the bottleneck that caps scaling. Routing cross-core messages through lock-free MPSC queues lets each worker enqueue without blocking another, so throughput grows with cores instead of stalling on a shared lock. For workloads in finance, gaming, real-time data, and similar domains, that difference is the point.
 
