@@ -2438,23 +2438,27 @@ TEST_F(TlsReadWantsWrite, AReadWhoseReceiveFailedOnceBeforeASuspensionEarnsNoEos
         EXPECT_EQ(client.pings, 0u) << "a suspended client was handed a message";
         EXPECT_EQ(spell(client.watching()), "nothing") << "a suspended client watches its socket";
         client.ready_to_write();
+        EXPECT_TRUE(peer.pump_until([&] { return client.eos > eos; })) << "an arm made after that read did not earn its eos";
         pump(50ms);
-        EXPECT_EQ(client.eos, eos + 1) << "an arm made after that read did not earn its eos";
+        EXPECT_EQ(client.eos, eos + 1) << "the arm earned more than its eos";
         EXPECT_EQ(spell(client.watching()), "nothing") << "a suspended client watches its socket";
         client.resume_reading();
-        EXPECT_TRUE(peer.pump_until([&] { return peer.received == "pong\n"; })) << "the ping was never answered after the resume";
+        EXPECT_TRUE(peer.pump_until([&] { return peer.received == "pong\n" && client.eos >= eos + 2; }))
+            << "the ping was never answered after the resume";
         pump(20ms);
         client.pause_reading();
         pump(20ms);
         const std::size_t asked = client.eos;
         client.ready_to_write();
         client.ready_to_write(); // asked twice before its pass: one eos, and nothing kept for a later one
+        EXPECT_TRUE(peer.pump_until([&] { return client.eos > asked; })) << "the two arms earned no eos";
         pump(20ms);
         EXPECT_EQ(client.eos, asked + 1);
         client.resume_reading();
         refuse::read_fail_with = ENOBUFS;
         ASSERT_TRUE(peer.write("ping\n"));
         EXPECT_TRUE(peer.pump_until([&] { return peer.received == "pong\npong\n"; })) << "the second ping was never answered";
+        EXPECT_TRUE(peer.pump_until([&] { return client.eos >= asked + 2; })) << "the second answer earned no eos";
         pump(20ms);
         EXPECT_EQ(refuse::read_fail_with, 0) << "the case proves nothing: no read failed after the arm";
         EXPECT_EQ(client.eos, asked + 2) << "an eos beside the answer's own: the arm's mark outlived it";
