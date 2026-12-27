@@ -261,7 +261,8 @@ endpoint.set_settings(cfg);
 
 `endpoint::smoothed_rtt(connection_id)` returns `std::optional<qb::duration>` for the named connection.
 With id `0`, it selects the client's connection or a server's sole connected peer. An unavailable estimate,
-unknown/closing peer, or an ambiguous server selection produces no value. The native backend reads that
+unknown/closing peer, or an ambiguous server selection produces no value; a client whose peer closed keeps
+its last estimate. The native backend reads that
 connection's ngtcp2 estimate; the server statistic `current_stats().smoothed_rtt_us` remains the maximum
 across its live children and is not substituted for a missing peer estimate. A server's `current_stats()` costs the
 same whatever its number of connections and of closes listed: the listener keeps the sums and the largest RTT as each
@@ -365,7 +366,7 @@ its first connection. The snippets below are the same shapes, trimmed.
 ### Server
 
 ```cpp
-// src: qb/tests/io/system/quic/quic-handshake.cpp:2120-2124 (stream session), :2131 (listen), :2400 (server) (shape)
+// src: qb/tests/io/system/quic/quic-handshake.cpp:2122-2126 (stream session), :2133 (listen), :2402 (server) (shape)
 #include <qb/io/async.h>
 
 // The per-stream session: a buffered session with its own protocol pipe.
@@ -398,14 +399,14 @@ void run_server(Server& server) {
 
 Both roles turn broadcast off on the socket they bind: `qb::io::udp::socket::init()` asks every socket it opens for it (`SO_BROADCAST`), and QUIC runs between two hosts. A client given a broadcast address therefore cannot start -- the system refuses its first datagram at once, and the endpoint delivers that close inside its own `connect()` --, where Linux, Windows and macOS sent its Initial to every host of the local network (3.4, Huly QB-1246). On macOS that send failed only when the interface it would leave by could not broadcast (`EADDRNOTAVAIL`, which XNU checks before `SO_BROADCAST`).
 
-<!-- src: qb/src/qb/io/async/quic/endpoint.h:893-899 (configure_socket), :2481; qb/src/qb/io/udp/socket.cpp:277; qb/tests/io/system/quic/quic-handshake.cpp:2521-2550 -->
+<!-- src: qb/src/qb/io/async/quic/endpoint.h:893-899 (configure_socket), :2481; qb/src/qb/io/udp/socket.cpp:277; qb/tests/io/system/quic/quic-handshake.cpp:2523-2552 -->
 
 <!-- src: qb/src/qb/io/async/quic/endpoint.h:1946-1969,2466-2501,2529-2539 -->
 
 ### Client
 
 ```cpp
-// src: qb/tests/io/system/quic/quic-handshake.cpp:2207-2213 (shape), :2409 (connector)
+// src: qb/tests/io/system/quic/quic-handshake.cpp:2209-2215 (shape), :2411 (connector)
 #include <qb/io/async.h>
 
 class Client : public qb::io::use<Client>::quic::connector<StreamSession> {
@@ -438,7 +439,7 @@ address, and keep the original hostname in `tls.server_name` for certificate ver
 documentation address above is a placeholder; replace it with the resolved peer address.
 
 > **Do not open a stream before `event::connected`.** `connect()` returns as soon as the endpoint reaches `state::connecting`; the peer's `initial_max_streams_bidi` has not arrived yet, so `ngtcp2_conn_open_bidi_stream` answers `NGTCP2_ERR_STREAM_ID_BLOCKED` — and the backend turns **any** non-zero ngtcp2 return into `throw std::runtime_error("ngtcp2 stream open failed with …")`. Every stream-opening call site in the test suite opens only after reaching `connected`. Drive it from the `event::connected` hook, or pump the loop until the endpoint reports `connected` before opening.
-> <!-- src: qb/src/qb/io/async/quic/endpoint.h:2490 (connect returns at state::connecting), :2033-2040 (open_bidirectional_stream); qb/src/qb/io/quic.cpp:809-810 (the throw); qb/tests/io/system/quic/quic-handshake.cpp:2171 (establish_loopback pumps to connected), :2177 (then opens) -->
+> <!-- src: qb/src/qb/io/async/quic/endpoint.h:2490 (connect returns at state::connecting), :2033-2040 (open_bidirectional_stream); qb/src/qb/io/quic.cpp:809-810 (the throw); qb/tests/io/system/quic/quic-handshake.cpp:2173 (establish_loopback pumps to connected), :2179 (then opens) -->
 
 `connect(remote_uri, alpn_protocols = {"h3"})`, its `tls_config` overload, and a third
 `connect(uri, std::initializer_list<std::string>)` disambiguator all init and bind a local UDP

@@ -1670,11 +1670,13 @@ TEST(QuicHandshakeNativeBackend, ThePeersAddressHasNoValueOnceTheCloseWasTold) {
             qb::io::test::deliver_quic_packets(*p.client, *p.server);
             the_client();
             the_server();
+            EXPECT_FALSE(p.client->smoothed_rtt(0).has_value()) << "the estimate of a connection the client closed";
         } else {
             p.server->close_connection(p.connection, 7, "done");
             qb::io::test::deliver_quic_packets(*p.server, *p.client);
             the_server();
             the_client();
+            EXPECT_TRUE(p.client->smoothed_rtt(0).has_value()) << "the last estimate goes with the peer's close: 3.3.0 kept it";
         }
     }
 }
