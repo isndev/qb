@@ -268,6 +268,35 @@ TEST(QuicHandshakeNativeBackend, RejectsInvalidAlpnBeforeOpeningNativeResources)
 }
 
 /**
+ * @test The native backend tells whether a start returned on it, whoever made it
+ * @brief Huly QB-1389: what an endpoint asks a backend the program gave it. A refused start does not count, a close since
+ *        does not take it back.
+ */
+TEST(QuicHandshakeNativeBackend, TellsWhetherAStartReturnedOnIt) {
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    const qb::io::endpoint   local{"127.0.0.1", 0};
+    const qb::io::endpoint   remote{"127.0.0.1", 4433};
+    qb::io::quic::tls_config tls;
+    tls.verify_peer = false;
+    auto client     = qb::io::quic::make_native_backend();
+    EXPECT_EQ(client->started(), std::optional<bool>{false});
+    EXPECT_THROW(client->start_client(local, remote, {}, tls), std::invalid_argument);
+    EXPECT_EQ(client->started(), std::optional<bool>{false});
+    client->start_client(local, remote, {"h3"}, tls);
+    EXPECT_EQ(client->started(), std::optional<bool>{true});
+    client->close(0, "");
+    EXPECT_EQ(client->started(), std::optional<bool>{true});
+
+    auto server = qb::io::quic::make_native_backend();
+    EXPECT_THROW(server->start_server(local, {"h3"}, tls), std::invalid_argument);
+    EXPECT_EQ(server->started(), std::optional<bool>{false});
+    tls.certificate_file = ssl_resource_path("cert.pem");
+    tls.private_key_file = ssl_resource_path("key.pem");
+    server->start_server(local, {"h3"}, tls);
+    EXPECT_EQ(server->started(), std::optional<bool>{true});
+}
+
+/**
  * @test The native backend validates server TLS configuration
  * @brief Missing cert/key fields throw invalid_argument; present-but-unreadable paths throw runtime_error.
  */

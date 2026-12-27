@@ -2265,6 +2265,15 @@ policy.
 
   See `readme/3_qb_io/quic_transport.md`.
 
+- **A QUIC endpoint's calls reach the backend that your program started, and none that nobody started (Huly
+  QB-1389).** This concerns a backend that you give with the constructor or `set_backend()`. One that you started, before
+  or after, receives the endpoint's sends, credits, resets, stops, DATAGRAMs, opens and closes, as in 3.3.0. One that
+  nobody started receives none of them: in 3.3.0 a native one then reported the close of a connection that never was.
+  With no started backend, `flush_stream_session()` and `finish_stream_session()` return `false`, and the session keeps
+  its output. `backend::started()` (new) tells the two apart. A backend of your own answers it by overriding
+  `do_started(backend_hook)`; one that does not is reached, as in 3.3.0, until it refuses a start of the endpoint's own.
+  Compile it again, for the extended vtable.
+
 - **A native QUIC backend refuses a second start (Huly QB-1283).** This concerns a native backend that you attached,
   with the constructor or `set_backend()`. The endpoint reuses it after `close()`. In 3.3.0 its second `start_client()`
   leaked the first connection, whose data and events could go to the new one. A second `start_client()` or

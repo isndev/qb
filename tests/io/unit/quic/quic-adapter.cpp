@@ -8414,6 +8414,527 @@ TEST(QuicAdapterServer, ABackendHandedOverStartedToALiveServerIsServedAsTheEndpo
     EXPECT_EQ(server.connected, (std::vector<std::uint64_t>{3, 7})) << "the backend handed over started was not served";
 }
 
+// =============================================================================
+// A BACKEND THE PROGRAM STARTED ITSELF (Huly QB-1389)
+// =============================================================================
+
+namespace quic_adapter_started_test {
+
+/// How a program gives its backend to an endpoint: by the constructor, or by `set_backend()` on a live one.
+enum class way { constructor, set_backend };
+
+void
+start(FakeQuicBackend &backend) {
+    backend.start_client(qb::io::endpoint{"127.0.0.1", 0}, qb::io::endpoint{"127.0.0.1", 4433}, {"h3"}, {});
+}
+
+/// A client given a backend the program started, or one nobody started.
+template <typename Client>
+std::unique_ptr<Client>
+given(way by, bool started, FakeQuicBackend *&raw) {
+    auto next = make_fake(raw);
+    if (started)
+        start(*raw);
+    if (by == way::constructor)
+        return std::make_unique<Client>(std::move(next));
+    FakeQuicBackend *first  = nullptr;
+    auto             client = std::make_unique<Client>(make_fake(first));
+    EXPECT_TRUE(client->connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    client->set_backend(std::move(next));
+    return client;
+}
+
+/// Two clients given a backend the same way: the first's was started by the program, the second's by nobody.
+template <typename Client>
+struct both {
+    FakeQuicBackend        *raw  = nullptr;
+    FakeQuicBackend        *idle = nullptr;
+    std::unique_ptr<Client> served;
+    std::unique_ptr<Client> unserved;
+
+    explicit both(way by)
+        : served(given<Client>(by, true, raw))
+        , unserved(given<Client>(by, false, idle)) {}
+};
+
+/// A client with stream sessions that keeps what it is told.
+template <typename Session>
+class Client : public qb::io::async::quic::connector<Client<Session>, Session> {
+public:
+    using Client::connector::connector;
+
+    int                        data_told = 0;
+    std::vector<std::uint64_t> closes;
+
+    void
+    on(qb::io::async::quic::event::stream_data const &) {
+        ++data_told;
+    }
+    void
+    on(qb::io::async::quic::event::connection_closed const &ev) {
+        closes.push_back(ev.connection_id);
+    }
+};
+using Plain = Client<qb::io::test::DummyQuicStreamSession>;
+using Own   = Client<quic_adapter_test::OwnQuicStreamSession>;
+
+/// A session told `on(event::eos)` after each hand-over: handed over in full, not by the short path.
+class ToldEos : public qb::io::use<ToldEos>::quic::session {
+public:
+    using Base = qb::io::use<ToldEos>::quic::session;
+    using Base::Base;
+
+    int eos = 0;
+
+    void
+    on(qb::io::async::event::eos &&) {
+        ++eos;
+    }
+};
+
+/// A facade of the program's own, given to the hand-over as itself: its send is the endpoint's.
+class OwnFacade
+    : public qb::io::async::quic::endpoint
+    , public qb::io::async::quic::io_handler<OwnFacade, qb::io::test::DummyQuicStreamSession> {
+public:
+    using endpoint::endpoint;
+
+    bool
+    flush(qb::io::test::DummyQuicStreamSession &session) {
+        return __flush_session__(*this, session, server_role());
+    }
+    bool
+    finish(qb::io::test::DummyQuicStreamSession &session) {
+        return __finish_session__(*this, session, server_role());
+    }
+};
+/// Another, with a send of its own, which needs no backend.
+class OwnSend
+    : public qb::io::async::quic::endpoint
+    , public qb::io::async::quic::io_handler<OwnSend, qb::io::test::DummyQuicStreamSession> {
+public:
+    using endpoint::endpoint;
+
+    std::size_t bytes = 0;
+    int         fins  = 0;
+
+    void
+    send_stream_data(std::uint64_t, std::uint64_t, std::span<const std::byte> data, bool fin = false) {
+        bytes += data.size();
+        fins += fin;
+    }
+    bool
+    flush(qb::io::test::DummyQuicStreamSession &session) {
+        return __flush_session__(*this, session, server_role());
+    }
+    bool
+    finish(qb::io::test::DummyQuicStreamSession &session) {
+        return __finish_session__(*this, session, server_role());
+    }
+};
+
+/// The bytes a session says were written; one of a type of the program's own counts none.
+template <typename Session>
+std::size_t
+written(Session const &session) {
+    if constexpr (requires { session.bytes_written(); })
+        return session.bytes_written();
+    else
+        return 0;
+}
+
+/// What a session has to send, put in its output: its `publish()`, or the output of the program's own type.
+template <typename Session>
+void
+puts_out(Session &session, std::string_view data) {
+    if constexpr (requires { session.out().append(data); })
+        session.out().append(data);
+    else
+        session.publish(data);
+}
+
+/// The times a session was told `on(event::eos)`, of a type that is.
+template <typename Session>
+int
+ends_told(Session const &session) {
+    if constexpr (requires { session.eos; })
+        return session.eos;
+    else
+        return 0;
+}
+
+/// A session's flush and finish, on a backend the program started, then on one nobody started, then on that one once the
+/// program has started it. Unserved, the session keeps its output, and nothing says that it left.
+template <typename Endpoint, typename Flush, typename Finish>
+void
+hands_over_what_it_can(way by, Flush &&flush, Finish &&finish) {
+    both<Endpoint> clients{by};
+
+    auto *const session = clients.served->register_stream_session(0, 0);
+    ASSERT_NE(session, nullptr);
+    constexpr bool counts = requires { session->bytes_written(); };
+    puts_out(*session, "data");
+    EXPECT_TRUE(flush(*clients.served, *session));
+    EXPECT_EQ(clients.raw->sent_stream_bytes, 4u) << "the flush gave nothing to the backend the program started";
+    EXPECT_EQ(session->pendingWrite(), 0u);
+    EXPECT_EQ(written(*session), counts ? 4u : 0u);
+    puts_out(*session, "last");
+    EXPECT_TRUE(finish(*clients.served, *session));
+    EXPECT_EQ(clients.raw->sent_stream_bytes, 8u);
+    EXPECT_EQ(clients.raw->fin_calls, 1) << "the finish sent no FIN on the backend the program started";
+    auto *const silent = clients.served->register_stream_session(0, 4);
+    ASSERT_NE(silent, nullptr);
+    EXPECT_TRUE(finish(*clients.served, *silent)); // with nothing to give, the FIN alone
+    EXPECT_EQ(clients.raw->fin_calls, 2);
+
+    auto *const kept = clients.unserved->register_stream_session(0, 0);
+    ASSERT_NE(kept, nullptr);
+    EXPECT_FALSE(finish(*clients.unserved, *kept)) << "a FIN nobody took was told as sent";
+    const int told = ends_told(*kept);
+    puts_out(*kept, "data");
+    EXPECT_FALSE(flush(*clients.unserved, *kept)) << "a flush whose output nobody took answered that it was handed over";
+    EXPECT_FALSE(finish(*clients.unserved, *kept)) << "a FIN nobody took was told as sent";
+    EXPECT_EQ(kept->pendingWrite(), 4u) << "the output nobody took was dropped";
+    EXPECT_EQ(written(*kept), 0u) << "bytes nobody took were counted as written";
+    EXPECT_EQ(ends_told(*kept), told) << "on(eos) was told of an output that did not leave";
+    EXPECT_EQ(clients.idle->send_stream_data_calls, 0);
+    EXPECT_EQ(clients.idle->fin_calls, 0);
+
+    start(*clients.idle);
+    EXPECT_TRUE(flush(*clients.unserved, *kept));
+    EXPECT_EQ(clients.idle->sent_stream_bytes, 4u) << "the output kept did not leave once the backend was started";
+    EXPECT_TRUE(finish(*clients.unserved, *kept)) << "the FIN nobody took had been marked as sent";
+    EXPECT_EQ(clients.idle->fin_calls, 1);
+}
+
+constexpr auto by_facade_flush = [](auto &client, auto &session) {
+    return client.flush_stream_session(session);
+};
+constexpr auto by_facade_finish = [](auto &client, auto &session) {
+    return client.finish_stream_session(session);
+};
+} // namespace quic_adapter_started_test
+
+class QuicStartedByTheProgram : public ::testing::TestWithParam<quic_adapter_started_test::way> {};
+INSTANTIATE_TEST_SUITE_P(EveryWay, QuicStartedByTheProgram,
+                         ::testing::Values(quic_adapter_started_test::way::constructor, quic_adapter_started_test::way::set_backend),
+                         [](auto const &info) {
+                             return info.param == quic_adapter_started_test::way::constructor ? "GivenToTheConstructor" : "GivenToSetBackend";
+                         });
+
+/// @test A send reaches a backend the program started, and none that nobody started (Huly QB-1389)
+TEST_P(QuicStartedByTheProgram, ReceivesTheSends) {
+    namespace t = quic_adapter_started_test;
+    t::both<t::Plain> clients{GetParam()};
+    clients.served->send_stream_data(4, std::string_view{"data"}, true);
+    clients.unserved->send_stream_data(4, std::string_view{"data"}, true);
+    EXPECT_EQ(clients.raw->send_stream_data_calls, 1);
+    EXPECT_EQ(clients.raw->sent_stream_id, 4u);
+    EXPECT_EQ(clients.raw->sent_stream_bytes, 4u);
+    EXPECT_EQ(clients.raw->fin_calls, 1);
+    EXPECT_EQ(clients.idle->send_stream_data_calls, 0);
+}
+
+/// @test The same of a reset
+TEST_P(QuicStartedByTheProgram, ReceivesTheResets) {
+    namespace t = quic_adapter_started_test;
+    t::both<t::Plain> clients{GetParam()};
+    clients.served->reset_stream(4, 9);
+    clients.unserved->reset_stream(4, 9);
+    EXPECT_EQ(clients.raw->reset_stream_calls, 1);
+    EXPECT_EQ(clients.raw->reset_stream_id, 4u);
+    EXPECT_EQ(clients.raw->reset_stream_code, 9u);
+    EXPECT_EQ(clients.idle->reset_stream_calls, 0);
+}
+
+/// @test The same of a stop
+TEST_P(QuicStartedByTheProgram, ReceivesTheStops) {
+    namespace t = quic_adapter_started_test;
+    t::both<t::Plain> clients{GetParam()};
+    clients.served->stop_stream(4, 9);
+    clients.unserved->stop_stream(4, 9);
+    EXPECT_EQ(clients.raw->stop_stream_calls, 1);
+    EXPECT_EQ(clients.raw->stop_stream_id, 4u);
+    EXPECT_EQ(clients.raw->stop_stream_code, 9u);
+    EXPECT_EQ(clients.idle->stop_stream_calls, 0);
+}
+
+/// @test The same of a credit: the program's, and the one a facade gives back for the data its session read
+TEST_P(QuicStartedByTheProgram, ReceivesTheCredits) {
+    namespace t = quic_adapter_started_test;
+    t::both<t::Plain> clients{GetParam()};
+    clients.served->extend_stream_credit(0, 1, 100);
+    clients.unserved->extend_stream_credit(0, 1, 100);
+    EXPECT_EQ(clients.raw->extend_stream_credit_calls, 1);
+    EXPECT_EQ(clients.raw->extended_bytes, 100u);
+    EXPECT_EQ(clients.idle->extend_stream_credit_calls, 0);
+
+    t::both<quic_adapter_test::ThrowingQuicConnector> reading{GetParam()};
+    quic_adapter_test::queue_stream_data(*reading.raw, 0, 1, "okay");
+    quic_adapter_test::queue_stream_data(*reading.idle, 0, 1, "okay");
+    reading.served->poll();
+    reading.unserved->poll();
+    ASSERT_EQ(reading.served->received, "okay");
+    ASSERT_EQ(reading.unserved->received, "okay") << "what a backend reports is told, whoever started it";
+    EXPECT_EQ(reading.raw->extended_bytes, 4u) << "the data a session read was not given back";
+    EXPECT_EQ(reading.idle->extend_stream_credit_calls, 0);
+}
+
+/// @test The same of a DATAGRAM
+TEST_P(QuicStartedByTheProgram, ReceivesTheDatagrams) {
+    namespace t = quic_adapter_started_test;
+    t::both<t::Plain> clients{GetParam()};
+    clients.served->send_datagram(std::string_view{"hello"});
+    clients.unserved->send_datagram(std::string_view{"hello"});
+    EXPECT_EQ(clients.raw->send_datagram_calls, 1);
+    EXPECT_EQ(clients.raw->sent_datagram_bytes, 5u);
+    EXPECT_EQ(clients.idle->send_datagram_calls, 0);
+}
+
+/// @test The same of a connection's close
+TEST_P(QuicStartedByTheProgram, ReceivesTheCloseOfAConnection) {
+    namespace t = quic_adapter_started_test;
+    t::both<t::Plain> clients{GetParam()};
+    clients.served->close_connection(3, 7, "bye");
+    clients.unserved->close_connection(3, 7, "bye");
+    EXPECT_EQ(clients.raw->close_connection_calls, 1);
+    EXPECT_EQ(clients.raw->closed_connection_id, 3u);
+    EXPECT_EQ(clients.idle->close_connection_calls, 0);
+}
+
+/// @test The same of the endpoint's own close: what a started backend reports of it is told, once
+TEST_P(QuicStartedByTheProgram, ReceivesTheClose) {
+    namespace t = quic_adapter_started_test;
+    t::both<t::Plain> clients{GetParam()};
+    clients.raw->close_like_native  = true;
+    clients.idle->close_like_native = true;
+    clients.served->close(7, "bye");
+    clients.unserved->close(7, "bye");
+    EXPECT_EQ(clients.raw->close_calls, 1);
+    EXPECT_EQ(clients.raw->close_code, 7u);
+    EXPECT_EQ(clients.raw->close_reason, "bye");
+    EXPECT_EQ(clients.served->closes, (std::vector<std::uint64_t>{0}));
+    EXPECT_EQ(clients.idle->close_calls, 0);
+    EXPECT_TRUE(clients.unserved->closes.empty());
+    EXPECT_EQ(clients.served->current_state(), State::closed);
+    EXPECT_EQ(clients.unserved->current_state(), State::closed);
+}
+
+/// @test The same of an open, of the streams left to open and of the peer's address
+TEST_P(QuicStartedByTheProgram, OpensTheStreams) {
+    namespace t = quic_adapter_started_test;
+    t::both<t::Plain> clients{GetParam()};
+    for (auto *const backend : {clients.raw, clients.idle}) {
+        backend->streams_left_answer = 3;
+        backend->peer_answer         = qb::io::endpoint{"127.0.0.1", 4433};
+    }
+    EXPECT_EQ(clients.served->bidirectional_streams_left(), 3u);
+    ASSERT_TRUE(clients.served->peer_endpoint().has_value());
+    EXPECT_NE(clients.served->open_bidirectional_stream_session(), nullptr);
+    EXPECT_EQ(clients.raw->open_bidi_calls, 1);
+
+    EXPECT_EQ(clients.unserved->bidirectional_streams_left(), 0u);
+    EXPECT_FALSE(clients.unserved->peer_endpoint().has_value());
+    EXPECT_THROW(static_cast<void>(clients.unserved->open_bidirectional_stream_session()), std::runtime_error);
+    EXPECT_EQ(clients.idle->open_bidi_calls, 0);
+}
+
+/**
+ * @test A session's flush and finish give their output to a backend the program started
+ * @brief Huly QB-1389: with no started backend the flush answered true, its output gone and counted as written, and the
+ *        finish true for a FIN nobody sent. They answer false and the session keeps its output, which leaves once the
+ *        backend is started. One case for each way an output is handed over: the short one, that of a session told
+ *        `on(event::eos)`, and that of an output of the program's own, read in place.
+ */
+TEST_P(QuicStartedByTheProgram, ReceivesTheOutputOfAFlushAndTheFinOfAFinish) {
+    namespace t = quic_adapter_started_test;
+    {
+        SCOPED_TRACE("a session of qb's");
+        t::hands_over_what_it_can<t::Plain>(GetParam(), t::by_facade_flush, t::by_facade_finish);
+    }
+    {
+        SCOPED_TRACE("by its stream's id");
+        t::hands_over_what_it_can<t::Plain>(
+            GetParam(), [](auto &client, auto &session) { return client.flush_stream_session(session.id()); },
+            [](auto &client, auto &session) { return client.finish_stream_session(session.connection_id(), session.id()); });
+    }
+    {
+        SCOPED_TRACE("a session told on(eos)");
+        t::hands_over_what_it_can<t::Client<t::ToldEos>>(GetParam(), t::by_facade_flush, t::by_facade_finish);
+    }
+    {
+        SCOPED_TRACE("a session whose output is of a type of the program's own, read in place");
+        t::hands_over_what_it_can<t::Client<quic_adapter_test::OwnOutputQuicSession>>(GetParam(), t::by_facade_flush, t::by_facade_finish);
+    }
+    {
+        SCOPED_TRACE("the same, on qb's buffered io base, told on(eos)");
+        t::hands_over_what_it_can<t::Client<quic_adapter_test::OwnOutputOnQbsBaseSession>>(GetParam(), t::by_facade_flush, t::by_facade_finish);
+    }
+    {
+        SCOPED_TRACE("a session of a type of the program's own");
+        t::hands_over_what_it_can<t::Own>(GetParam(), t::by_facade_flush, t::by_facade_finish);
+    }
+    {
+        SCOPED_TRACE("a facade of the program's own");
+        t::hands_over_what_it_can<t::OwnFacade>(
+            GetParam(), [](auto &facade, auto &session) { return facade.flush(session); },
+            [](auto &facade, auto &session) { return facade.finish(session); });
+    }
+}
+
+/// @test What a session answers to its data reaches a started backend, and stays the session's with none; the endpoint is
+///       told of the data either way (Huly QB-1389)
+TEST_P(QuicStartedByTheProgram, ReceivesWhatASessionAnswersToItsData) {
+    namespace t = quic_adapter_started_test;
+    t::both<quic_adapter_test::ThrowingQuicConnector> clients{GetParam()};
+    quic_adapter_test::queue_stream_data(*clients.raw, 0, 1, "ping");
+    quic_adapter_test::queue_stream_data(*clients.idle, 0, 1, "ping");
+    clients.served->poll();
+    clients.unserved->poll();
+    EXPECT_EQ(clients.raw->sent_stream_bytes, 4u);
+    EXPECT_EQ(clients.idle->send_stream_data_calls, 0);
+    EXPECT_EQ(clients.served->received, "ping");
+    EXPECT_EQ(clients.unserved->received, "ping") << "the endpoint was not told of data its session took";
+    auto *const session = clients.unserved->stream_session(0, 1);
+    ASSERT_NE(session, nullptr) << "the session did not go on";
+    EXPECT_EQ(session->pendingWrite(), 4u) << "its answer was dropped";
+    EXPECT_EQ(session->bytes_written(), 0u) << "its answer was counted as written";
+}
+
+/// @test A backend the program starts after it gave it is served from then on
+TEST_P(QuicStartedByTheProgram, IsServedOnceStartedAfterItWasGiven) {
+    namespace t             = quic_adapter_started_test;
+    FakeQuicBackend *raw    = nullptr;
+    const auto       client = t::given<t::Plain>(GetParam(), false, raw);
+    client->send_stream_data(4, std::string_view{"data"});
+    EXPECT_EQ(raw->send_stream_data_calls, 0);
+    t::start(*raw);
+    client->send_stream_data(4, std::string_view{"data"});
+    EXPECT_EQ(raw->send_stream_data_calls, 1);
+    const int asked = raw->started_calls;
+    client->send_stream_data(4, std::string_view{"data"});
+    EXPECT_EQ(raw->send_stream_data_calls, 2);
+    EXPECT_EQ(raw->started_calls, asked) << "a backend that said it is started was asked again";
+}
+
+/// @test A backend that does not say whether it is started -- a program's, written against 3.3.0 -- is reached as there
+TEST_P(QuicStartedByTheProgram, OrOfAKindThatDoesNotTellIsReachedAsBefore) {
+    namespace t                = quic_adapter_started_test;
+    FakeQuicBackend *raw       = nullptr;
+    const auto       client    = t::given<t::Plain>(GetParam(), false, raw);
+    raw->keeps_default_started = true;
+    auto *const session        = client->register_stream_session(0, 0);
+    ASSERT_NE(session, nullptr);
+    ASSERT_FALSE(static_cast<qb::io::quic::backend *>(raw)->started().has_value());
+    session->publish(std::string_view{"data"});
+    EXPECT_TRUE(client->flush_stream_session(*session));
+    EXPECT_EQ(raw->sent_stream_bytes, 4u);
+    client->reset_stream(4, 9);
+    EXPECT_EQ(raw->reset_stream_calls, 1);
+    client->close(7, "bye");
+    EXPECT_EQ(raw->close_calls, 1);
+}
+
+/**
+ * @test A backend that refused a start of the endpoint's own is not started
+ * @brief Huly QB-1283's rule kept: the close of a connection that never was is not asked for. One that does not say whether it
+ *        is started is taken at its refusal; one that says is asked again, so that a start of the program's serves it.
+ */
+TEST(QuicAdapterConnector, ABackendThatRefusedAStartOfTheEndpointsOwnReceivesNothing) {
+    namespace t = quic_adapter_started_test;
+    for (const bool tells : {true, false}) {
+        SCOPED_TRACE(tells ? "it tells whether it is started" : "it does not");
+        FakeQuicBackend *raw       = nullptr;
+        const auto       client    = t::given<t::Plain>(t::way::constructor, false, raw);
+        raw->keeps_default_started = !tells;
+        client->send_datagram(std::string_view{"x"});
+        EXPECT_EQ(raw->send_datagram_calls, tells ? 0 : 1);
+        raw->throw_on_start = true;
+        EXPECT_THROW(static_cast<void>(client->connect(qb::io::uri{"quic://127.0.0.1:4433"})), std::runtime_error);
+        ASSERT_EQ(raw->start_client_calls, 1);
+        client->send_datagram(std::string_view{"x"});
+        client->close(7, "bye");
+        EXPECT_EQ(raw->send_datagram_calls, tells ? 0 : 1) << "a backend that refused its start was reached";
+        EXPECT_EQ(raw->close_calls, 0) << "a backend that refused its start was closed";
+        t::start(*raw);
+        client->send_datagram(std::string_view{"x"});
+        EXPECT_EQ(raw->send_datagram_calls, 1) << "one that tells is served once the program started it, one that does not is not";
+    }
+}
+
+namespace quic_adapter_started_test {
+/// An endpoint that sends where it is told its backend was replaced.
+class SendsWhereReplaced : public qb::io::async::quic::endpoint {
+public:
+    using endpoint::endpoint;
+    int told = 0;
+
+protected:
+    void
+    dispatch(qb::io::async::quic::backend_replaced const &) noexcept override {
+        ++told;
+        send_datagram(std::string_view{"x"});
+    }
+};
+} // namespace quic_adapter_started_test
+
+/// @test A backend its endpoint's close closed receives nothing from the notice of the start that follows; one the program
+///       started and gives receives what the notice's handler sends (Huly QB-1389)
+TEST(QuicAdapterEndpoint, AClosedBackendReceivesNothingWhereItsNextStartIsTold) {
+    namespace t               = quic_adapter_started_test;
+    FakeQuicBackend      *raw = nullptr;
+    auto                  own = make_fake(raw);
+    t::SendsWhereReplaced client{std::move(own)};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    client.close();
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    ASSERT_EQ(client.told, 1);
+    EXPECT_EQ(raw->send_datagram_calls, 0) << "the old generation's backend took a DATAGRAM between its close and its start";
+    FakeQuicBackend *started = nullptr;
+    auto             next    = make_fake(started);
+    t::start(*started);
+    client.set_backend(std::move(next));
+    ASSERT_EQ(client.told, 2);
+    EXPECT_EQ(started->send_datagram_calls, 1);
+}
+
+/// @test A transport that failed is over until a start of the endpoint's own returns: a backend given to it since, started or
+///       not, receives nothing before (Huly QB-1389)
+TEST(QuicAdapterEndpoint, AFailedTransportServesNoBackendGivenSinceBeforeItsNextStart) {
+    namespace t                                         = quic_adapter_started_test;
+    FakeQuicBackend                              *first = nullptr;
+    quic_adapter_kill_test_forward::FailingServer server{make_fake(first)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.fail_now();
+    FakeQuicBackend *raw  = nullptr;
+    auto             next = make_fake(raw);
+    t::start(*raw);
+    server.set_backend(std::move(next));
+    server.send_datagram(3, std::string_view{"x"});
+    server.close();
+    EXPECT_EQ(raw->send_datagram_calls, 0);
+    EXPECT_EQ(raw->close_calls, 0);
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.send_datagram(3, std::string_view{"x"});
+    EXPECT_EQ(raw->send_datagram_calls, 1);
+}
+
+/// @test A facade whose send is its own hands its sessions' output over to it, whatever its endpoint's backend (Huly QB-1389)
+TEST(QuicAdapterEndpoint, AFacadesOwnSendTakesItsOutputWithNoStartedBackend) {
+    namespace t              = quic_adapter_started_test;
+    FakeQuicBackend *raw     = nullptr;
+    const auto       facade  = t::given<t::OwnSend>(t::way::constructor, false, raw);
+    auto *const      session = facade->register_stream_session(0, 0);
+    ASSERT_NE(session, nullptr);
+    session->publish(std::string_view{"data"});
+    EXPECT_TRUE(facade->flush(*session));
+    EXPECT_TRUE(facade->finish(*session));
+    EXPECT_EQ(facade->bytes, 4u);
+    EXPECT_EQ(facade->fins, 1);
+    EXPECT_EQ(session->bytes_written(), 4u);
+    EXPECT_EQ(raw->send_stream_data_calls, 0);
+}
+
 /**
  * @test A server whose backend reported its listener's close listens again
  * @brief Huly QB-1283: listen()'s release of what the close left -- its socket still bound -- had no

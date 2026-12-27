@@ -55,6 +55,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <set>
 #include <algorithm>
 #include <map>
@@ -2807,4 +2808,107 @@ TEST(QuicEndpointLoop, ARegistryHoldsNothingForTheStreamsItRefusedHoweverTheyEnd
             EXPECT_EQ(t::held_after(how, count), 0u) << count << " streams, ending " << static_cast<int>(how);
     for (const std::size_t count : {1u, 20u}) // each with a handshake of its own
         EXPECT_EQ(t::held_after_connections_closed(count), 0u) << count << " connections";
+}
+
+// =============================================================================
+// HULY QB-1389: A NATIVE BACKEND THE PROGRAM STARTED ITSELF
+// =============================================================================
+
+namespace quic_endpoint_loop_started_test {
+/// A client that keeps what its streams bring and the closes it is told.
+class Client : public qb::io::async::quic::connector<Client, qb::io::test::DummyQuicStreamSession> {
+public:
+    using connector::connector;
+
+    int                        connected = 0;
+    std::string                received;
+    std::vector<std::uint64_t> closes;
+
+    void
+    on(qb::io::async::quic::event::connected const &) {
+        ++connected;
+    }
+    void
+    on(qb::io::async::quic::event::stream_data const &ev) {
+        received.append(ev.payload.data(), ev.payload.size());
+    }
+    void
+    on(qb::io::async::quic::event::connection_closed const &ev) {
+        closes.push_back(ev.connection_id);
+    }
+};
+/// A server that echoes, and keeps the code of the close it is told of a peer.
+class Server : public qb::io::async::quic::server<Server, qb::io::test::EchoQuicStreamSession> {
+public:
+    using server::server;
+
+    std::optional<std::uint64_t> peer_closed_with;
+
+    void
+    on(qb::io::test::EchoQuicStreamSession &session) {
+        session.switch_protocol<qb::io::test::EchoQuicProtocol>(session);
+    }
+    void
+    on(qb::io::async::quic::event::connection_closed const &ev) {
+        if (ev.connection_id != 0)
+            peer_closed_with = ev.error_code;
+    }
+};
+} // namespace quic_endpoint_loop_started_test
+
+/**
+ * @test A native backend the program started carries its sessions' streams through the endpoint it was given to, closed by it
+ * @brief Huly QB-1389: the handshake went through, as reads, timeouts and drains serve whatever backend is in place, and
+ *        every call the program then made was dropped: a stream opened threw, a flush left nothing.
+ */
+TEST(QuicEndpointLoop, ANativeBackendTheProgramStartedIsServedByTheEndpointItWasGivenTo) {
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    namespace t = quic_endpoint_loop_started_test;
+    qb::io::async::init();
+    t::Server server;
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, ssl_resource_path("cert.pem"), ssl_resource_path("key.pem"), {"h3"}));
+    // A live client, its socket bound: the backend it was started with sends nothing.
+    t::Client client{std::make_unique<qb::io::test::FakeQuicBackend>()};
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:" + std::to_string(server.local_endpoint().port())}));
+
+    qb::io::quic::tls_config tls;
+    tls.server_name = "localhost";
+    tls.verify_peer = false;
+    auto native     = qb::io::quic::make_native_backend();
+    native->configure(client.settings());
+    native->start_client(client.local_endpoint(), qb::io::endpoint{"127.0.0.1", server.local_endpoint().port()}, {"h3"}, tls);
+    client.set_backend(std::move(native));
+    client.poll();
+    ASSERT_TRUE(pump_until([&] { return client.connected == 1; }, kHang)) << "the backend given started did not connect";
+
+    auto *const session = client.open_bidirectional_stream_session();
+    ASSERT_NE(session, nullptr);
+    session->publish(std::string_view{"ping"});
+    EXPECT_TRUE(client.flush_stream_session(*session));
+    ASSERT_TRUE(pump_until([&] { return client.received == "ack!"; }, kHang)) << "the session's output did not reach the peer";
+    client.close(7, "done");
+    EXPECT_EQ(client.closes, (std::vector<std::uint64_t>{0}));
+    ASSERT_TRUE(pump_until([&] { return server.peer_closed_with.has_value(); }, kHang)) << "the peer did not hear the close";
+    EXPECT_EQ(server.peer_closed_with, std::optional<std::uint64_t>{7});
+    server.close();
+    qb::io::async::listener::current.clear();
+}
+
+/**
+ * @test A native backend nobody started tells nothing of what is asked of its endpoint
+ * @brief Huly QB-1389: asked directly, it reports the close of the stream reset and of a connection that never was.
+ */
+TEST(QuicEndpointLoop, ANativeBackendNobodyStartedHearsNothingOfItsEndpointsCalls) {
+    namespace t = quic_endpoint_loop_started_test;
+    qb::io::async::init();
+    t::Client client{qb::io::quic::make_native_backend()};
+    client.send_stream_data(0, std::string_view{"data"}, true);
+    client.reset_stream(0, 1);
+    client.send_datagram(std::string_view{"x"});
+    client.close_connection(0, 7, "bye");
+    client.close(7, "bye");
+    EXPECT_TRUE(client.closes.empty()) << "the close of a connection that never was, told";
+    ASSERT_NE(client.backend(), nullptr);
+    EXPECT_TRUE(client.backend()->drain_events().empty());
+    EXPECT_FALSE(client.backend()->wants_write());
 }

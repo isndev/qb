@@ -189,11 +189,13 @@ private:
     // A server's listener close -- connection 0's -- was told: a fact recorded where it is dispatched, never inferred
     // from the state, which close() sets before its close is told (Huly QB-1284). Cleared at each start.
     bool _listener_close_told = false;
-    // A backend start returned on the backend in place since it was put there or its generation began: close() closes
-    // only such a backend -- closed after a start that did not start, a fresh native one reported the close of a
-    // connection it never had (Huly QB-1283).
-    bool _backend_started = false;
-    bool _starting        = false; ///< A start owns the transport until its outcome is known, including under `dispatch(backend_replaced)`.
+    // A start returned on the backend in place since it was put there or its generation began: the endpoint's own, or the
+    // program's, once the backend said so (`handed_over_started()`, Huly QB-1389). The calls that address a connection and
+    // close() reach only such a backend -- closed after a start that did not start, a fresh native one reported the close of
+    // a connection it never had (Huly QB-1283). Never set with no backend in place: read alone.
+    mutable bool _backend_started = false;
+    bool         _ask_the_backend = true; ///< Whether it is asked: a start of the program's may have returned on it.
+    bool         _starting = false; ///< A start owns the transport until its outcome is known, including under `dispatch(backend_replaced)`.
     // The packet drains that failed since one last completed: a failure that follows a failure leaves its retry to the
     // timer -- asked of the writable event, a drain failing again before anything moved spun (Huly QB-1283) --,
     // armed no later than a backoff this count lengthens (`packet_drain_retry()`): left to the backend's expiry
@@ -596,6 +598,7 @@ private:
         release_closed_transport(); // what a read owes written, then what the close left: before the take-out
         take_out_previous_generation(_backend.get());
         _backend_started = false;
+        _ask_the_backend = false; // closed: a start of the endpoint's own alone begins its next generation
         replaced_backend();
         if (_native_backend_owned) {
             auto fresh = qb::io::quic::make_native_backend();
@@ -1842,9 +1845,9 @@ public:
 
     /// Replaces the backend. On a live endpoint the connections and streams of the one before end with it, unannounced: no
     /// close is told -- `backend_replaced` is their end (`event::connection_closed` lists every end). The
-    /// endpoint stands as it was, its state and its bound socket, and serves the backend put in place: one handed over
-    /// started is served, the caller's to close; one not started serves nobody -- `listen()` answers false, `close()` tells
-    /// nothing, a `close()` then a `listen()` start it. On a closed one -- `close()` first -- what the old backend still
+    /// endpoint stands as it was, its state and its bound socket, and serves the backend put in place: one the program
+    /// started is served, and closed with the endpoint; one not started serves nobody -- `listen()` answers false, `close()`
+    /// tells nothing, a `close()` then a `listen()` start it. On a closed one -- `close()` first -- what the old backend still
     /// holds is taken out as a start after a close takes it out: a server's connections keep their close, told by the next
     /// drain or start (`restart_after_close()`); the endpoint's own close goes with the replacement (Huly QB-1283: a close()
     /// under a dispatch, then set_backend() from the same handler, destroyed its closes). A client whose close the backend
@@ -1852,8 +1855,12 @@ public:
     /// and the socket serves the new backend as any transport -- its failure told as that backend's. What named the old
     /// connections is over: the epoch moves, and qb's facades clear their stream sessions and the streams they remember as
     /// ended (`backend_replaced`); an endpoint of one's own clears there what it built on them. The calls that address a
-    /// connection -- a send, a credit, a reset, a stop, a connection's close, close()'s close of the backend -- act only on a
-    /// backend a start of its own returned on; reads, timeouts and drains serve whatever backend is in place.
+    /// connection -- a send, a credit, a reset, a stop, a DATAGRAM, an open, a connection's close, `close()`'s close of the
+    /// backend -- reach the backend a start returned on, the endpoint's own or the program's, made before it gave the backend
+    /// to the constructor or here, or since: the backend says it (`backend::started()`), and one that does not is reached, as
+    /// in 3.3.0, until it refuses a start of the endpoint's. On one not started they do nothing, an open throws, and a flush
+    /// or a finish of a session answers false, its output kept. One given since the transport failed is not reached before the
+    /// endpoint's next start (Huly QB-1389). Reads, timeouts and drains serve whatever backend is in place.
     void
     set_backend(std::unique_ptr<qb::io::quic::backend> backend) noexcept {
         const bool closed = _state == state::closed;
@@ -1864,6 +1871,8 @@ public:
         // a failure of the transport the new backend starts on, nor told: the old generation's end is not told
         // (hand_the_socket_on(), Huly QB-1284). From here `backend` holds the old one.
         closed ? let_go(_socket_close_told ? its_socket::handed_over : its_socket::kept, &backend) : hand_the_socket_on(backend);
+        _backend_started = false; // the old one: at once, the flag never stands without a started backend in place
+        _ask_the_backend = true;  // the program may have started the new one, or start it later (Huly QB-1389)
         if (closed) {
             try {
                 take_out_previous_generation(backend.get());
@@ -1880,7 +1889,6 @@ public:
         }
         backend.reset(); // the old backend, gone before the hook below, as when it was replaced in place
         _native_backend_owned = false;
-        _backend_started      = false;
         if (!_peers_close_owed)
             _connected_peers.clear();
         replaced_backend(); // the event it tells runs under a frame of its own (Huly QB-1284)
@@ -2023,18 +2031,9 @@ public:
 
     void
     send_stream_data(std::uint64_t connection_id, std::uint64_t stream_id, std::span<const std::byte> data, bool fin = false) {
-        if (!_backend || !_backend_started) [[unlikely]]
-            return;                // no start returned: no connection to act on, and no backend made for it
-        bool        ended = false; // the mark of this call
-        marked_call call{*this, ended};
-        act_on_backend([&] { _backend->send_stream_data(connection_for(connection_id), stream_id, data, fin); });
-        // The backend took the data: what fails after it -- its packets' drain, an allocation -- is held
-        // (drain_backend()), never thrown as this send's refusal: it goes on from the outermost call -- this send at
-        // the top level, once the data is taken; a layer that must tell it apart opens a call_scope around its sends
-        // (Huly QB-1283: a FIN that had left was followed by a reset, and HTTP/3 handed out the same
-        // bytes again).
-        drain_under(call.frame());
-        call.finish();
+        if (!_backend_started) [[unlikely]]
+            return on_one_handed_over([](endpoint &ep, auto... its) { ep.send_stream_data(its...); }, connection_id, stream_id, data, fin);
+        send_to_the_backend(connection_id, stream_id, data, fin);
     }
 
     void
@@ -2050,8 +2049,10 @@ public:
 
     void
     extend_stream_credit(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t bytes) {
-        if (!_backend || !_backend_started || bytes == 0)
-            return; // nothing to credit, or no start returned: no connection to credit
+        if (!_backend_started) [[unlikely]]
+            return on_one_handed_over([](endpoint &ep, auto... its) { ep.extend_stream_credit(its...); }, connection_id, stream_id, bytes);
+        if (bytes == 0)
+            return; // nothing to credit
         if (_draining_events) {
             // Under a dispatch -- a handler's credit, the registry's after each event it fed --: the drain on the stack
             // emits MAX_STREAM_DATA/MAX_DATA once for the batch after the handlers have unwound, and the credit asks it
@@ -2094,8 +2095,9 @@ public:
 
     void
     reset_stream(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t application_error_code) {
-        if (!_backend || !_backend_started) [[unlikely]]
-            return;                // no start returned: no connection to act on, and no backend made for it
+        if (!_backend_started) [[unlikely]]
+            return on_one_handed_over([](endpoint &ep, auto... its) { ep.reset_stream(its...); }, connection_id, stream_id,
+                                      application_error_code);
         bool        ended = false; // the mark of this call
         marked_call call{*this, ended};
         act_on_backend([&] { _backend->reset_stream(connection_for(connection_id), stream_id, application_error_code); });
@@ -2110,8 +2112,9 @@ public:
 
     void
     stop_stream(std::uint64_t connection_id, std::uint64_t stream_id, std::uint64_t application_error_code) {
-        if (!_backend || !_backend_started) [[unlikely]]
-            return;                // no start returned: no connection to act on, and no backend made for it
+        if (!_backend_started) [[unlikely]]
+            return on_one_handed_over([](endpoint &ep, auto... its) { ep.stop_stream(its...); }, connection_id, stream_id,
+                                      application_error_code);
         bool        ended = false; // the mark of this call
         marked_call call{*this, ended};
         act_on_backend([&] { _backend->stop_stream(connection_for(connection_id), stream_id, application_error_code); });
@@ -2126,8 +2129,8 @@ public:
 
     void
     send_datagram(std::uint64_t connection_id, std::span<const std::byte> data) {
-        if (!_backend || !_backend_started) [[unlikely]]
-            return;                // no start returned: no connection to act on, and no backend made for it
+        if (!_backend_started) [[unlikely]]
+            return on_one_handed_over([](endpoint &ep, auto... its) { ep.send_datagram(its...); }, connection_id, data);
         bool        ended = false; // the mark of this call
         marked_call call{*this, ended};
         act_on_backend([&] { _backend->send_datagram(connection_for(connection_id), data); });
@@ -2151,8 +2154,9 @@ public:
     close_connection(std::uint64_t connection_id, std::uint64_t application_error_code = 0, std::string_view reason = {}) {
         // Only a backend a start returned on has a connection to close: the native one maps a client's to its close(),
         // which reported the close of a connection that never was (Huly QB-1283).
-        if (!_backend || !_backend_started)
-            return;
+        if (!_backend_started) [[unlikely]]
+            return on_one_handed_over([](endpoint &ep, auto... its) { ep.close_connection(its...); }, connection_id, application_error_code,
+                                      reason);
         bool        ended = false; // the mark of this call
         marked_call call{*this, ended};
         write_what_the_backend_owes();
@@ -2224,15 +2228,15 @@ public:
                         listener::release(second->_interface); // a derived endpoint's, never a start's: not left armed (QB-1246)
                 }
             };
-            if (_backend && !_transport_failed && _backend_started) {
+            if (!_transport_failed && serves_a_started_backend()) {
                 timer_aside const aside{*this};
                 write_what_the_backend_owes();
                 const bool had_kept_batch = !_batch.empty(); // from an earlier drain: under a batch's handler the passes
                                                              // below leave everything to the drain on the stack
                 try {
-                    // Read again: under that write a handler may have withdrawn the backend, or put another in place,
-                    // which no start returned on; or the transport failed there, its close told (Huly QB-1398).
-                    if (_backend && !_transport_failed && _backend_started)
+                    // Read again: the transport may have failed under that write, its close told (Huly QB-1398), whose
+                    // handler may have withdrawn the backend, or put another in place: this close is not that one's.
+                    if (!_transport_failed && serves_a_started_backend())
                         _backend->close(application_error_code, reason);
                 } catch (...) {
                     // Its own failure -- an allocation in a server's loop over its connections --: held, and what it
@@ -2385,6 +2389,7 @@ private:
             // backend it may have started: the next listen() makes a fresh one.
             std::unique_ptr<qb::io::quic::backend> none;
             let_go(its_socket::failed, _native_backend_owned ? &none : nullptr);
+            its_start_was_refused();
             throw;
         }
         _backend_started = true;
@@ -2429,6 +2434,7 @@ private:
             // backend it may have started: the next connect() makes a fresh one.
             std::unique_ptr<qb::io::quic::backend> none;
             let_go(its_socket::failed, _native_backend_owned ? &none : nullptr);
+            its_start_was_refused();
             throw;
         }
         _backend_started = true;
@@ -2637,12 +2643,22 @@ private:
         }
     }
 
+    /// What an open returns of its backend: the connection it opened on, and the stream. Two registers, on every open.
+    struct opened_on {
+        std::uint64_t connection_id;
+        std::uint64_t stream_id;
+    };
     // The handle carries the connection the backend opened on: on a server, connection 0 is resolved to
     // the sole connected peer first, and an open with no such peer has nothing to return but an error.
     stream
     open_stream(std::uint64_t connection_id, qb::io::quic::stream_direction direction) {
-        if (!_backend || !_backend_started) [[unlikely]] // no start returned: no connection to open it on
-            throw std::runtime_error("Cannot open a QUIC stream: no start returned on this endpoint");
+        const auto [target, id] =
+            _backend_started ? open_on_the_backend(connection_id, direction) : open_on_one_handed_over(connection_id, direction);
+        return {target, id, direction, qb::io::quic::stream_origin::local};
+    }
+    /// `open_stream()`, once its caller has read that the backend is started.
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE opened_on
+    open_on_the_backend(std::uint64_t connection_id, qb::io::quic::stream_direction direction) {
         if (_transport_failed) [[unlikely]] // its connection is gone: no stream of it to open
             throw std::runtime_error("Cannot open a QUIC stream: its transport failed");
         const auto target = connection_for(connection_id);
@@ -2654,8 +2670,7 @@ private:
         // a facade's session nothing clears. Its peers are erased before their close is told (Huly QB-1284).
         if (_server_role && !is_connected_peer(target))
             throw std::runtime_error("Cannot open a QUIC stream on an unknown connection");
-        const auto id = _backend->open_stream(target, direction);
-        return {target, id, direction, qb::io::quic::stream_origin::local};
+        return {target, _backend->open_stream(target, direction)};
     }
 
     /// An event's payload, as the event types carry it.
@@ -2697,7 +2712,7 @@ public:
     /// peer (Huly QB-1379).
     [[nodiscard]] std::optional<qb::io::endpoint>
     peer_endpoint(std::uint64_t connection_id = 0) const noexcept {
-        if (!_backend || !_backend_started || _transport_failed)
+        if (!serves_a_started_backend() || _transport_failed)
             return std::nullopt;
         return _backend->peer_endpoint(connection_for(connection_id));
     }
@@ -2705,7 +2720,7 @@ public:
 private:
     [[nodiscard]] std::optional<std::uint64_t>
     streams_left(std::uint64_t connection_id, qb::io::quic::stream_direction direction) const noexcept {
-        if (!_backend || !_backend_started || _transport_failed)
+        if (!serves_a_started_backend() || _transport_failed)
             return 0; // nothing can be opened, whatever the backend tells
         return _backend->local_streams_left(connection_for(connection_id), direction);
     }
@@ -3177,6 +3192,62 @@ private:
         const bool told = std::exchange(_socket_close_told, true); // false on a live endpoint: a told close closed it
         let_go(its_socket::kept, &next);
         _socket_close_told = told;
+    }
+
+    // A backend the program started itself (Huly QB-1389).
+
+    /// Whether the calls that address a connection reach the backend in place: a start returned on it.
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE bool
+    serves_a_started_backend() const noexcept {
+        return _backend_started || handed_over_started();
+    }
+    /// No start of the endpoint's own returned on the backend in place: whether one of the program's did, before it gave the
+    /// backend or since. The backend says it; one that does not is reached, as in 3.3.0. The answer yes is kept. No, once the
+    /// transport failed: it is over until a start of the endpoint's own returns.
+    [[nodiscard]] QB_NOINLINE QB_COLD bool
+    handed_over_started() const noexcept {
+        if (!_backend || !_ask_the_backend || _transport_failed)
+            return false;
+        _backend_started = _backend->started().value_or(true);
+        return _backend_started;
+    }
+    /// The backend refused a start of the endpoint's own: one that does not say whether it is started is not.
+    void
+    its_start_was_refused() noexcept {
+        _backend_started = false;
+        if (_backend && !_backend->started())
+            _ask_the_backend = false;
+    }
+    /// A call that addresses a connection, on a backend no start of the endpoint's own returned on: made again once the
+    /// backend is known to be started, else nothing -- no connection to act on, and no backend made for it. Out of line, a
+    /// tail call with the call's own arguments: the calls on a backend the endpoint started pay nothing for it.
+    template <typename Call, typename... Args>
+    QB_NOINLINE QB_COLD void
+    on_one_handed_over(Call call, Args... args) {
+        if (serves_a_started_backend())
+            call(*this, args...);
+    }
+    /// The same of an open: with no started backend, there is no connection to open the stream on. It does not call
+    /// `open_stream()` again: one more caller, and g++ no longer compiles that one in line.
+    [[nodiscard]] QB_NOINLINE QB_COLD opened_on
+    open_on_one_handed_over(std::uint64_t connection_id, qb::io::quic::stream_direction direction) {
+        if (!serves_a_started_backend())
+            throw std::runtime_error("Cannot open a QUIC stream: no start returned on this endpoint");
+        return open_on_the_backend(connection_id, direction);
+    }
+    /// `send_stream_data()`, once its caller has read that the backend is started.
+    void
+    send_to_the_backend(std::uint64_t connection_id, std::uint64_t stream_id, std::span<const std::byte> data, bool fin) {
+        bool        ended = false; // the mark of this call
+        marked_call call{*this, ended};
+        act_on_backend([&] { _backend->send_stream_data(connection_for(connection_id), stream_id, data, fin); });
+        // The backend took the data: what fails after it -- its packets' drain, an allocation -- is held
+        // (drain_backend()), never thrown as this send's refusal: it goes on from the outermost call -- this send at
+        // the top level, once the data is taken; a layer that must tell it apart opens a call_scope around its sends
+        // (Huly QB-1283: a FIN that had left was followed by a reset, and HTTP/3 handed out the same
+        // bytes again).
+        drain_under(call.frame());
+        call.finish();
     }
 };
 

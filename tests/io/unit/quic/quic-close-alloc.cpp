@@ -1055,27 +1055,33 @@ TEST(QuicCloseAlloc, ACloseWhoseBackendAHandlerWithdrewCallsNone) {
 
 /**
  * @test The same close leaves alone the backend that a handler put in place of its own
- * @brief The one put in place was never started: it has no connection to close. The next start starts it.
+ * @brief The one put in place was never started, and has no connection to close, or the program started it, and it is
+ *        that backend's connection, not the one closed (Huly QB-1389). The next start starts it.
  */
 TEST(QuicCloseAlloc, ACloseWhoseBackendAHandlerReplacedLeavesTheNewOneAlone) {
     namespace t = quic_close_withdrawn_test;
     if (quic_close_alloc_test::debug_library())
         GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
-    auto     *raw    = new qb::io::test::FakeQuicBackend;
-    auto     *second = new qb::io::test::FakeQuicBackend;
-    t::Client client{std::unique_ptr<qb::io::quic::backend>{raw}};
-    client.next.reset(second);
-    ASSERT_NO_FATAL_FAILURE(t::closes_under_a_read(client, *raw));
+    for (const int started : {0, 1}) {
+        SCOPED_TRACE(started ? "one the program started" : "one nobody started");
+        auto     *raw    = new qb::io::test::FakeQuicBackend;
+        auto     *second = new qb::io::test::FakeQuicBackend;
+        t::Client client{std::unique_ptr<qb::io::quic::backend>{raw}};
+        client.next.reset(second);
+        if (started)
+            second->start_client(qb::io::endpoint{"127.0.0.1", 0}, qb::io::endpoint{"127.0.0.1", 4433}, {"h3"}, {});
+        ASSERT_NO_FATAL_FAILURE(t::closes_under_a_read(client, *raw));
 
-    ASSERT_EQ(client.backend(), second);
-    EXPECT_EQ(second->close_calls, 0) << "a backend that no start returned on was closed";
-    EXPECT_FALSE(client.is_open());
-    client.poll();
-    EXPECT_EQ(client.closes, 1);
-    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
-    EXPECT_EQ(second->start_client_calls, 1);
-    client.close();
-    EXPECT_EQ(second->close_calls, 1);
+        ASSERT_EQ(client.backend(), second);
+        EXPECT_EQ(second->close_calls, 0) << "a backend that this close was not called on was closed";
+        EXPECT_FALSE(client.is_open());
+        client.poll();
+        EXPECT_EQ(client.closes, 1);
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        EXPECT_EQ(second->start_client_calls, started + 1);
+        client.close();
+        EXPECT_EQ(second->close_calls, 1);
+    }
 }
 
 /**

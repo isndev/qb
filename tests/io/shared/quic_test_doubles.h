@@ -224,6 +224,7 @@ public:
         ++start_server_calls;
         if (std::exchange(throw_on_start, false))
             throw std::runtime_error("start boom");
+        start_returned           = true;
         server_role              = true;
         last_local               = local;
         last_alpn                = alpn_protocols;
@@ -237,6 +238,7 @@ public:
         ++start_client_calls;
         if (std::exchange(throw_on_start, false))
             throw std::runtime_error("start boom");
+        start_returned           = true;
         server_role              = false;
         last_local               = local;
         last_alpn                = alpn_protocols;
@@ -545,6 +547,16 @@ public:
         ++peer_calls;
         peer_connection = connection_id;
         return peer_answer ? peer_answer : backend::do_peer_endpoint(connection_id, hook);
+    }
+
+    bool        start_returned        = false; ///< a start returned, whoever made it: what started() answers
+    bool        keeps_default_started = false; ///< answers as a backend that keeps the base's: it does not tell
+    mutable int started_calls         = 0;
+
+    std::optional<bool>
+    do_started(qb::io::quic::backend_hook hook) const noexcept override {
+        ++started_calls;
+        return keeps_default_started ? backend::do_started(hook) : start_returned;
     }
 };
 
@@ -926,6 +938,10 @@ public:
     [[nodiscard]] std::optional<qb::io::endpoint>
     do_peer_endpoint(std::uint64_t connection_id, qb::io::quic::backend_hook) const noexcept override {
         return _native->peer_endpoint(connection_id);
+    }
+    [[nodiscard]] std::optional<bool>
+    do_started(qb::io::quic::backend_hook) const noexcept override {
+        return _native->started();
     }
 };
 #endif // QB_HAS_QUIC

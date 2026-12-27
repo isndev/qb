@@ -143,6 +143,16 @@ public:
         return do_peer_endpoint(connection_id, backend_hook{});
     }
 
+    /// Whether a start returned on this backend, whoever made it, closed since or not. The endpoint asks a backend the program
+    /// gave it (the constructor, `set_backend()`) as long as no start of its own returned on it: its sends, credits, resets,
+    /// stops, DATAGRAMs, opens and closes reach one that answers yes, and none of them one that answers no. No value: this
+    /// backend does not tell, and they reach it, until it refuses a start of the endpoint's (Huly QB-1389).
+    /// Not virtual: a backend answers through `do_started()`.
+    [[nodiscard]] std::optional<bool>
+    started() const noexcept {
+        return do_started(backend_hook{});
+    }
+
 protected:
     /// What `local_streams_left()` answers. Default: no value.
     [[nodiscard]] virtual std::optional<std::uint64_t> do_local_streams_left(std::uint64_t connection_id, stream_direction direction,
@@ -151,6 +161,8 @@ protected:
     [[nodiscard]] virtual bool do_tells_received_stop_sending(backend_hook) const noexcept;
     /// What `peer_endpoint()` answers. Default: no value.
     [[nodiscard]] virtual std::optional<qb::io::endpoint> do_peer_endpoint(std::uint64_t connection_id, backend_hook) const noexcept;
+    /// What `started()` answers. Default: no value.
+    [[nodiscard]] virtual std::optional<bool> do_started(backend_hook) const noexcept;
 };
 
 [[nodiscard]] std::unique_ptr<backend> make_native_backend();

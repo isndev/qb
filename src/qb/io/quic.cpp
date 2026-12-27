@@ -2800,6 +2800,11 @@ public:
         return std::operator==(in_use, _remote) || _moves->holds(in_use) ? in_use : _moves->last();
     }
 
+    std::optional<bool>
+    do_started(backend_hook) const noexcept override {
+        return _ever_started; // by a start that returned: one refused does not count (`refuse_a_second_start()`)
+    }
+
 private:
     /// The addresses a peer has proven to receive at after the handshake's (`_remote`), the last ones: made by its first move,
     /// for `do_peer_endpoint()` (Huly QB-1379).
@@ -3670,6 +3675,10 @@ public:
     do_peer_endpoint(std::uint64_t connection_id, backend_hook) const noexcept override {
         return inner.peer_endpoint(connection_id);
     }
+    [[nodiscard]] std::optional<bool>
+    do_started(backend_hook) const noexcept override {
+        return inner.started();
+    }
 };
 #endif
 
@@ -3700,6 +3709,11 @@ backend::do_tells_received_stop_sending(backend_hook) const noexcept {
 std::optional<qb::io::endpoint>
 backend::do_peer_endpoint(std::uint64_t, backend_hook) const noexcept {
     return std::nullopt; // this backend does not tell its peers' addresses (Huly QB-1379)
+}
+
+std::optional<bool>
+backend::do_started(backend_hook) const noexcept {
+    return std::nullopt; // this backend does not tell whether it is started (Huly QB-1389)
 }
 
 backend_info

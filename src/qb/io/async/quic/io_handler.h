@@ -125,6 +125,8 @@ enum class ended_stream : std::uint8_t {
 /// template: a type named in it hides, in a class a program derives from it, the program's own of that name.
 enum class stream_end : std::uint8_t {
     open,      ///< It goes on.
+    held,      ///< It goes on, with its output: the endpoint has no started backend to give it to. Only of a hand-over to
+               ///< qb's endpoint (Huly QB-1389).
     ended,     ///< It had ended, or ended here: it was disposed of here, and the caller resets its stream.
     gone,      ///< It had been disposed of already: nothing was done -- no output, no `on(event::eos)`, no reset.
     delivered, ///< Its own protocol ended it (close_after_deliver(), a framing error: protocol_error): its output
@@ -510,6 +512,8 @@ protected:
         [[maybe_unused]] bool aborted = false; // ended under a send, not by its protocol: as if it had before (Huly QB-1419)
         if constexpr (qb_registry_::gives_a_pipe()) {
             while (detail::session_part(session).pendingWrite() > 0) {
+                if (qb_registry_::nobody_takes_it(send)) [[unlikely]]
+                    return detail::stream_end::held;
                 // The chunk leaves the output before its send: a hand-over of this session that a
                 // handler under the send makes -- a flush or a finish of it from the close or the ack its drain
                 // delivers -- finds the output without it; it went out twice, and this loop's free_front() then passed
@@ -553,7 +557,11 @@ protected:
                     break; // disposed of under its send: nothing more of it leaves
             }
         } else if constexpr (qb_registry_::gives_output()) {
-            qb_registry_::hand_over_in_place(*this, session, send);
+            if (detail::session_part(session).pendingWrite() > 0) {
+                if (qb_registry_::nobody_takes_it(send)) [[unlikely]]
+                    return detail::stream_end::held;
+                qb_registry_::hand_over_in_place(*this, session, send);
+            }
             aborted = qb_registry_::ended_under_its_send(session);
         }
         if constexpr (qb_registry_::gives_output() && qb::has_on<StreamSession, qb::io::async::event::eos>) {
@@ -622,7 +630,8 @@ protected:
     /// `flush_stream_session(StreamSession &)`: the output handed over. @return Whether the session goes on: false when
     /// it had ended -- its stream reset --, its protocol ended it -- delivered, its stream finished --, it had been
     /// disposed of already, or its stream is gone -- a close its send delivered forgot it, or it was
-    /// forgotten before. A session the application took out of the registry goes on while its stream
+    /// forgotten before; false too when the endpoint has no started backend: the session keeps its output.
+    /// A session the application took out of the registry goes on while its stream
     /// does, whoever unregistered it -- also a handler under its own send. The session is held from the
     /// first thing told under its hand-over.
     template <typename Endpoint>
@@ -639,7 +648,8 @@ protected:
     /// Whether a FIN was sent for it in this call -- by this finish, by the hand-over of a session its protocol ended,
     /// or by a finish its `on(event::eos)` made of itself: false for a session that had ended (its stream reset) or
     /// been disposed of, one whose stream is gone (no FIN on a stream that closed), one
-    /// finished already, and a stream with no half of ours. One FIN, whoever sends it: it is counted
+    /// finished already, a stream with no half of ours, and an endpoint with no
+    /// started backend. One FIN, whoever sends it: it is counted
     /// before it is sent, so that a finish of the same session a handler under that send makes sends
     /// none.
     template <typename Endpoint>
@@ -1005,7 +1015,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
             // Its owner is released under a frame of the endpoint, then the transport is read (hand_over_kept()). A
             // hand-over that ended the transport -- its send's drain failed, the close's handler connected again --, or
             // the session's destructor at that release: the old connection's data is not told.
-            return hand_over_kept(self, ep, at->second, server_role) == detail::stream_end::open && same();
+            return still_goes_on(hand_over_kept(self, ep, at->second, server_role)) && same();
         }
         // It ended under the read: what the read consumed is given back after its hand-over's reset or FIN -- and given
         // back when that hand-over throws. The registry's session of the stream is held across that hand-over alone, its
@@ -1017,7 +1027,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
                     end = hand_over_kept(self, ep, std::move(session), server_role);
             },
             [&] { give(ev.connection_id, ev.id, later); });
-        return end == detail::stream_end::open && same();
+        return still_goes_on(end) && same();
     }
 
     /// What a stream's close may throw as it settles the stream -- a credit, a reset or a stop that the backend refuses --,
@@ -1471,18 +1481,57 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
             return {};
     }
 
-    /// The send of a hand-over: the endpoint's `send_stream_data()`, nothing once the transport it began on ended.
+    /// Whether a class's `send_stream_data()` is that of qb's endpoint, not one of its own that hides it: a hand-over asks
+    /// first whether the endpoint has a started backend to give the output to.
+    template <typename Endpoint>
+    static constexpr bool sends_through_qbs = requires {
+        requires detail::on_qbs_endpoint<Endpoint>;
+        typename std::integral_constant<void (detail::endpoint_of<Endpoint>::*)(std::uint64_t, std::uint64_t, std::span<const std::byte>, bool),
+                                        &Endpoint::send_stream_data>;
+    };
+    template <typename Endpoint>
+    [[nodiscard]] static detail::endpoint_of<Endpoint> &
+    qbs_endpoint(Endpoint &ep) noexcept {
+        return static_cast<detail::endpoint_of<Endpoint> &>(ep);
+    }
+    /// The send of a hand-over: the endpoint's `send_stream_data()`, nothing once the transport it began on ended. The
+    /// hand-over asks for a started backend before it (`nobody_takes_it()`, Huly QB-1389), and the backend that said so is in
+    /// place as long as that transport lasts: one replaced, or started again, moves the epoch.
     template <typename Endpoint>
     struct endpoints_send {
         Endpoint     &ep;
         std::uint64_t epoch;
 
+        [[nodiscard]] bool
+        has_a_started_backend() const noexcept {
+            return qbs_endpoint(ep).serves_a_started_backend();
+        }
         void
         operator()(std::uint64_t connection_id, std::uint64_t stream_id, std::span<const std::byte> data, bool fin) const {
-            if (epoch_of(ep) == epoch)
+            if (epoch_of(ep) != epoch)
+                return;
+            if constexpr (sends_through_qbs<Endpoint>)
+                qbs_endpoint(ep).send_to_the_backend(connection_id, stream_id, data, fin);
+            else
                 ep.send_stream_data(connection_id, stream_id, data, fin);
         }
     };
+    /// Whether a `Send` needs a started backend: one that goes through qb's endpoint. A send of the program's is made as in
+    /// 3.3.0, whatever its endpoint's backend.
+    template <typename Send>
+    struct asks_its_backend : std::false_type {};
+    template <typename Endpoint>
+    struct asks_its_backend<endpoints_send<Endpoint>> : std::bool_constant<sends_through_qbs<Endpoint>> {};
+    /// Whether the endpoint has no started backend to give a session's output to: it stays the session's (Huly QB-1389). Read
+    /// before the output is, in place of the test that `send_stream_data()` makes.
+    template <typename Send>
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE static bool
+    nobody_takes_it(Send const &send) noexcept {
+        if constexpr (asks_its_backend<Send>::value)
+            return !send.has_a_started_backend();
+        else
+            return false;
+    }
     /// Whether a `Send` is a call of qb's endpoint itself, which reads its stack's mark as the program's code under it
     /// returns: no frame of the registry around it (`send_under_a_frame()`). Not a send of one's own, nor one made on a
     /// class derived from that endpoint, whose `send_stream_data()` may be the program's.
@@ -1599,14 +1648,29 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     template <typename Endpoint>
     static void
     send_fin(io_handler &self, Endpoint &ep, StreamSession &session, std::uint64_t connection_id, std::uint64_t stream_id) {
+        if constexpr (sends_through_qbs<Endpoint>) {
+            if (!qbs_endpoint(ep)._backend_started) [[unlikely]]
+                return fin_on_one_handed_over(self, ep, session, connection_id, stream_id);
+        }
         fin_sent_for(self, session);
         try {
-            ep.send_stream_data(connection_id, stream_id, std::span<const std::byte>{}, true);
+            if constexpr (sends_through_qbs<Endpoint>)
+                qbs_endpoint(ep).send_to_the_backend(connection_id, stream_id, std::span<const std::byte>{}, true);
+            else
+                ep.send_stream_data(connection_id, stream_id, std::span<const std::byte>{}, true);
         } catch (...) {
             end_on_refused_send(session);
             throw;
         }
         fin_went_for(self, session); // its send returned: the FIN left (the endpoint holds what fails after the backend took it)
+    }
+    /// `send_fin()` on a backend no start of the endpoint's own returned on: sent once the backend is known to be started,
+    /// else not -- the stream is not finished (Huly QB-1389).
+    template <typename Endpoint>
+    QB_NOINLINE QB_COLD static void
+    fin_on_one_handed_over(io_handler &self, Endpoint &ep, StreamSession &session, std::uint64_t connection_id, std::uint64_t stream_id) {
+        if (qbs_endpoint(ep).serves_a_started_backend())
+            send_fin(self, ep, session, connection_id, stream_id);
     }
 
     /// A send the backend refused (it threw): the session ends (`buffer_overflow`) unless something ended it first;
@@ -2019,12 +2083,12 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// `reorder()`. A hand-over of the same session that a handler under such a send makes finds what that send was given
     /// still at the output's front (`_in_eos`, a `send_frame`): it gives what follows, and leaves the freeing to the
     /// first -- given again, it went out twice, and freed twice it passed the output's end. A send that throws
-    /// leaves the output whole.
+    /// leaves the output whole. Called with an output to give.
     template <typename Send>
     static void
     hand_over_in_place(io_handler &self, StreamSession &session, Send &send) {
         send_frame *const under = sent_from(self, session);
-        while (detail::session_part(session).pendingWrite() > 0) {
+        do {
             if (ended_under_its_send(session) || disposed(session)) // under the send before this one: nothing more leaves
                 return;
             auto             &out  = detail::session_part(session).out();
@@ -2073,7 +2137,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
                 out.reset();
             else
                 out.reorder();
-        }
+        } while (detail::session_part(session).pendingWrite() > 0);
     }
     /// The send of this session's output, read in place, that is on the stack; none when there is none.
     [[nodiscard]] static send_frame *
@@ -2130,6 +2194,12 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
             return !stream_gone(session);
         else
             return !held_before || held(self, session) != nullptr;
+    }
+
+    /// Whether a hand-over left the session to go on, its output given or still its own.
+    [[nodiscard]] static constexpr bool
+    still_goes_on(detail::stream_end end) noexcept {
+        return end == detail::stream_end::open || end == detail::stream_end::held;
     }
 
     /// A stream ended -- reset or stopped --, then what it owed given back: after the end, so that only the
@@ -3667,8 +3737,8 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     /// What a session with no protocol holds as its protocol; null in a constructor that runs before this one's.
     static inline IProtocol const *const the_sentinel = no_protocol();
 
-    /// The session's bytes given to the backend, which copies them. They leave the output first, and the session is not read
-    /// after. Nothing is drained, nothing told.
+    /// The session's bytes given to the backend, started (`serves_a_started_backend()`, read by the caller), which copies
+    /// them. They leave the output first, and the session is not read after. Nothing is drained, nothing told.
     template <typename Endpoint>
     QB_GNU_ALWAYS_INLINE static void
     give_output(Endpoint &ep, StreamSession &session, stream_key const &key, std::size_t size) {
@@ -3676,13 +3746,11 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         const std::span<const std::byte> bytes{reinterpret_cast<const std::byte *>(out.begin()), size};
         out.reset();
         detail::session_part(session).account_written(size);
-        if (ep._backend && ep._backend_started) [[likely]] {
-            try {
-                ep._backend->send_stream_data(ep.connection_for(key.connection_id), key.stream_id, bytes, false);
-            } catch (...) {
-                detail::state_of(session)._bytes_written -= size; // refused: not written
-                throw;
-            }
+        try {
+            ep._backend->send_stream_data(ep.connection_for(key.connection_id), key.stream_id, bytes, false);
+        } catch (...) {
+            detail::state_of(session)._bytes_written -= size; // refused: not written
+            throw;
         }
     }
     /// What the backend refused, by a throw, before anything was told: the session ends as in `drain_stream_output()`.
@@ -3706,6 +3774,8 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         const std::size_t size = detail::session_part(session).pendingWrite();
         if (size == 0)
             return true;
+        if (!ep.serves_a_started_backend()) [[unlikely]]
+            return false; // none to give the output to: it stays the session's (Huly QB-1389)
         const stream_key key{detail::session_part(session).connection_id(), detail::session_part(session).id()};
         auto             call = call_on(ep);
         try {
@@ -3743,6 +3813,10 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     template <typename Endpoint>
     [[nodiscard]] static bool
     finish_then_tell(io_handler &self, Endpoint &ep, StreamSession &session) {
+        // None to give the output to, nor the FIN: the session keeps the one, its stream is not finished (Huly QB-1389). Asked
+        // once: what replaces the backend is told under the drain below, and `finished_after()` goes on from there.
+        if (!ep.serves_a_started_backend()) [[unlikely]]
+            return false;
         const std::size_t size = detail::session_part(session).pendingWrite();
         const stream_key  key{detail::session_part(session).connection_id(), detail::session_part(session).id()};
         auto              call = call_on(ep);
@@ -3763,8 +3837,7 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         }
         try {
             fin_sent_for(self, session);
-            if (ep._backend && ep._backend_started) [[likely]]
-                ep._backend->send_stream_data(ep.connection_for(key.connection_id), key.stream_id, {}, true);
+            ep._backend->send_stream_data(ep.connection_for(key.connection_id), key.stream_id, {}, true);
             fin_went_for(self, session);
         } catch (...) {
             refused_here(self, ep, session, key, call);
@@ -3980,7 +4053,8 @@ public:
     /// reset --, its protocol ended it -- its output delivered, its stream finished --, it had been disposed of
     /// already, or its stream is gone -- closed whole, a close its own send delivered included, or its connection's
     /// sessions cleared: nothing is reset or finished on it then; a close of one half leaves our sending half to it. A
-    /// session taken out of the registry goes on while its stream does (Huly QB-1283).
+    /// session taken out of the registry goes on while its stream does (Huly QB-1283). False also with an output that no
+    /// started backend is there to take: the session keeps it, for a flush once one is started (Huly QB-1389).
     bool
     flush_stream_session(StreamSession &session) {
         return handler_type::__flush_session__(static_cast<Endpoint &>(*this), session, this->server_role());
@@ -4010,7 +4084,8 @@ public:
 
     /// Hands the session's output over, then finishes its stream (FIN). @return Whether a FIN was sent for it in this
     /// call: false when the session had ended -- its stream reset -- or been disposed of already, when its stream is
-    /// gone, when it was finished already, and for a stream with no half of ours. One FIN, whoever sends it -- one the
+    /// gone, when it was finished already, for a stream with no half of ours, and with no started backend.
+    /// One FIN, whoever sends it -- one the
     /// backend refuses ends the session, its stream reset --, and nothing written after it leaves (Huly
     /// QB-1283).
     bool
