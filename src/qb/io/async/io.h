@@ -204,6 +204,10 @@ inline constexpr after_throw after_throw_of = serves_every_peer<T> ? after_throw
 template <typename Component>
 void cut_datagram_under_construction(Component &component) noexcept;
 
+/// Drops the datagram that its protocol refused, and counts it. Declared here for the same function, defined below too.
+template <typename Component>
+void drop_refused_datagram(Component &component, IProtocol &protocol) noexcept;
+
 /**
  * @brief A datagram object's message handler threw (Huly QB-1283): the object goes on -- it serves every peer -- and
  *        the rest of THIS datagram, its sender's, is dropped with the protocol's partial state, as `handle_post_read()`
@@ -219,11 +223,12 @@ template <typename Component>
 QB_NOINLINE QB_COLD void
 drop_datagram_on_handler_exception(Component &component, IProtocol &protocol) noexcept {
     log_handler_exception("on(message)", "the rest of the datagram is dropped, the datagram object goes on");
-    class_operations::reset_input(component);
-    if (datagram_refusal::in_on_message(protocol))
-        datagram_refusal::forget(protocol); // it refused the message, then threw: one datagram, dropped once
-    else
+    if (datagram_refusal::in_on_message(protocol)) {
+        detail::drop_refused_datagram(component, protocol); // it refused the message, then threw: one datagram, counted once
+    } else {
+        class_operations::reset_input(component);
         protocol.reset();
+    }
     detail::cut_datagram_under_construction(component);
 }
 

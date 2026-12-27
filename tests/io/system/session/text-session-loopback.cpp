@@ -1480,6 +1480,9 @@ TYPED_TEST(ADatagram, ItsProtocolRefusesInOnMessageIsDroppedAndANotOkThereEndsTh
     EXPECT_EQ(object.messages_processed(), 1u) << "a message that was refused counts as processed";
     ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_a, "-throw;lost;"));
     ASSERT_EQ(own.reasons, reasons{}) << "one datagram ended the object of every peer";
+    EXPECT_EQ(object.dropped_reads(), 2u) << "a datagram refused by a protocol that threw then is dropped, and not counted";
+    EXPECT_EQ(object.pendingRead(), 0u);
+    EXPECT_EQ(object.messages_processed(), 1u) << "a message that was refused counts as processed";
     ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_b, "two;"));
     EXPECT_EQ(own.texts, (texts{"one", "two"}));
 
