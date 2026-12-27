@@ -33,18 +33,12 @@ jobs:
           cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
             if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($matches[1])" -Value $matches[2] }
           }
-          cmake -S . -B build/t -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type }} -DCMAKE_CXX_STANDARD=20 -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DQB_WITH_SSL=OFF -DQB_WITH_QUIC=OFF -DQB_WITH_COMPRESSION=OFF -DQB_WITH_ZSTD=OFF -DQB_WITH_BROTLI=OFF -DQB_INSTALL=OFF -DQB_BUILD_TESTS=ON -DQB_BUILD_BENCHMARKS=OFF -DQB_BUILD_EXAMPLES=OFF -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DQB_TESTS_WERROR=ON *> cfg.log
-          if ($LASTEXITCODE) { Get-Content cfg.log -Tail 60; throw 'configure' }
-          (Select-String -Path "build/t/CMakeFiles/*/CMakeCXXCompiler.cmake" -Pattern 'CMAKE_CXX_COMPILER_VERSION "([0-9.]+)"').Matches[0].Value
-          foreach ($v in 'as it is', 'started out of line') {
-            if ($v -ne 'as it is') { Copy-Item try/quic-adapter.cpp tests/io/unit/quic/quic-adapter.cpp }
-            cmake --build build/t --target qb-io-test-unit-quic-adapter *> bld.log
-            if ($LASTEXITCODE) { Get-Content bld.log -Tail 60; throw 'build' }
-            "--- $v"
-            Push-Location build/t/bin/tests
-            ./qb-io-test-unit-quic-adapter.exe *> out.log
-            "rc=$LASTEXITCODE"
-            Get-Content out.log | Select-String -Pattern 'FAILED|PASSED|error:|Actual msg|DEATH' | Select-Object -First 40 | ForEach-Object { $_.Line }
-            Get-Content out.log -Tail 6
-            Pop-Location
-          }
+          Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel' | Select-Object GlobalTimerResolutionRequests | Format-List
+          Push-Location try
+          cl /nologo /EHsc /O2 raw.cpp /Fe:raw.exe
+          cl /nologo /EHsc /O2 tick.cpp /Fe:tick.exe
+          ./raw.exe
+          foreach ($m in 'asked', 'never', 'withdrawn', 'ignored', 'optout') { ./tick.exe $m }
+          "again, no other process asking"
+          foreach ($m in 'never', 'withdrawn', 'ignored') { ./tick.exe $m }
+          Pop-Location
