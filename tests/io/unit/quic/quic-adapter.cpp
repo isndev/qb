@@ -21606,13 +21606,14 @@ a_stream_the_program_opens_is_not_left_open() {
     under_each_making<Facade>([](auto &rig) {
         rig.raw->reset_reports_close = true;
         rig.host.throws              = 2;
-        for (const bool one_way : {false, true}) {
+        for (int opened = 1; opened <= 2; ++opened) { // a range of `{false, true}` here stops cl 19.44 (C1001)
+            const bool  one_way = opened == 2;
             void const *session = &rig;
             rig.calls([&] {
                 session = one_way ? rig.host.open_unidirectional_stream_session(peer) : rig.host.open_bidirectional_stream_session(peer);
             });
             EXPECT_EQ(session, nullptr);
-            EXPECT_EQ(rig.raw->reset_stream_calls, one_way ? 2 : 1) << "the stream opened stays open, its id known to nobody";
+            EXPECT_EQ(rig.raw->reset_stream_calls, opened) << "the stream opened stays open, its id known to nobody";
             EXPECT_FALSE(rig.host.__is_ended_stream__(peer, rig.raw->reset_stream_id)) << "the stream closed and its mark stayed";
         }
         EXPECT_NE(rig.host.open_bidirectional_stream_session(peer), nullptr);
@@ -21775,7 +21776,7 @@ a_session_whose_making_ends_its_stream_is_not_kept() {
                 EXPECT_EQ(rig.host.read.size(), served && !asked && where != door::started ? 1u : 0u);
                 EXPECT_FALSE(rig.host.__is_ended_stream__(peer, stream)) << "the mark of a stream already closed";
                 // A server tells that a connection closed by its peers, and resets there: its backend, which closed it, ignores it.
-                if (!rig.a_server || what != ends::connection) {
+                if (what != ends::connection || !rig.a_server) {
                     EXPECT_EQ(rig.raw->reset_stream_calls, what == ends::stream ? 1 : 0) << "a stream already closed was reset again";
                     EXPECT_EQ(rig.raw->reset_stream_code, what == ends::stream ? 5u : 0u);
                 }

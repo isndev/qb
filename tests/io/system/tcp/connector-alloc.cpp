@@ -243,12 +243,13 @@ TEST(ConnectorAlloc, AStartThatFailsForWantOfMemoryLeavesNothingOfTheConnect) {
         ASSERT_TRUE(seen.listening);
         ASSERT_GT(seen.allocations, failing) << "the allocation to refuse was not asked for";
         EXPECT_EQ(seen.completions, 0);
-        if (a_line_is_an_allocation && !seen.threw) { // a line's: the connect is under way as if it had been written
-            EXPECT_EQ(seen.added, whole.added);
-            EXPECT_EQ(seen.added_later, whole.added_later);
-            EXPECT_EQ(seen.owners, whole.owners);
-            continue;
-        }
+        if constexpr (a_line_is_an_allocation)
+            if (!seen.threw) { // a line's: the connect is under way as if it had been written
+                EXPECT_EQ(seen.added, whole.added);
+                EXPECT_EQ(seen.added_later, whole.added_later);
+                EXPECT_EQ(seen.owners, whole.owners);
+                continue;
+            }
         ++thrown;
         EXPECT_TRUE(seen.threw);
         EXPECT_EQ(seen.allocations, failing + 1) << "nothing is allocated after the one that failed";
@@ -745,8 +746,9 @@ TEST(ConnectorAlloc, AStarttlsUpgradeIsAgreedOnceWhicheverAllocationIsRefused) {
         const upgrade_outcome seen = upgrade_with_a_failing_allocation(failing);
         ASSERT_GT(seen.allocations, failing) << "the allocation to refuse was not asked for";
         EXPECT_EQ(seen.asked, 1);
-        if (a_line_is_an_allocation && seen.answer.completions == 0) // a line's: the handshake is under way
-            continue;
+        if constexpr (a_line_is_an_allocation)
+            if (seen.answer.completions == 0) // a line's: the handshake is under way
+                continue;
         EXPECT_EQ(seen.answer.completions, 1);
         EXPECT_FALSE(seen.answer.open);
         EXPECT_TRUE(seen.answer.typed) << "its record says why";

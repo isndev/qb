@@ -1621,7 +1621,7 @@ Actor::registerIndex() noexcept {
     // with that initialiser. Once initialised it holds the id: one plain load, what its readers always paid. Until
     // then -- from another global's initialiser -- and for good after a refused registration it is 0: then a slot,
     // filled under the registry mutex, which refuses a first registration while a core is alive (Huly QB-1007).
-    if (const ServiceId sid = ServiceActor<Tag>::ServiceIndex; sid != 0) [[likely]]
+    if (ServiceId sid = ServiceActor<Tag>::ServiceIndex; sid != 0) [[likely]] // no `const`: cl 19.44 warns of a pinned id's test (C4127)
         return sid;
     static std::atomic<ServiceId> slot{0};
     if (const ServiceId sid = slot.load(std::memory_order_acquire); sid != 0)
