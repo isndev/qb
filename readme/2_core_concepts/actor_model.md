@@ -130,6 +130,8 @@ stateDiagram-v2
     Initializing --> Activating: co_await suspends
     Initializing --> Active: co_return true
     Activating --> Active: resumed, co_return true
+    Activating --> Destroyed: co_return false / throw / deadline
+    Activating --> Killing: kill()
     Initializing --> Destroyed: co_return false / throw
     Active --> Killing: kill()
     Killing --> Destroyed: ~Actor()
@@ -200,11 +202,11 @@ That guarantee covers an actor's *own* state only. It does not extend to memory 
 
 ## Pitfalls
 
-- **Do not block in a handler.** Event handlers and `qb::ICallback::on(qb::LoopEvent const&)` implementations run on the `VirtualCore` thread and must never block. A long computation, a synchronous file read, or a wait on an external lock freezes the entire core, stalling *every* actor assigned to it. Offload long work to a spawned coroutine (`spawn`) or a dedicated worker actor; `qb::io::async::defer` moves it off the current handler frame but keeps it on the same core's turn, and `qb::io::async::callback` **without** a delay does not move it at all — it runs inline. See [Asynchronous I/O](./async_io.md).
+- **Do not block in a handler.** Event handlers and `qb::ICallback::on(qb::LoopEvent const&)` implementations run on the `VirtualCore` thread and must never block. A long computation, a synchronous file read, or a wait on an external lock freezes the entire core, stalling *every* actor assigned to it. A coroutine started with `spawn` runs on that same thread. In the coroutine, use `co_await ctx.offload(fn, copied_values...)` to run blocking work on the pool. You can also give the work to an actor on a dedicated core. A delay-free `qb::io::async::callback` runs inline. `qb::io::async::defer` keeps the work on this core.
 - **`kill()` stops future handler dispatch before destruction.** The current handler finishes, queued event storage may still be drained and disposed without invoking the actor, and the destructor runs later. Do not assume the actor object is gone the instant `kill()` returns.
 - **Sharing external state is your responsibility.** The lock-free guarantee applies only to an actor's private members. If an actor must touch a global, a static, or a non-thread-safe third-party library, you must serialize that access yourself — typically by funneling all access through one dedicated "manager" actor so the actor model serializes it for you.
 - **Direct calls on referenced actors bypass the mailbox.** `addRefActor<T>()` returns a phase-aware `qb::ActorHandle<T>`; calling `handle->method()` skips the child's event queue and its one-event-at-a-time guarantee. Only call through the handle when `handle.ready()` (the child is active) — `get()` returns `nullptr` while it is Activating or after it died; `operator->` asserts in debug when unavailable (`Actor.h:2660-2665`). Prefer sending events to `handle.id()` after checking `handle.valid()`; they are stashed while Activating. See [qb-core: the Actor API](../4_qb_core/actor.md).
-- **`send()` requires a trivially destructible event.** The unordered `send<Event>()` path requires the event type to be trivially destructible and does not guarantee delivery order; prefer the ordered `push<Event>()` for almost all cases. Ordering and delivery semantics are detailed in [The event system](./event_system.md).
+- **Prefer `push()` for ordered delivery.** `send()` is unordered. Prefer trivially destructible events for it. The compiler requires trivial destruction for every `qb::EventQOS0` subclass, even with `push()`. See [The event system](./event_system.md).
 
 ## See also
 

@@ -64,7 +64,7 @@ keys, a group of connections — rather than by actor count. (Measured in the qb
 The idle latency of a core is a `qb::duration` (`std::chrono::nanoseconds`; see [the time vocabulary](../7_reference/api_overview.md)). It controls what a `VirtualCore` does when its event loop finds no work.
 
 - `setLatency(qb::duration::zero())` — the default — puts the core in busy-spin low-latency mode: the loop never blocks and the thread holds its CPU at 100% to react with minimal delay (`src/qb/core/Main.h:301-302`).
-- `setLatency(d)` with `d > 0` lets the core park for up to `d` when idle, a second at most per park since 3.4 (Huly QB-1227: `Main::stop()` wakes no parked core, so it lands within that second; less when a timed request's deadline is nearer: the deadline bounds the park) — inside its io loop when it owns active qb-io watchers, so io readiness and io timers still wake it at poll latency, on a `std::condition_variable` when it owns none (`src/qb/core/Main.h:303-318`, mailbox `wait()` at `src/qb/core/Main.h:557-567`, `wait(listener &)` at `src/qb/core/Main.h:608-623`). A peer enqueuing an event calls `notify()` to wake it either way. This trades worst-case wake-up latency for lower CPU — and the wait is only as fine as the platform's: an idle core asked for 100 µs wakes every ~1.4–1.5 ms on Windows through either park (both waits take whole milliseconds there, and the kernel coalesces on top; `setLatency(1us)` and `setLatency(1ms)` sleep the same) and every ~163 µs on Linux 5.11 or newer (the 50 µs timer slack plus a pass, the loop park through `epoll_pwait2`). The figures and the probe are in the [performance tuning guide](../6_guides/performance_tuning.md#event-loop-idle-latency).
+- `setLatency(d)` with `d > 0` lets the core park for up to `d` when idle, a second at most per park since 3.4 (Huly QB-1227: `Main::stop()` wakes no parked core, so it lands within that second; less when a timed request's deadline is nearer: the deadline bounds the park) — inside its io loop when it owns active qb-io watchers, so io readiness and io timers still wake it at poll latency, on a `std::condition_variable` when it owns none (`src/qb/core/Main.h:303-318`, mailbox `wait()` at `src/qb/core/Main.h:557-567`, `wait(listener &)` at `src/qb/core/Main.h:608-623`). A peer enqueuing an event calls `notify()` to wake it either way. This trades worst-case wake-up latency for lower CPU — and the wait is only as fine as the platform's: an idle core asked for 100 µs wakes every ~1.4–1.5 ms on Windows through either park (both waits take whole milliseconds there, and the kernel coalesces on top; `setLatency(1us)` and `setLatency(1ms)` sleep the same) and every ~163 µs on Linux 5.11 or newer (the 50 µs timer slack plus a pass, the loop park through `epoll_pwait2`). On macOS, a background process can wait longer on the mailbox. See the [performance tuning guide](../6_guides/performance_tuning.md#event-loop-idle-latency).
 - `setIdleSpin(f)` — default `kDefaultIdleSpin`, 50 µs (`src/qb/core/Main.h:421`) — is how long such a core keeps polling after its last activity before it takes that park (`src/qb/core/Main.h:335`). Meaningless at latency zero. Read it as a **policy**: a core that really sleeps pays what the OS charges to wake it — ~10.6 µs on Windows, ~25 µs under WSL2's hypervisor, a few µs on native Linux, for qb as for every framework (measured in the qb-vs-others benchmark, TUNING guide §8.2) — and the floor decides how long the core keeps polling before it takes that sleep, so that a gap shorter than the floor never pays the wake and a longer one pays it once. Raise it to trade idle CPU for wake latency, lower it to trade the other way.
 
 ```mermaid
@@ -75,7 +75,7 @@ flowchart TB
     L -- "yes · default" --> Loop
     L -- "no · d > 0" --> S{"idle for setIdleSpin yet?"}
     S -- "no · keep polling" --> Loop
-    S -- yes --> Park["park on condition_variable up to d<br/>peer notify() wakes it"] --> Loop
+    S -- yes --> Park["park up to d: inside the io loop when it has work,<br/>else on the mailbox's condition_variable<br/>peer notify() wakes it"] --> Loop
 ```
 
 The loop does not park the instant it goes idle. The first pass that moved no event and left nothing in the core's own pipe stamps `_idle_since`; the core keeps polling the lock-free fast path until `setIdleSpin` has elapsed since that stamp, and only then parks — `_mail_box.wait(loop)` inside its io loop when that loop has work, `_mail_box.wait()` on the mailbox condition variable otherwise (`src/qb/core/VirtualCore.cpp:1196-1222`). The floor is time, not an event count: a request/response exchange whose reply lands a few hundred nanoseconds after the request left stays on the polling path instead of paying an OS park and wake on every hop, and a genuinely idle core still parks within ~50 µs. When latency is zero the core never parks, but its idle pass still makes the same ordered read of the CPU counter (`lfence; rdtsc`, one per idle pass): measured on i9-12900K, that serialized read is what paces the idle poll of the peer rings — an unpaced idle pass made the cross-core spin exchange 25 % slower (the loop-clock pass of qb-vs-others), and since 3.3 the cadence is explicit, independent of what else the pass does (Huly QB-251). The park itself is race-free: `wait()` publishes a `_parked` flag, fences, re-checks the ring and waits on a predicate, while `notify()` fences after the enqueue and takes the mutex before it signals — the two fences forbid the enqueue-between-drain-and-wait window that the 3.0 form slept through (`src/qb/core/Main.h:557-567`, `src/qb/core/Main.h:666-700`). [The engine](../4_qb_core/engine.md) has the measured account.
@@ -145,7 +145,7 @@ int main() {
 }
 ```
 
-To lower CPU on cores that tolerate a small wake-up delay, set a non-zero latency on those cores while keeping the hot core at zero. `Main::setLatency` overwrites the latency of *every* registered core, so call it first to set a fleet-wide default, then override the cores that need a different value:
+To lower CPU on cores that tolerate a small wake-up delay, set a non-zero latency on those cores while keeping the hot core at zero. `Main::setLatency` overwrites the latency of *every* registered core, including any per-core settings. Add the actors first. Set the common latency next, then override individual cores.
 
 ```cpp
 // src: examples/07-applications/01-taskmanager/src/main.cpp (adapted/illustrative latency topology)
@@ -154,7 +154,8 @@ To lower CPU on cores that tolerate a small wake-up delay, set a non-zero latenc
 
 using namespace qb::time_literals; // std::chrono suffixes (ms, us) re-exported into qb
 
-engine.setLatency(1ms);                          // fleet-wide default: park up to 1 ms
+// after the last addActor(): only the cores registered so far are set
+engine.setLatency(1ms);                          // every registered core: park up to 1 ms
 engine.core(0).setLatency(qb::duration::zero()); // hot loop, 100% CPU on core 0
 engine.core(1).setLatency(200us);                // park up to 200 us when idle
 ```

@@ -62,7 +62,7 @@ struct LogLine : qb::Event {
 
 // 4. Heap-owned text. NOTE: a by-value std::string is NOT safe in an event -- a short one
 //    points into its own inline buffer on libstdc++, and the runtime memcpy-relocates events
-//    (pipe growth, reply/forward, every cross-core hop -- same core is no exception).
+//    (reply/forward on any core, and every cross-core hop).
 //    Box it (or use qb::string<N> above) so only a heap pointer travels.
 struct UserCommand : qb::Event {
     std::shared_ptr<std::string> input;
@@ -82,9 +82,9 @@ Guidance for payload data:
 
 - **Small POD-like data:** direct members are the right choice.
 - **`qb::string<N>`:** use when a string has a known, modest maximum length. It avoids heap allocation and stays trivially destructible, so it is usable with `send()` as well as `push()`.
-- **`std::vector` and smart pointers:** valid with `push()`. The framework calls the event's destructor after delivery, so these members are cleaned up correctly. They are **not** permitted with `send()`.
+- **`std::vector` and smart pointers:** an ordinary event can own these with either `push()` or `send()`. The framework disposes of the payload once. A droppable `qb::EventQOS0` event must be trivially destructible.
 - **Any other standard container, and `std::function`:** hold it through a `std::shared_ptr` or a `std::unique_ptr`. Each of them is tied to its own address in one standard library or another, and an event changes address. ([Which ones, and where](../4_qb_core/messaging.md#payloads-must-be-trivially-relocatable-not-merely-copyable).)
-- **A by-value `std::string` is NOT valid in an event, on any path.** The runtime relocates events with raw `memcpy`: the bytes are copied to a new address and the source is abandoned without a destructor running there, so a member holding a pointer into its own storage dangles after the move. This is not a cross-core-only concern: the source pipe `memcpy`s everything it already holds when it grows, and `reply`/`forward` byte-recycle the event — both apply to a same-core `push`. A *short* `std::string` is exactly the offending shape on libstdc++ (small-string buffer referenced by an internal pointer): the receiver reads reused memory and its destructor frees a non-heap address. libc++ recomputes `data()` from `this`, so this corrupts on Linux while passing every macOS test. Use `qb::string<N>`, or box the string in a `std::shared_ptr`. ([Full rule, and what the debug-build check does and does not cover](../4_qb_core/messaging.md#payloads-must-be-trivially-relocatable-not-merely-copyable).)
+- **A by-value `std::string` is NOT valid in an event, on any path.** The runtime relocates events with raw `memcpy`: the bytes are copied to a new address and the source is abandoned without a destructor running there, so a member holding a pointer into its own storage dangles after the move. The pipe grows by linking segments. A cross-core hop copies the bytes twice. Even on one core, `reply` and `forward` copy the event. A *short* `std::string` is exactly the offending shape on libstdc++ (small-string buffer referenced by an internal pointer): the receiver reads reused memory and its destructor frees a non-heap address. libc++ recomputes `data()` from `this`, so this corrupts on Linux while passing every macOS test. Use `qb::string<N>`, or box the string in a `std::shared_ptr`. ([Full rule, and what the debug-build check does and does not cover](../4_qb_core/messaging.md#payloads-must-be-trivially-relocatable-not-merely-copyable).)
 - **Large or shared payloads:** wrap them in a `std::shared_ptr` so that crossing cores copies only the pointer, not the bytes.
 
 ### System and quality-of-service variants
@@ -94,7 +94,7 @@ Guidance for payload data:
 - `qb::KillEvent` — requests an actor to terminate. The default `qb::Actor::on(const KillEvent&)` calls `kill()`.
 - `qb::SignalEvent` — delivers an OS signal number to an actor.
 - `qb::PingEvent` / `qb::RequireEvent` — drive actor discovery via `require<T>()`; see [the actor model](./actor_model.md).
-- `qb::EventQOS0` — a distinct base whose constructor sets QoS to `0`, the lowest priority; `EventQOS2` and `EventQOS1` are aliases of `Event` itself (priority is held in the header).
+- `qb::EventQOS0` sets QoS to `0`. The flush can drop this event if the peer’s mailbox is full. QoS controls drops. It does not change FIFO drain order. `EventQOS2` and `EventQOS1` are aliases of `Event`.
 - `qb::ServiceEvent` — a base for service-to-service messages that can be bounced back to a forwarding address through its `received()` helper.
 
 ## Sending events
@@ -116,10 +116,10 @@ _Event &push(ActorId const &dest, _Args &&...args) const noexcept;
 ```cpp
 // src: derived from qb/src/qb/core/Actor.h (push, mutable-reference idiom)
 auto &evt = push<UpdateValue>(target_id, /*key=*/7, /*value=*/0.0);
-evt.value = 42.5;              // OK — nothing queued in between
+evt.value = 42.5;              // OK
 
-push<Other>(target_id);        // `evt` is dead from here on
-// evt.value = 1.0;            // UB: may write into `Other`, silently
+push<Other>(target_id);        // `evt` is still valid: the pipe never moves an event
+evt.value = 1.0;               // OK until this handler returns -- not after a co_await, never in a member
 ```
 
 **Ordering guarantee.** Events sent with `push` from one source actor to one destination actor are delivered in the order they were pushed (FIFO per source→destination pipe). This is a *pairwise* guarantee: it says nothing about the relative order of events arriving at one actor from *different* sources, nor about events sent to *different* destinations.
@@ -134,7 +134,7 @@ to(target_id)
     .push<LogLine>("done");
 ```
 
-### `send` — unordered, for trivially destructible events
+### `send` — unordered delivery
 
 ```cpp
 template <typename _Event, typename... _Args>
@@ -143,7 +143,7 @@ void send(ActorId const &dest, _Args &&...args) const noexcept;
 
 `send<E>(dest, args...)` is a fire-and-forget variant. It returns nothing and makes **no ordering guarantee** (even between two sends from the same source to the same destination). `E` **should be trivially destructible**, and *must* be when it derives from `qb::EventQOS0` — the one class of event the engine is allowed to **drop** when a peer's mailbox is full, discarding it without running its destructor, which is where a heap-backed member would leak. That case is a compile error at every enqueue sink; for a plain `qb::Event` subclass the framework disposes the payload exactly once on every delivery path, so a `std::vector` member is legitimate though still worth avoiding in a fire-and-forget message. Use `qb::string<N>` or plain data members where you can. Prefer `push` unless ordering genuinely does not matter for the message.
 
-The trivially-destructible requirement is a usage contract documented on `Actor::send` (`qb/src/qb/core/Actor.h`). It is enforced at compile time only for events that derive from `qb::EventQOS0`, through a `static_assert` in `qb::detail::routing_safe_type_id` (`qb/src/qb/core/Event.h`) — the one function every enqueue sink calls, so all four spellings are covered. A plain `qb::Event` subclass with a non-trivial member still compiles, and is disposed correctly on every delivery path; the constraint that remains yours to honor is trivial *relocatability*.
+The check lives in `qb::detail::routing_safe_type_id` (`qb/src/qb/core/Event.h`). Every event must also survive byte relocation.
 
 ### `broadcast` — every actor on every core
 
@@ -187,8 +187,8 @@ void on(WorkForward &event) {    // non-const reference is required
 Three constraints follow from the implementation:
 
 1. **Broadcast events cannot be replied to or forwarded.** If `event.getDestination()` is a broadcast id, `reply`/`forward` log a warning and drop the call (`qb/src/qb/core/Actor.cpp`).
-2. **Both route through the unordered `send` path,** not `push`. A replied or forwarded event therefore carries no ordering guarantee relative to events you `push` to the same destination — cross-core it arrives *before* them. `push_reply(event)` and `push_forward(dest, event)` are the same answers through `push`: FIFO with everything you pushed to that destination, delivered at the end of the pass.
-3. **Both byte-copy the existing event** (`qb::VirtualCore::send(Event const&)` relocates it with `qb::detail::event_wire::copy` into a pipe, or raw into the peer core's mailbox — on the same core as much as across cores), so they carry the same trivially-destructible expectation as `send`, and the relocation rule applies to them unconditionally. Reply or forward events whose members are plain data or `qb::string<N>`; copy a heap-backed payload out and `push` a fresh event instead.
+2. **Ordering.** Across cores, `reply` and `forward` try the ring immediately. They can overtake earlier pushes. If the ring is full, the answer joins the pipe. Use `push_reply(event)` or `push_forward(dest, event)` to keep FIFO order with earlier pushes to that destination. For a cross-core answer queued during the drain, the first flush attempt comes on the next pass.
+3. **Both relocate the event by copying bytes.** This applies even on the same core. The event keeps its QoS, so only a `qb::EventQOS0` payload must be trivially destructible.
 
 ### How the five primitives compare
 
@@ -196,12 +196,12 @@ Three constraints follow from the implementation:
 | --- | --- | --- | --- | --- |
 | `push<E>(dest, …)` | FIFO per source→dest | any `qb::Event` subclass | one actor | `E&` (valid until the handler returns) |
 | `to(dest).push<E>(…)` | FIFO per source→dest | any `qb::Event` subclass | one actor | `EventBuilder&` |
-| `send<E>(dest, …)` | none | trivially destructible | one actor | `void` |
-| `broadcast<E>(…)` | none | trivially destructible (uses `send` path) | all actors, all cores | `void` |
-| `reply(event)` / `forward(dest, event)` | none (uses `send` path) | non-broadcast received event; trivially destructible | source / `dest` | `void` |
+| `send<E>(dest, …)` | none | trivial destruction for QoS 0 | one actor | `void` |
+| `broadcast<E>(…)` | none | trivial destruction for QoS 0 | all actors, all cores | `void` |
+| `reply(event)` / `forward(dest, event)` | none (uses `send` path) | non-broadcast received event | source / `dest` | `void` |
 | `push_reply(event)` / `push_forward(dest, event)` | FIFO with this actor's pushes to the destination (uses `push` path) | non-broadcast received event | source / `dest` | `void` |
 
-The "trivially destructible" rows are a usage contract, not a statement about delivery: an event that *is* delivered has its destructor run exactly once by the receiving core, whichever primitive queued it. What the contract protects is the **drop** path — a `qb::EventQOS0` event discarded on a full peer mailbox is never disposed, and a heap-owning member then leaks. It is compiler-enforced only for events deriving from `qb::EventQOS0`; for a plain `qb::Event` subclass the requirement is yours to honor. Reach for `push` for heap-backed payloads such as a `std::vector`. Independently of all this, a by-value `std::string` is invalid in *any* event on *any* path — see the relocation rule under [Defining your own events](#defining-your-own-events).
+All rows follow the same rules. The flush can drop a `qb::EventQOS0` event without calling a destructor. The compiler rejects such events with non-trivial destructors. Ordinary events can own a `std::vector` or smart pointer. Keep a by-value `std::string` out of every event because it can point into itself.
 
 ## Receiving events
 
@@ -271,15 +271,15 @@ sequenceDiagram
     participant M as Receiver VirtualCore<br/>(lock-free MPSC mailbox)
     participant B as Receiver actor
     A->>P: push / send / broadcast / reply / forward
-    Note over P: buffered, then flushed at the<br/>end of the core's loop iteration
-    P->>M: cross-core: MPSC enqueue<br/>(same core: direct hand-off)
+    Note over P: Handler push waits for the next flush.<br/>send / broadcast / reply / forward try the remote ring<br/>at once and queue locally if it is full.
+    P->>M: cross-core MPSC enqueue<br/>(same core stays in the local pipe)
     M->>B: dequeue · dispatch by type id + destination id
     Note over B: on(const E&) runs to completion<br/>before B's next event begins
 ```
 
 ## Pitfalls
 
-- **Using `send` with a non-trivially-destructible event.** Delivery itself is safe: the receiving core destroys the event exactly once, on every placement path. The contract exists for the **drop** path — a `qb::EventQOS0` event discarded on a full peer mailbox is never disposed, so a `std::vector` or smart-pointer member leaks there. For a plain `qb::Event` subclass this is a documented contract, not a compile error, so the mistake is silent — use `push` for those events.
+- **Putting a heap owner in a `qb::EventQOS0` event.** Use an ordinary `qb::Event` when a member needs destruction. Prefer `push` when order matters.
 - **Relying on cross-source ordering.** `push` orders events only per source→destination pipe. Events from two different senders to one actor have no defined relative order; do not assume one.
 - **Assuming `reply`/`forward` preserve order with `push`.** They route through the unordered `send` path. If a response must follow earlier pushed events in order, use `push_reply` / `push_forward` — the same answers through `push`.
 - **Replying to or forwarding a broadcast event.** The call is logged and dropped. Construct and send a fresh event to a concrete destination instead.

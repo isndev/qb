@@ -62,7 +62,7 @@ Delivery ordering between two specific actors depends on which send primitive yo
 | Primitive | Ordering | Event constraint | Failure mode |
 |---|---|---|---|
 | `push<Event>(dest, …)` | FIFO from the same source to the same destination, including cross-core | any event (supports non-trivially-destructible members) | `noexcept`; throw across the boundary calls `std::terminate()` |
-| `send<Event>(dest, …)` | none, even same-core same-destination | must be trivially destructible | `noexcept`; throw across the boundary calls `std::terminate()` |
+| `send<Event>(dest, …)` | none, even same-core same-destination | should be trivially destructible (compile error only for a `qb::EventQOS0`-derived event) | `noexcept`; throw across the boundary calls `std::terminate()` |
 
 `push()` is the primary, recommended primitive. Events pushed from a given source actor to a given destination actor are processed in the order they were pushed, even when the two actors live on different cores. (`src/qb/core/Actor.h:1087-1089`)
 The per-destination pipe preserves that FIFO order across the core boundary. (`src/qb/core/Pipe.h:141-143`)
@@ -116,6 +116,9 @@ public:
     qb::io::async::task<bool> onInit() final {
         for (int i = 0; i < 9; ++i)
             push<WorkEvent>(_workers[i % _workers.size()], i); // cross-core, ordered per worker
+        for (const auto worker : _workers)
+            push<qb::KillEvent>(worker);                       // after the work, on the same ordered pipe
+        kill();
         co_return true;
     }
 };

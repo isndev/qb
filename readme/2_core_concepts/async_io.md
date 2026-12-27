@@ -48,7 +48,7 @@ flowchart TB
         direction LR
         B1["process actor events<br/>one on() at a time"] --- B2["libev polls ready<br/>I/O · timers · signals"] --- B3["dispatch watchers →<br/>on(SpecificEvent&)<br/>(skipped if !is_alive())"]
     end
-    B --> C{"stop requested or<br/>no active watchers?"}
+    B --> C{"last actor gone?"}
     C -- no --> B
     C -- yes --> D["loop exits · teardown"]
 ```
@@ -178,7 +178,7 @@ while (!fired)
     qb::io::async::run(EVRUN_ONCE); // under qb-core the VirtualCore pumps this for you
 ```
 
-> **Inside an actor.** Prefer having the callback send an event back to the actor rather than mutating actor state directly, and guard against the actor having been destroyed before a *delayed* callback fires. Because the no-delay overload runs synchronously, the actor is necessarily still alive at that point; the lifetime concern applies only to the delayed overload. See [Actors and asynchronous I/O](../5_core_io_integration/README.md) for the actor-side patterns.
+> **Inside an actor.** Prefer having the callback send an event back to the actor rather than mutating actor state directly, and never schedule a *delayed* callback that captures the actor: it may fire after the actor is gone, and no guard inside it helps. Use `spawn` with `co_await ctx.sleep(d)`, or a `scoped_callback` held as a member. Because the no-delay overload runs synchronously, the actor is necessarily still alive at that point; the lifetime concern applies only to the delayed overload. See [Actors and asynchronous I/O](../5_core_io_integration/README.md) for the actor-side patterns.
 
 For a cancellable, caller-owned timer that does not self-delete, use `qb::io::async::scoped_callback`, which returns a `std::unique_ptr` to a `ScopedTimeout`; destroying or calling `cancel()` on it stops a pending callback. This is documented with the timer family in [qb-io: the asynchronous system](../3_qb_io/async_system.md).
 
