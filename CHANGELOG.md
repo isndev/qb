@@ -676,6 +676,12 @@ policy.
   registration allocates its place. A registry copied carries its sessions and its cap, not the index. `io_handler` is
   64 bytes larger (136 bytes against 72, Linux x86-64).
 
+- **The end of a `tcp::server` with at most one session costs more than in 3.3.0 (Huly QB-1396).** 382 instructions
+  against 375 with no session, 1 549 against 1 546 with one, fewer from two on (g++ 14, x86-64; clang 19 below at every
+  size): the end looks for the sessions it registered, the broadcasts' index, the acceptor's rest and a handler ending
+  the server. A broadcast to one session costs 107 to 113 by the slot of its id, as in 3.3.0, and an empty
+  `async::run(EVRUN_NOWAIT)` 55 against 58.
+
 - **A uuid's hash reads its 16 bytes (Huly QB-1284).** `std::hash<qb::uuid>` builds no text and allocates nothing, and
   is `noexcept`: each half of the id goes through MurmurHash3's 64-bit finalizer, the high one before it meets the low
   one, so that ids which differ in one byte, in one half, in both alike, or which count upwards spread over the slots of
@@ -1205,12 +1211,26 @@ policy.
 
 - **A handler that closes its object's transport ends the object (Huly QB-1424).** `close()` or `transport().close()`,
   called in a handler of a message, of the connection's other events or of its `with_timeout` timer, ends the object
-  when that handler returns: `on(disconnected)` once, with `user_initiated` unless a `disconnect()` gave another
-  reason, and a session goes back to its server. Nothing more is read or written: the descriptor's number may be
-  another object's by then. On Windows too, that object is served. A closed TLS socket refuses to read and write. An
-  object the handler stopped is told nothing, and one it connected and started again goes on. A transport closed from
+  when that handler returns: `on(disconnected)` once (on each base of an object on two), with `user_initiated`
+  unless a `disconnect()` gave another reason, and a session goes back to its server. Nothing more is read, written or
+  given to a handler, a message that waited behind included: the descriptor's number may be another object's by then.
+  An object the handler stopped is told nothing, and one it connected and started again goes on. A transport closed from
   elsewhere tells its object nothing: call `disconnect()`. `not_ok()` and `clear_protocols()` called outside a handler
   tell `protocol_error` on `io<>` as on `input<>`, and `close_after_deliver()` with nothing queued tells 0.
+
+- **A connect that fails closes the descriptor it opened (Huly QB-1424).** `connect(endpoint)`, its timed form and
+  `n_connect(endpoint)`, of `tcp::socket` and of `tcp::ssl::socket`, open a descriptor when the socket has none. One
+  that is refused, or runs out of time, closes it, as `connect()` over a list does between two addresses: `is_open()` is
+  false and the last error is the connect's. A descriptor that was open before the call is kept, and so is that of a
+  connect under way.
+
+- **`tcp::ssl::socket::close()` takes the session off the descriptor (Huly QB-1424).** The `SSL` object kept the number
+  of the closed descriptor. `close()`, now a member of the TLS socket, takes it off before the descriptor goes: a
+  `read()` or a `write()` made afterwards, or after a next connect that is refused, reaches no descriptor and fails with
+  `EBADF` (`WSAENOTSOCK` on Windows), whoever has the number by then. What the session knows, its peer's certificate or
+  its cipher, is still answered. The BIOs a program gave the `SSL` object are left as they are, unless they speak
+  through that descriptor: a pair in memory serves a socket that never had a descriptor, or has closed it. A class
+  derived from the TLS socket that closes with `tcp::socket::close()` calls `tcp::ssl::socket::close()` instead.
 
 - **A JSON datagram that cannot be decoded is dropped, and the UDP object goes on (Huly QB-1423).**
   `qb::protocol::json` and `json_packed` refuse a message that is framed and does not decode. On a datagram transport
@@ -1295,18 +1315,23 @@ policy.
   `on(StreamSession&)` that throws: reset with code `1`, remembered as ended, and the bytes received for it given back
   to the peer's credit. What still comes for the stream makes no second session, and the rest of the batch is
   delivered. `registerSession()` and `open_*_stream_session()` return `nullptr`, and the stream an `open_*()` call
-  opened is reset. At the start of a stream nothing is reset: its first data tries again. The exception is logged and
-  contained there. A session whose constructor ends its stream, its connection or its endpoint is not kept either:
-  nothing would tell it its end.
+  opened is reset, unless it closed already. At the start of a stream nothing is reset: its first data tries again. The
+  exception is logged and contained there. A session whose constructor ends its stream, its connection or its endpoint
+  is not kept either: nothing would tell it its end.
 
 - **A client whose TLS handshake a server refuses can read why, whatever it was sending (Huly QB-1414).** The server
-  writes its alert, then shuts its sending side alone and drops what the client had sent. An io object gives the
-  descriptor to its loop, as for a connection it ends itself: the loop closes it at the client's EOF, at the end of
-  `linger()` (2 s by default) or past about 16 MiB, and a `linger()` of zero closes at once. The session is released at
-  once. A refused client that stays connected holds a descriptor until then, and counts among the 64 closing sockets of
-  the loop. A socket that you drive yourself waits for nothing: `close()` it after the failed `connected()` or
-  `handshake_status()`. The connection was reset when the client had more to send, and on Windows the alert was lost
-  with it.
+  writes its alert, then shuts its sending side alone and drops what the client sent. An io object gives the
+  descriptor to its loop, which closes it at the client's EOF, at the end of `linger()` (2 s by default) or past about
+  16 MiB; a `linger()` of zero closes at once. The session is released at once. Until then a refused client that stays
+  connected counts among the 64 closing sockets of the loop. A socket you drive yourself waits for nothing:
+  `close()` it after the failed `connected()` or `handshake_status()`. The connection was reset when the client had more
+  to send, on Windows without the alert. A socket the system refuses to make non-blocking is neither read nor
+  written: an io object started on it ends with that error.
+
+- **On Windows, `udp::socket::try_read()` and `read_timeout()` on a blocking socket leave the error of the read as the last
+  error (Huly QB-1414).** It was 0 once the socket was blocking again, and a `try_read()` that found no datagram looked like
+  one that failed. The documentation now says what `try_read()` answers, as in 3.3.0: -1 with a would-block when no
+  datagram is there, 0 for a datagram of no octet.
 
 - **A server can read why its client refused it, and either side why the other ended an established connection (Huly
   QB-1426).** A client that refuses the server's certificate, and a side that finds a TLS error after the handshake,
@@ -1336,10 +1361,16 @@ policy.
   on with what is queued behind it the next time.
 
 - **An event wider than 65 535 buckets no longer corrupts its pipe (Huly QB-1387).** `Pipe::allocated_push` kept the low
-  16 bits of such a width (4 MiB and more). At 65 536 buckets the event was neither delivered nor destroyed, and what was
-  queued behind it for another core was lost. Beyond, its payload was taken for events. Now it is delivered on its own
-  core. To another core it is an `oversize` dead letter, and what follows it arrives. `getSize()` returns 0 for it: carry
-  the payload's length in a member. 3.3.0 has the defect.
+  16 bits of such a width (4 MiB and more). At 65 536 buckets the event was neither delivered nor destroyed, and what
+  followed it to another core was lost. Beyond, its payload was taken for events. Now its own core delivers it. Towards
+  another running core it is an `oversize` dead letter, and what follows it arrives; a core that has stopped gets
+  neither (`peer_stopped`). `getSize()` returns 0 for it: carry the payload's length in a member. 3.3.0 has the defect.
+
+- **A core that a handler's exception stops no longer reads the events it has destroyed (Huly QB-1387).** It walked its
+  whole batch again to destroy what was left of it. Behind an event whose destructor had overwritten the header, as a
+  type that wipes itself does, nothing more was destroyed. A tail too long for `allocated_push` to count is now fatal,
+  as refused memory is: the length wrapped, and the event came without its tail. `sends_blocked` no longer counts a
+  `send` or `forward` of an event too wide for any mailbox.
 
 - **A session leaves its registry when its server's own `disconnected()` throws (3.4, Huly QB-1352).** A server that
   overrides `disconnected(uuid)` runs its code, then calls the registry's, which removes the session. When that code
@@ -1801,7 +1832,8 @@ policy.
   runs may end it: a handler, a hook, a session's constructor or destructor. When a constructor does,
   `registerSession()` returns `nullptr` and leaves the socket you gave it open: close it. A session's destructor that
   runs at its server's end, or in `clear_sessions()`, does not find the sessions that go with it. On Linux x86-64 a
-  session on `tcp::client<Server>` is 40 bytes larger, a `tcp::server` 80.
+  session on `tcp::client<Server>` is 40 bytes larger (296 against 256) and a `tcp::server` 96 (280 against 184); with
+  MSVC they are 40 (304 against 264) and 104 (312 against 208).
 
 - **A connect that has ended leaves no timer on the loop (Huly QB-1284).** In 3.3.0 `async::tcp::connect()` with a
   timeout armed its deadline, and over several addresses an attempt's share of it, on timers nothing stopped: a connect
@@ -1929,10 +1961,11 @@ policy.
   connection id, then its own (connection 0). A handler that listens again under those closes replaces the endpoint's
   own. What was queued to write is dropped.
 
-- **A QUIC endpoint's `close()` closes only the backend it was called on (Huly QB-1398).** Called from a handler of a
-  read, `close()` first writes what that read left to write, and a handler run by that write may call `set_backend()`.
-  The backend is now read again after the write: one withdrawn there is not called, one put in its place, which no
-  start returned on, is not closed, and a transport that failed there has its close told once.
+- **A QUIC endpoint's `close()` and `close_connection()` close only the backend they were called on (Huly QB-1398).**
+  Called from a handler of a read, each first writes what that read left to write, and a handler run by that write may
+  call `set_backend()`, or start the endpoint again under a `close_connection()`. The backend is now read again after
+  the write: one withdrawn there is not called, one put in its place is not closed, nor is a connection of it, and a
+  transport that failed there has its close told once.
 
 - **The DATAGRAMs a QUIC connection received and no drain takes are bounded (Huly QB-1400).** A server refused the
   memory to list a peer keeps its events and takes no other from its backend until it can. The DATAGRAMs that its
@@ -2063,7 +2096,9 @@ policy.
   (new, 65527) or the room under `max_read_buffer_size()`, and the report of an earlier send. `write()` drops a datagram
   refused for its size, destination or network. Both answer `qb::io::ErrDatagramDropped` (new, -3): the socket goes on.
   `ErrBufferLimitExceeded` is left to a buffer past its cap. On macOS the limit is the send buffer, 9216 over IP:
-  `udp::socket::set_buffer_size(n)` raises it. `dropped_reads()` and `dropped_writes()` (new) count them.
+  `udp::socket::set_buffer_size(n)` raises it. `dropped_reads()` and `dropped_writes()` (new) count them. A UDP object
+  is 280 bytes larger than in 3.3.0 on Linux x86-64 (760 against 480) and 144 with MSVC (632 against 488), once per
+  socket: mostly two addresses, the source a read names and, on POSIX, the peer of a connected AF_UNIX socket.
 
   A failure of the socket still ends the object. An error the loop reports for a watcher it stopped now ends any async
   io object. In a class built on `transport::udp` or `udp::socket`, write `::name` for a function a new member hides.
@@ -2283,11 +2318,11 @@ policy.
 - **A QUIC endpoint's calls reach the backend that your program started, and none that nobody started (Huly
   QB-1389).** This concerns a backend that you give with the constructor or `set_backend()`. One that you started, before
   or after, receives the endpoint's sends, credits, resets, stops, DATAGRAMs, opens and closes, as in 3.3.0. One that
-  nobody started receives none of them: in 3.3.0 a native one then reported the close of a connection that never was.
-  With no started backend, `flush_stream_session()` and `finish_stream_session()` return `false`, and the session keeps
-  its output. `backend::started()` (new) tells the two apart. A backend of your own answers it by overriding
-  `do_started(backend_hook)`; one that does not is reached, as in 3.3.0, until it refuses a start of the endpoint's own.
-  Compile it again, for the extended vtable.
+  nobody started receives none of them. With no started backend, `flush_stream_session()` and
+  `finish_stream_session()` return `false`, and the session keeps its output. `backend::started()` (new) tells the two
+  apart. A backend of your own answers it by overriding `do_started(backend_hook)`; one that does not is reached, as in
+  3.3.0, until it refuses a start of the endpoint's own. Compile it again, for the extended vtable. The `close()` of qb's
+  native backend reports nothing before a start: in 3.3.0 it reported the close of a connection that never was.
 
 - **A native QUIC backend refuses a second start (Huly QB-1283).** This concerns a native backend that you attached,
   with the constructor or `set_backend()`. The endpoint reuses it after `close()`. In 3.3.0 its second `start_client()`

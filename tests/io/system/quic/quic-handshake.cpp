@@ -93,6 +93,9 @@
 #include "../../shared/coroutine_test_support.h"
 #include "../../shared/quic_test_doubles.h"
 #include "../../shared/ssl_fixtures.h"
+#ifdef QB_HAS_QUIC
+#include "../../shared/tls_pump.h"
+#endif
 
 using qb::io::test::CallbackQuicClient;
 using qb::io::test::CallbackQuicServer;
@@ -265,6 +268,42 @@ TEST(QuicHandshakeNativeBackend, RejectsInvalidAlpnBeforeOpeningNativeResources)
     EXPECT_THROW(backend->start_client(local, remote, {}, tls), std::invalid_argument);
     EXPECT_THROW(backend->start_client(local, remote, {""}, tls), std::invalid_argument);
     EXPECT_THROW(backend->start_client(local, remote, {std::string(256, 'x')}, tls), std::invalid_argument);
+}
+
+/**
+ * @test The native backend has no close to tell before a start
+ * @brief Huly QB-1389: its `close()` reports nothing on one that nobody started, or that refused its start; started
+ *        afterwards as a fresh one, its close is told once.
+ */
+TEST(QuicHandshakeNativeBackend, ClosedBeforeAnyStartItTellsNothing) {
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    using kind = qb::io::quic::backend_event::kind;
+    const qb::io::endpoint   local{"127.0.0.1", 0};
+    const qb::io::endpoint   remote{"127.0.0.1", 4433};
+    qb::io::quic::tls_config tls;
+    tls.verify_peer = false;
+    for (const bool server : {false, true})
+        for (const bool refused : {false, true}) {
+            SCOPED_TRACE(std::string{server ? "a server" : "a client"} + (refused ? " whose start was refused" : " nobody started"));
+            auto       backend = qb::io::quic::make_native_backend();
+            const auto start   = [&](qb::io::quic::tls_config const &with, std::vector<std::string> const &alpn) {
+                server ? backend->start_server(local, alpn, with) : backend->start_client(local, remote, alpn, with);
+            };
+            if (refused) {
+                EXPECT_THROW(start(tls, {}), std::invalid_argument);
+            }
+            backend->close(7, "bye");
+            EXPECT_TRUE(backend->drain_events().empty()) << "the close of a connection that never was";
+            EXPECT_FALSE(backend->wants_write());
+
+            auto whole             = tls;
+            whole.certificate_file = ssl_resource_path("cert.pem");
+            whole.private_key_file = ssl_resource_path("key.pem");
+            start(whole, {"h3"});
+            backend->close(7, "bye");
+            const auto events = backend->drain_events();
+            EXPECT_EQ(std::count_if(events.begin(), events.end(), [](auto const &event) { return event.type == kind::connection_closed; }), 1);
+        }
 }
 
 /**
@@ -676,6 +715,62 @@ TEST(QuicHandshakeNativeBackend, DirectBackendsRouteServerChildOperations) {
 }
 
 /**
+ * @test The peer's address has no value until the handshake completes, on both sides
+ * @brief Huly QB-1379: a client knows from its start where it sends, a server from the first packet where a client says it is.
+ *        Neither is an address the peer has proven it receives at: each side tells it from the end of its handshake on.
+ */
+TEST(QuicHandshakeNativeBackend, ThePeersAddressHasNoValueBeforeTheHandshakeCompletes) {
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    const qb::io::endpoint server_endpoint{"127.0.0.1", 4433};
+    const qb::io::endpoint client_endpoint{"127.0.0.1", 54321};
+
+    auto server = qb::io::quic::make_native_backend();
+    auto client = qb::io::quic::make_native_backend();
+    server->configure({});
+    client->configure({});
+    qb::io::quic::tls_config server_tls;
+    server_tls.certificate_file = ssl_resource_path("cert.pem");
+    server_tls.private_key_file = ssl_resource_path("key.pem");
+    server->start_server(server_endpoint, {"h3"}, server_tls);
+    qb::io::quic::tls_config client_tls;
+    client_tls.server_name = "localhost";
+    client_tls.verify_peer = false;
+    client->start_client(client_endpoint, server_endpoint, {"h3"}, client_tls);
+    EXPECT_FALSE(client->peer_endpoint(0).has_value()) << "told by a client no server has answered";
+
+    // Each side, asked after each delivery until it has told its connection's end of the handshake.
+    struct side {
+        qb::io::quic::backend &backend;
+        char const            *name;
+        int                    asked     = 0; ///< how many times while it held a connection still in its handshake
+        bool                   connected = false;
+
+        void
+        look() {
+            for (auto const &event : backend.drain_events())
+                connected |= event.type == qb::io::quic::backend_event::kind::connected;
+            if (connected || backend.current_stats().active_connections == 0)
+                return;
+            ++asked;
+            EXPECT_FALSE(backend.peer_endpoint(0).has_value()) << name << " tells an address its peer has not proven";
+        }
+    } at_server{*server, "the server"}, at_client{*client, "the client"};
+    const auto deadline = std::chrono::steady_clock::now() + kHang;
+    while ((!at_client.connected || !at_server.connected) && std::chrono::steady_clock::now() < deadline) {
+        deliver_ready_quic_packets(*client, *server);
+        at_server.look();
+        deliver_ready_quic_packets(*server, *client);
+        at_client.look();
+    }
+    ASSERT_TRUE(at_client.connected && at_server.connected);
+    ASSERT_GT(at_server.asked, 0) << "the server held no connection before the end of its handshake: the case proves nothing";
+    ASSERT_GT(at_client.asked, 0);
+    ASSERT_TRUE(client->peer_endpoint(0).has_value() && server->peer_endpoint(0).has_value());
+    EXPECT_EQ(client->peer_endpoint(0)->to_string(), server_endpoint.to_string());
+    EXPECT_EQ(server->peer_endpoint(0)->to_string(), client_endpoint.to_string());
+}
+
+/**
  * @test A client whose packets come from another address: the server tells the new one once it has validated that path
  * @brief Huly QB-1379: a NAT gives the client another port in the middle of a connection (RFC 9000 section 9.3). Until the
  *        client has answered the challenge sent to its new address, the address told is the one already validated: a peer
@@ -744,10 +839,19 @@ TEST(QuicHandshakeNativeBackend, ThePeersAddressFollowsAMoveOnceItsPathIsValidat
     ASSERT_TRUE(server->peer_endpoint(id).has_value());
     EXPECT_EQ(server->peer_endpoint(id)->to_string(), first.to_string()) << "an address told before its path was validated";
 
-    // It answers: the path is validated, and the address told is the new one.
+    // It answers: the path is validated, and the address told is the new one. A challenge that was lost is made again about a
+    // second later: a client that spoke without a pause until then spent its stream's credit, filled its queue, and that
+    // bound closed the connection.
+    auto       next  = std::chrono::steady_clock::now();
+    const auto speak = [&](std::string_view word) {
+        if (const auto now = std::chrono::steady_clock::now(); now >= next) {
+            client->send_stream_data(0, stream, std::as_bytes(std::span{word}), false);
+            next = now + std::chrono::milliseconds{1};
+        }
+    };
     while (server->peer_endpoint(id) && server->peer_endpoint(id)->to_string() != second.to_string()
            && std::chrono::steady_clock::now() < deadline) {
-        client->send_stream_data(0, stream, std::as_bytes(std::span{"again", 5}), false);
+        speak("again");
         exchange(true);
     }
     ASSERT_TRUE(server->peer_endpoint(id).has_value());
@@ -757,7 +861,7 @@ TEST(QuicHandshakeNativeBackend, ThePeersAddressFollowsAMoveOnceItsPathIsValidat
     seen_as = first;
     while (server->peer_endpoint(id) && server->peer_endpoint(id)->to_string() != first.to_string()
            && std::chrono::steady_clock::now() < deadline) {
-        client->send_stream_data(0, stream, std::as_bytes(std::span{"home", 4}), false);
+        speak("home");
         exchange(true);
     }
     ASSERT_TRUE(server->peer_endpoint(id).has_value());
@@ -4594,7 +4698,8 @@ public:
         ngtcp2_cid_init(&its, bytes.data(), bytes.size());
         bytes.fill(0xb2);
         ngtcp2_cid_init(&ours, bytes.data(), bytes.size());
-        auto at = path();
+        ngtcp2_path_storage at;
+        set_path(at);
         EXPECT_EQ(ngtcp2_conn_client_new(&_connection, &its, &ours, &at.path, NGTCP2_PROTO_VER_V1, &calls, &settings, &params, nullptr, this),
                   0);
         ngtcp2_conn_set_tls_native_handle(_connection, _crypto);
@@ -4611,8 +4716,9 @@ public:
     void
     exchange_with(qb::io::quic::backend &server) {
         std::array<std::uint8_t, NGTCP2_MAX_UDP_PAYLOAD_SIZE> buffer;
+        ngtcp2_path_storage                                   at;
         while (!_closed) {
-            auto       at      = path();
+            set_path(at);
             const auto written = ngtcp2_conn_write_pkt(_connection, &at.path, nullptr, buffer.data(), buffer.size(), now());
             ASSERT_GE(written, 0) << ngtcp2_strerror(static_cast<int>(written));
             if (written == 0)
@@ -4622,7 +4728,7 @@ public:
         for (auto const &packet : server.drain_packets()) {
             if (_closed)
                 break;
-            auto            at = path();
+            set_path(at);
             ngtcp2_pkt_info info{};
             const int answer = ngtcp2_conn_read_pkt(_connection, &at.path, &info, reinterpret_cast<std::uint8_t const *>(packet.payload.data()),
                                                     packet.payload.size(), now());
@@ -4637,12 +4743,11 @@ private:
         return static_cast<ngtcp2_tstamp>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
     }
-    [[nodiscard]] ngtcp2_path_storage
-    path() const {
-        ngtcp2_path_storage at;
+    /// In place, in the caller's: its pointers name its own addresses, and a copy's would name the original's.
+    void
+    set_path(ngtcp2_path_storage &at) const {
         ngtcp2_path_storage_init(&at, reinterpret_cast<ngtcp2_sockaddr const *>(&_local.sa_), _local.len(),
                                  reinterpret_cast<ngtcp2_sockaddr const *>(&_remote.sa_), _remote.len(), nullptr);
-        return at;
     }
 
     qb::io::endpoint                          _local{"127.0.0.1", kClientPort};
@@ -4800,16 +4905,20 @@ TEST(QuicHandshakeCloseCode, APeersTlsAlertIsToldAHandshakeFailureWithTheAlertsC
 }
 
 /// @test A client that refuses its server's certificate says which alert it closed with, in words, on both ends (Huly
-///       QB-1427): "ERR_CRYPTO" alone was the text of every refusal.
+///       QB-1427): "ERR_CRYPTO" alone was the text of every refusal. The certificate is made here: no host trusts it.
 TEST(QuicHandshakeCloseCode, ACertificateTheClientDoesNotTrustIsNamedOnBothEnds) {
-    namespace t                        = quic_handshake_close_code_test;
-    constexpr std::uint64_t kUnknownCa = 0x130; // RFC 9001 §4.8: CRYPTO_ERROR + unknown_ca (48)
-    ASSERT_TRUE(require_ssl_files());
-    auto server = qb::io::quic::make_native_backend();
-    auto client = qb::io::quic::make_native_backend();
-    server->start_server(qb::io::endpoint{"127.0.0.1", t::kServerPort}, {"h3"}, t::server_tls());
+    namespace t                                       = quic_handshake_close_code_test;
+    constexpr std::uint64_t                kUnknownCa = 0x130; // RFC 9001 §4.8: CRYPTO_ERROR + unknown_ca (48)
+    const qb::io::test::generated_identity self_signed{"localhost"};
+    ASSERT_TRUE(self_signed.ok());
+    qb::io::quic::tls_config its;
+    its.certificate_file = self_signed.cert();
+    its.private_key_file = self_signed.key();
+    auto server          = qb::io::quic::make_native_backend();
+    auto client          = qb::io::quic::make_native_backend();
+    server->start_server(qb::io::endpoint{"127.0.0.1", t::kServerPort}, {"h3"}, its);
     auto tls        = t::client_tls();
-    tls.verify_peer = true; // the certificate is self-signed
+    tls.verify_peer = true;
     client->start_client(qb::io::endpoint{"127.0.0.1", t::kClientPort}, qb::io::endpoint{"127.0.0.1", t::kServerPort}, {"h3"}, tls);
     t::sides seen;
     static_cast<void>(t::pump_until_close_received(*client, *server, *server, seen));

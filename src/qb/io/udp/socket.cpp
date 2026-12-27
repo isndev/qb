@@ -286,6 +286,14 @@ socket::read(void *dest, std::size_t len, qb::io::endpoint &peer) const noexcept
     return recvfrom(dest, clamp_io_len(len), peer);
 }
 
+/// The blocking mode a read took away, given back; the thread's last error stays the read's, which Winsock's call clears.
+static void
+blocking_again(socket const &sock) noexcept {
+    const int error = qb::io::socket::get_last_errno();
+    sock.set_nonblocking(false);
+    qb::io::socket::set_last_errno(error);
+}
+
 int
 socket::read_timeout(void *dest, std::size_t len, qb::io::endpoint &peer, const qb::duration &timeout) const noexcept {
     if (!is_open()) {
@@ -294,27 +302,22 @@ socket::read_timeout(void *dest, std::size_t len, qb::io::endpoint &peer, const 
 
     // Set temporary non-blocking mode
     bool was_blocking = (test_nonblocking() == 0);
-    if (was_blocking) {
-        set_nonblocking(true);
-    }
+    if (was_blocking && set_nonblocking(true) != 0)
+        return -1; // the read could wait
 
     // Wait for data availability
     int result = handle_read_ready(timeout);
     if (result <= 0) {
-        // Restore blocking mode if needed
-        if (was_blocking) {
-            set_nonblocking(false);
-        }
+        if (was_blocking)
+            blocking_again(*this);
         return (result == 0) ? -ETIMEDOUT : -1;
     }
 
     // Read the data
     result = recvfrom(dest, clamp_io_len(len), peer);
 
-    // Restore blocking mode if needed
-    if (was_blocking) {
-        set_nonblocking(false);
-    }
+    if (was_blocking)
+        blocking_again(*this);
 
     return result;
 }
@@ -327,17 +330,14 @@ socket::try_read(void *dest, std::size_t len, qb::io::endpoint &peer) const noex
 
     // Set temporary non-blocking mode
     bool was_blocking = (test_nonblocking() == 0);
-    if (was_blocking) {
-        set_nonblocking(true);
-    }
+    if (was_blocking && set_nonblocking(true) != 0)
+        return -1; // the read could wait
 
     // Try to read without waiting
     int result = recvfrom(dest, clamp_io_len(len), peer);
 
-    // Restore blocking mode if needed
-    if (was_blocking) {
-        set_nonblocking(false);
-    }
+    if (was_blocking)
+        blocking_again(*this);
 
     return result;
 }

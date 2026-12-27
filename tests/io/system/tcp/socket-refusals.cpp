@@ -1044,6 +1044,52 @@ TEST(SocketRefusals, ARefusedTimedConnectIsToldRefused) {
     EXPECT_LT(std::chrono::steady_clock::now() - start, 20s) << "the refused address kept its share of the deadline";
 }
 
+/**
+ * @test A connect that fails closes the descriptor it opened, and no other
+ * @brief The socket holds a descriptor after the call only where it held one before, or where the connect is under way; the
+ *        error is the connect's. It connects again on the same socket (Huly QB-1424).
+ */
+TEST(SocketRefusals, AConnectThatFailsClosesTheDescriptorItOpened) {
+    qb::io::tcp::socket bound; // its port is taken, and nobody listens there
+    ASSERT_EQ(bound.bind(qb::io::endpoint("127.0.0.1", 0)), 0);
+    auto const            nobody = bound.local_endpoint();
+    qb::io::tcp::listener server;
+    ASSERT_EQ(server.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+
+    auto const closes = [&](char const *what, auto &&socket, auto const &connects) {
+        SCOPED_TRACE(what);
+        EXPECT_EQ(error_of(connects(socket)), ECONNREFUSED);
+        EXPECT_FALSE(socket.is_open()) << "the descriptor of the refused connect was left";
+    };
+    closes("connect()", qb::io::tcp::socket{}, [&](auto &socket) { return socket.connect(nobody); });
+    closes("connect(), timed", qb::io::tcp::socket{}, [&](auto &socket) { return socket.connect(nobody, 20s); });
+#ifdef QB_HAS_SSL
+    closes("connect(), TLS", qb::io::tcp::ssl::socket{}, [&](auto &socket) { return socket.connect(nobody); });
+    closes("connect(), TLS, timed", qb::io::tcp::ssl::socket{}, [&](auto &socket) { return socket.connect(nobody, "", 20s); });
+#endif
+
+    qb::io::tcp::socket client;
+    if (int const error = error_of(client.n_connect(nobody)); error != 0) {
+        EXPECT_EQ(client.is_open(), qb::io::socket::connect_in_progress(error)) << "error " << error;
+    }
+    client.close();
+    EXPECT_EQ(error_of(client.connect(nobody)), ECONNREFUSED);
+    EXPECT_EQ(error_of(client.connect(server.local_endpoint())), 0) << "the socket connects no more";
+    EXPECT_TRUE(client.is_open());
+
+#if !defined(_WIN32) // refused at once
+    qb::io::tcp::socket nameless;
+    EXPECT_EQ(error_of(nameless.n_connect(qb::io::endpoint().as_un("/nonexistent/qb-1424.sock"))), ENOENT);
+    EXPECT_FALSE(nameless.is_open()) << "the descriptor of the refused connect was left";
+#endif
+
+    qb::io::tcp::socket opened; // by its program: its options, its address, are not the connect's to drop
+    ASSERT_EQ(opened.init(), 0);
+    auto const descriptor = opened.native_handle();
+    EXPECT_EQ(error_of(opened.connect(nobody)), ECONNREFUSED);
+    EXPECT_EQ(opened.native_handle(), descriptor);
+}
+
 // ---------------------------------------------------------------------------
 // A socket connected to itself
 // ---------------------------------------------------------------------------

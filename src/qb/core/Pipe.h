@@ -169,8 +169,8 @@ public:
      * @tparam _Args   Types of constructor arguments forwarded to `_Event`.
      * @param  size    **Extra** bytes to reserve *after* the event object — NOT the total
      *                 footprint. The implementation adds `sizeof(_Event)` itself
-     *                 (below: `size += sizeof(T)`) and then rounds the sum up to whole
-     *                 `QB_LOCKFREE_EVENT_BUCKET_BYTES` buckets. So pass only the trailing
+     *                 and rounds up to whole `QB_LOCKFREE_EVENT_BUCKET_BYTES` buckets; a length
+     *                 no memory can hold is fatal, as `push()` says. So pass only the trailing
      *                 payload bytes: `allocated_push<E>(0)` reserves exactly one event, and
      *                 `allocated_push<E>(n)` reserves `ceil((sizeof(E) + n) / bucket)` buckets.
      *                 Passing `sizeof(_Event) + n` counts the event twice and leaves less
@@ -334,8 +334,10 @@ template <typename T, typename... _Args>
 T &
 Pipe::allocated_push(std::size_t size, _Args &&...args) const noexcept {
     router::ensure_disposer<Event, T>();
-    size += sizeof(T);
-    size = size / sizeof(EventBucket) + static_cast<bool>(size % sizeof(EventBucket));
+    // Each length in buckets, then their sum: the sum of the octets could wrap. More than a segment can count is refused as the
+    // memory for it would be.
+    static_assert(sizeof(T) % sizeof(EventBucket) == 0, "an event takes whole buckets");
+    size = sizeof(T) / sizeof(EventBucket) + size / sizeof(EventBucket) + static_cast<bool>(size % sizeof(EventBucket));
     // The trailing buckets an allocated_push reserves are legitimately uninitialised, and they are
     // inside the range the cross-core guard scans — prepare them too. See
     // detail::prepare_event_storage (Event.h).

@@ -875,11 +875,18 @@ private:
      *          first datagram at once (EACCES, WSAEACCES), and the endpoint delivers that close inside its own connect(),
      *          as for any address it cannot reach. A server never picks a destination -- it answers the address a
      *          datagram came from --: turned off there too, it can never answer one with a broadcast.
+     * @return false when the system refuses to make it non-blocking: a read of it could wait, and it is closed (Huly QB-1414).
      */
-    void
+    [[nodiscard]] bool
     configure_socket() {
-        _socket.set_nonblocking(true);
+        if (_socket.set_nonblocking(true) != 0) [[unlikely]] {
+            const int refusal = qb::io::socket::get_last_errno();
+            let_go(its_socket::failed);
+            qb::io::socket::set_last_errno(refusal); // the close left its own
+            return false;
+        }
         static_cast<void>(_socket.set_broadcast(false));
+        return true;
     }
 
 protected:
@@ -2159,9 +2166,13 @@ public:
                                       reason);
         bool        ended = false; // the mark of this call
         marked_call call{*this, ended};
+        const auto  epoch = _transport_epoch;
         write_what_the_backend_owes();
         try {
-            _backend->close_connection(connection_for(connection_id), application_error_code, reason);
+            // Under that write a handler may have started another transport, withdrawn the backend or put one in its place,
+            // started or not; or the transport failed, its close told: the connection named is gone (Huly QB-1398).
+            if (_transport_epoch == epoch && !_transport_failed && serves_a_started_backend())
+                _backend->close_connection(connection_for(connection_id), application_error_code, reason);
         } catch (...) {
             // Its own failure -- an allocation building the CONNECTION_CLOSE --: held, and what it queued before it --
             // the native one queues the close past such a failure -- drained and told before the call goes on with it,
@@ -2368,15 +2379,16 @@ private:
         }
     }
 
-    /// The start of `listen()`, once what the close left was settled: false when the socket cannot be bound; what the
-    /// backend's start throws goes on, nothing left bound.
+    /// The start of `listen()`, once what the close left was settled: false when the socket cannot be bound or made
+    /// non-blocking; what the backend's start throws goes on, nothing left bound.
     bool
     start_listening(qb::io::uri const &bind_uri, std::filesystem::path const &cert_file, std::filesystem::path const &key_file,
                     std::vector<std::string> const &alpn_protocols) {
         ensure_backend();
         if (_socket.bind(bind_uri) != 0)
             return false;
-        configure_socket();
+        if (!configure_socket()) [[unlikely]]
+            return false;
         _local_endpoint = _socket.local_endpoint();
         qb::io::quic::tls_config tls;
         tls.certificate_file = cert_file;
@@ -2407,7 +2419,7 @@ private:
     }
 
     /// The start of `connect()`, once what the close left was settled: false when the address does not resolve or the
-    /// socket cannot be bound; what the backend's start throws goes on, nothing left bound.
+    /// socket cannot be bound or made non-blocking; what the backend's start throws goes on, nothing left bound.
     bool
     start_connecting(qb::io::uri const &remote_uri, qb::io::quic::tls_config tls, std::vector<std::string> const &alpn_protocols) {
         ensure_backend();
@@ -2422,7 +2434,8 @@ private:
         bind_any.as_in(remote.af() == AF_INET ? "0.0.0.0" : "::", 0);
         if (_socket.bind(bind_any) != 0)
             return false;
-        configure_socket();
+        if (!configure_socket()) [[unlikely]]
+            return false;
         _local_endpoint = _socket.local_endpoint();
         if (tls.server_name.empty())
             tls.server_name.assign(remote_uri.host());
@@ -2708,8 +2721,8 @@ public:
 
     /// The peer's address on the named connection, for a log or a limit: one the peer has proven it receives at, by the
     /// handshake, then on its new path once that is validated (RFC 9000 section 9). No value: no such connection -- none
-    /// started, ended, the transport failed --, or a backend that does not tell it. Id 0: a client's, or a server's sole
-    /// peer (Huly QB-1379).
+    /// started, its handshake not completed, ended, the transport failed --, or a backend that does not tell it. Id 0: a
+    /// client's, or a server's sole peer (Huly QB-1379).
     [[nodiscard]] std::optional<qb::io::endpoint>
     peer_endpoint(std::uint64_t connection_id = 0) const noexcept {
         if (!serves_a_started_backend() || _transport_failed)

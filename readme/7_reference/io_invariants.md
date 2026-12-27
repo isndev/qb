@@ -284,9 +284,11 @@ registry, or as a member — never relocate them.
 - A handler of an object that closes its transport, by `close()` or
   `transport().close()`, ends the object as it returns (since 3.4, Huly QB-1424):
   `user_initiated`, or the reason a `disconnect()` gave. Nothing more is read or
-  written, and no other handler is called before `on(event::disconnected)`: the
-  number of the descriptor may be another object's already. An object that
-  handler stopped, or connected and started again, does not end. Closed from
+  written, and no other handler is called before `on(event::disconnected)`, not
+  for a message that waits behind either: the number of the descriptor may be
+  another object's already. An object on two io bases is told on each. An
+  object that handler stopped is told nothing, and nothing of what it had queued
+  is written; one it connected and started again does not end. Closed from
   elsewhere, the transport tells its object nothing: `disconnect()` does.
 - `dispose()` is **idempotent** — guarded by `_is_disposed`, it runs once
   (`src/qb/io/async/io.h:3471-3474`). It fires `on(event::disconnected)` if the

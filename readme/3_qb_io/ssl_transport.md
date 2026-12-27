@@ -250,6 +250,7 @@ public:
     int read(void *data, std::size_t size) noexcept;        // SSL_read
     int write(const void *data, std::size_t size) noexcept; // SSL_write
     int disconnect() noexcept;                              // close_notify, then the TCP shutdown — see below
+    void close(int shut_how = QB_SD_BOTH) noexcept;         // 3.4: the session off the descriptor, then its close
     bool close_notify() noexcept;                           // 3.4: this side's TLS end of stream, once, never awaited
     void quiet_shutdown() noexcept;                         // 3.4: end the TLS session without it
     void mark_cut() noexcept;                               // 3.4: the stream goes on, its end says nothing
@@ -416,10 +417,10 @@ Key behaviors verified in the header:
   (`SSL_R_UNEXPECTED_EOF_WHILE_READING`). `disconnect()` writes the alert, then shuts the TCP
   connection down; until 3.4 it sent none, and every connection qb ended read as cut short. It is
   OpenSSL's fast shutdown: `SSL_shutdown()` is called once, the peer's own alert is never waited
-  for, and `disconnect()` makes the socket non-blocking for the write and leaves it so — one that
-  cannot take the alert now is closed without it. No alert is sent before the handshake completed,
-  after a fatal TLS error, after a reset `read()` or `write()` met, while OpenSSL still holds a
-  record it could not write whole, on a stream marked cut (`mark_cut()`, below), on an `SSL` handle
+  for, and `disconnect()` makes the socket non-blocking for the write and leaves it so — one that cannot
+  take the alert now, or that the system keeps blocking, is closed without it. No alert is sent before the
+  handshake completed, after a fatal TLS error, after a reset `read()` or `write()` met, while OpenSSL still
+  holds a record it could not write whole, on a stream marked cut (`mark_cut()`, below), on an `SSL` handle
   in OpenSSL's own quiet-shutdown mode, or after `quiet_shutdown()`, which ends the session without
   one — for a stream that is cut rather than ended. `close_notify()` sends the alert alone, for a socket you half-close yourself, and leaves
   its blocking mode as it is; after it nothing more can be written: `write()` fails. qb-io knows
@@ -427,6 +428,13 @@ Key behaviors verified in the header:
   half-way — a body the end of the connection delimits — calls `transport().quiet_shutdown()`
   before its `disconnect()`.
   <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:1373-1407 (end_session_), :1410-1414 (disconnect), :1417-1419 (close_notify), :1422-1424 (quiet_shutdown) -->
+- **`close()` leaves the session no descriptor (3.4, Huly QB-1424).** The number of a closed descriptor
+  is the system's to give again. `close()` takes the `SSL` object off it first: a `read()` or a
+  `write()` made afterwards fails with `EBADF` (`WSAENOTSOCK` on Windows), and what the session knows is
+  still answered. A BIO you gave the `SSL` object yourself is left as it is unless it speaks through that
+  descriptor: over a pair in memory (`BIO_new_bio_pair`) the socket reads and writes whether it holds a
+  descriptor or not. `close()` sends no alert: `disconnect()` does. A class of yours derived from the
+  socket closes with `tcp::ssl::socket::close()`, not `tcp::socket::close()`.
 - **The peer's own `close_notify` is answered (3.4).** Each side sends its alert before it closes
   its sending direction, whoever was first (RFC 8446 6.1): a connection whose peer ended the TLS
   session with its `close_notify` gets this side's own before the close, once, never blocking — a

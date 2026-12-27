@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <new>
 #include <set>
 #include <utility>
@@ -328,8 +329,9 @@ TEST(SegmentedPipeOversize, DedicatedWidthIsReadFromTheFirstItem) {
         Item const &copy = moved.recycle_back(*wide, n);
         EXPECT_EQ(pipe_t::dedicated_width(&copy), n);
 
-        // Out of any pipe: a copy that takes the items of the segment's header along.
-        std::vector<Item> const kept(wide - pipe_t::header_items, wide + n);
+        // Out of any pipe: a copy, as octets, that takes the segment's header along.
+        std::vector<Item> kept(pipe_t::header_items + n);
+        std::memcpy(static_cast<void *>(kept.data()), wide - pipe_t::header_items, kept.size() * sizeof(Item));
         EXPECT_EQ(pipe_t::dedicated_width(kept.data() + pipe_t::header_items), n);
 
         // A segment popped, reset or given back is not used again for less.
@@ -342,6 +344,29 @@ TEST(SegmentedPipeOversize, DedicatedWidthIsReadFromTheFirstItem) {
         EXPECT_EQ(moved.front().size(), n);
     }
     EXPECT_EQ(pool.outstanding(), 0u);
+}
+
+/**
+ * @test Only a request wider than `max_segment_capacity` has a segment to itself: a standard one that carries no stagger, the
+ *       first a pool carves, takes more than the `segment_capacity` they all have, behind whatever it holds already.
+ */
+TEST(SegmentedPipeOversize, OnlyTheWidestStandardSegmentBoundsWhatHasOneToItself) {
+    struct Line {
+        std::uint64_t words[8];
+    };
+    using lines_pipe = qb::allocator::segmented_pipe<Line>; // the default geometry, which staggers its segments
+    static_assert(lines_pipe::segment_capacity < lines_pipe::max_segment_capacity);
+    lines_pipe::pool_type pool;
+    lines_pipe            p(pool);
+    Line *const           one = p.allocate_back(1);
+    ASSERT_EQ(p.allocate_back(lines_pipe::segment_capacity + 1), one + 1) << "it shares the first segment: nothing says its width";
+    EXPECT_EQ(p.segments(), 1u);
+
+    lines_pipe fresh(pool);
+    ASSERT_NE(fresh.allocate_back(1), nullptr);
+    Line const *const alone = fresh.allocate_back(lines_pipe::max_segment_capacity + 1);
+    EXPECT_EQ(fresh.segments(), 2u);
+    EXPECT_EQ(lines_pipe::dedicated_width(alone), lines_pipe::max_segment_capacity + 1);
 }
 
 /**

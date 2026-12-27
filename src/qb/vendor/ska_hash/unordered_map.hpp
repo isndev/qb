@@ -1313,6 +1313,52 @@ private:
         return false;
     }
 
+    // qb local modification (Huly QB-1396): the entries handed to the table's owner, which lets its values go OUTSIDE
+    // the table -- the array taken out first, whole, and the table left as a new one --, in clear()'s order: the slots
+    // ascending, each chain from its head. Of each entry `take(value)` gives what the owner keeps, the entry is
+    // destroyed and freed, `leave(kept)` runs, and what was kept dies: code of the program's that runs there finds a
+    // table that holds none of the entries, and what it puts in the table stays. Nothing reaches the array that is
+    // walked: the walk counts the entries down, tests no bound on a slot that holds none while one is still to come,
+    // reads no slot past the last entry and writes none, and the array is freed at its end. Neither function throws.
+    // False, and nothing done, for an array a clear() walks (let_entries_go): that array is the walk's, and its owner
+    // lets the entries go through the table. In line in its one caller, which is out of line itself.
+    template <typename Take, typename Leave>
+    SKA_EMPTYING_WALK_BODY(bool)
+    hand_out(Take const &take, Leave const &leave) noexcept {
+        static_assert(noexcept(leave(take(std::declval<T &>()))),
+                      "hand_out(): an entry is out of the table when its two functions run, and nothing puts it back");
+        if (std::bit_cast<std::uint32_t>(_max_load_factor) & walk_bit) [[unlikely]]
+            return false;
+        size_t left = num_elements;
+        if (!left)
+            return true;
+        EntryAlloc          memory(static_cast<EntryAlloc &>(*this));
+        BucketAllocator     slots_memory(static_cast<BucketAllocator &>(*this));
+        EntryPointer *const array = entries;
+        const size_t        words = num_slots_minus_one + 2;
+        entries                   = Entry::empty_pointer();
+        num_slots_minus_one       = 0;
+        hash_policy.reset();
+        num_elements = 0;
+        EntryPointer *it = array;
+        do {
+            EntryPointer e = *it;
+            while (!e)
+                e = *++it;
+            ++it;
+            do {
+                EntryPointer const next = e->next;
+                --left;
+                const auto kept(take(e->value));
+                let_go(memory, memory, e);
+                leave(kept);
+                e = next;
+            } while (e);
+        } while (left);
+        BucketAllocatorTraits::deallocate(slots_memory, array - 1, words);
+        return true;
+    }
+
     // A walk of an array that a clear() walks already -- a clear() called by a value's destructor, the destruction of
     // the table by one --: the same walk, to the array's end; sign and array are the outer walk's. True when it ends
     // holding the array.
@@ -1801,6 +1847,15 @@ struct slot_access {
         if (!self.num_elements || slot > self.num_slots_minus_one || !self.entries[static_cast<ptrdiff_t>(slot)])
             return table.end();
         return {self.entries[static_cast<ptrdiff_t>(slot)], self.entries + static_cast<ptrdiff_t>(slot)};
+    }
+
+    // qb local modification (Huly QB-1396): the entries of a node table handed to its owner and let go outside the
+    // table, in the order clear() destroys them -- the table's hand_out(), which says what `take` and `leave` are.
+    // False, and nothing done, while a clear() walks the table's array.
+    template <typename Table, typename Take, typename Leave>
+    [[nodiscard]] SKA_EMPTYING_WALK_BODY(static bool)
+    hand_out(Table &table, Take const &take, Leave const &leave) noexcept {
+        return node_table(table).hand_out(take, leave);
     }
 
 private:

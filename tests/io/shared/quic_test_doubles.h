@@ -821,6 +821,7 @@ public:
     std::size_t   writer_attempts = 0;
     std::uint64_t packets_out     = 0;
     std::uint64_t timer_calls     = 0;
+    bool          tells_started   = true; ///< false: answers as a backend that keeps the base's `do_started()`
     // Told after each drain: its packets, and whether it is the first drain after a timer call (the timer's own).
     std::function<void(std::vector<qb::io::quic::packet> const &, bool)> after_drain;
 
@@ -940,8 +941,8 @@ public:
         return _native->peer_endpoint(connection_id);
     }
     [[nodiscard]] std::optional<bool>
-    do_started(qb::io::quic::backend_hook) const noexcept override {
-        return _native->started();
+    do_started(qb::io::quic::backend_hook hook) const noexcept override {
+        return tells_started ? _native->started() : backend::do_started(hook);
     }
 };
 #endif // QB_HAS_QUIC

@@ -18,8 +18,7 @@
  * and a socket the system keeps blocking is not read.
  *
  * The cases drive the other side by hand, so that what has reached the object when it judges is known. The system never
- * refuses to change the mode of a socket: this binary's own `ioctl()` -- the import `__imp_ioctlsocket` on Windows -- does,
- * for the case that asks and on its thread.
+ * refuses to change the mode of a socket: `shared/socket_modes.h` does, for the case that asks and on its thread.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -28,9 +27,7 @@
  */
 
 #include <algorithm>
-#include <cerrno>
 #include <chrono>
-#include <cstdarg>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -46,11 +43,6 @@
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 
-#if !defined(_WIN32)
-#include <dlfcn.h>
-#include <sys/ioctl.h>
-#endif
-
 #include <gtest/gtest.h>
 
 #include <qb/io/async.h>
@@ -65,6 +57,7 @@
 
 #include "../../shared/close_after_peer_support.h"
 #include "../../shared/coroutine_test_support.h"
+#include "../../shared/socket_modes.h"
 #include "../../shared/tls_pump.h"
 
 using namespace std::chrono_literals;
@@ -75,6 +68,7 @@ using namespace qb::io::test::close_after_peer;
 using qb::io::ssl::Context;
 using qb::io::ssl::VerifyMode;
 using qb::io::test::generated_identity;
+using qb::io::test::modes_kept;
 
 /// The reason of a TLS failure of OpenSSL's SSL library, 0 for any other error.
 int
@@ -82,34 +76,6 @@ reason_of(std::error_code const &error) {
     const auto code = static_cast<unsigned long>(error.value());
     return error.category() == qb::io::ssl::openssl_category() && ERR_GET_LIB(code) == ERR_LIB_SSL ? ERR_GET_REASON(code) : 0;
 }
-
-/// While one lives, the system refuses to make a socket of this thread non-blocking.
-struct modes_kept {
-    modes_kept() {
-        kept  = true;
-        asked = 0;
-    }
-    ~modes_kept() {
-        kept = false;
-    }
-    modes_kept(modes_kept const &)            = delete;
-    modes_kept &operator=(modes_kept const &) = delete;
-
-    static thread_local bool kept;
-    static thread_local int  asked; ///< How many calls were refused.
-
-    /// Whether the call that sets `mode` is refused; it is counted then.
-    template <typename Mode>
-    static bool
-    refuses(Mode const *mode) noexcept {
-        if (!kept || *mode == 0)
-            return false;
-        ++asked;
-        return true;
-    }
-};
-thread_local bool modes_kept::kept  = false;
-thread_local int  modes_kept::asked = 0;
 
 /// What the io object under test saw.
 struct State {
@@ -668,47 +634,9 @@ protected:
     }
 };
 
-#if defined(_WIN32)
-int WSAAPI
-set_mode_here(SOCKET const socket, long const command, u_long *const value) {
-    static auto const windows = reinterpret_cast<decltype(&set_mode_here)>(
-        reinterpret_cast<void (*)()>(::GetProcAddress(::GetModuleHandleW(L"ws2_32.dll"), "ioctlsocket")));
-    if (command == static_cast<long>(FIONBIO) && modes_kept::refuses(value)) {
-        ::WSASetLastError(WSAENOBUFS);
-        return SOCKET_ERROR;
-    }
-    return windows(socket, command, value);
-}
-#elif defined(__linux__) && !defined(__GLIBC__)
-using request_type = int;
-#else
-using request_type = unsigned long;
-#endif
-
 } // namespace tls_refused_handshake_test
 
 using namespace tls_refused_handshake_test;
-
-#if defined(_WIN32)
-extern "C" {
-extern decltype(&set_mode_here) const __imp_ioctlsocket;
-decltype(&set_mode_here) const        __imp_ioctlsocket = &set_mode_here;
-}
-#else
-extern "C" int
-ioctl(int const descriptor, request_type const request, ...) noexcept(noexcept(::ioctl(0, request_type{0}))) {
-    static auto const systems = reinterpret_cast<int (*)(int, request_type, ...)>(::dlsym(RTLD_NEXT, "ioctl"));
-    va_list           rest;
-    va_start(rest, request);
-    void *const value = va_arg(rest, void *);
-    va_end(rest);
-    if (request == static_cast<request_type>(FIONBIO) && modes_kept::refuses(static_cast<int const *>(value))) {
-        errno = ENOBUFS;
-        return -1;
-    }
-    return systems(descriptor, request, value);
-}
-#endif
 
 // What the client had sent waits unread when the server refuses it: the rest of its flight, and over TLS 1.3 a small
 // request too. Whatever object carries the server's side, the client is told why, and the server says the same reason.

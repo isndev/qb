@@ -16,16 +16,20 @@
  * Routes through the ordinary, default, activation-replay and death-watch
  * dispatch paths. A throwing handler is never resumed. Events already removed
  * from a pipe or mailbox batch are disposed exactly once, and Main reports the
- * error after the failing core has terminated.
+ * error after the failing core has terminated. What is left of the batch is told
+ * from the batch itself, never by reading an event that is already destroyed.
  */
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <future>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <thread>
+#include <type_traits>
 
 #include <gtest/gtest.h>
 #include <qb/actor.h>
@@ -464,6 +468,164 @@ TEST(HandlerThrow, MailboxBatchesFromBothProducersDisposeAfterFirstThrow) {
     EXPECT_EQ(g_calls.load(), 1);
     EXPECT_EQ(g_payloads.load(), 6) << "stashed, faulting, later and unconsumed events must each be disposed once";
     EXPECT_EQ(g_actors.load(), 2);
+}
+
+// --- the events of the batch that are destroyed already are not read again (Huly QB-1387) -----------------------------------
+
+// Destructor runs, by event: one core destroys them all. Read after join().
+std::array<int, 8> g_ends{};
+
+// Leaves its octets as they were: what was read there after its destructor happened to be right.
+struct CountedEvent : qb::Event {
+    std::size_t n;
+    explicit CountedEvent(std::size_t const number) noexcept
+        : n(number) {}
+    ~CountedEvent() {
+        ++g_ends[n];
+    }
+};
+
+// Its destructor leaves none of its octets as they were, the header's -- width, type, flags -- included.
+struct WipedEvent : qb::Event {
+    std::size_t n;
+    char        padding[QB_LOCKFREE_EVENT_BUCKET_BYTES]{}; // two buckets at least
+    explicit WipedEvent(std::size_t const number) noexcept
+        : n(number) {}
+    ~WipedEvent() {
+        ++g_ends[n];
+        auto volatile *const octets = reinterpret_cast<unsigned char volatile *>(this);
+        for (std::size_t at = 0; at < sizeof(WipedEvent); ++at)
+            octets[at] = 0xff;
+    }
+};
+
+constexpr std::size_t kSent = 5, kThrower = 3, kSentByTheThrower = 6;
+
+template <typename E>
+class ThrowsInTheMiddle : public qb::Actor {
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        registerEvent<E>(*this);
+        co_return true;
+    }
+    void
+    on(E const &event) {
+        ++g_calls;
+        if (event.n != kThrower)
+            return;
+        push<E>(id(), kSentByTheThrower); // for the next pass, which does not come
+        throw std::runtime_error("the handler of the third event failed");
+    }
+};
+
+template <typename E>
+class SendsToItself final : public ThrowsInTheMiddle<E> {
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        for (std::size_t n = 1; n <= kSent; ++n)
+            this->template push<E>(this->id(), n);
+        return ThrowsInTheMiddle<E>::onInit();
+    }
+};
+
+std::atomic<bool> g_batch_in_the_ring{false};
+
+template <typename E>
+class ReadsOneBatch final
+    : public ThrowsInTheMiddle<E>
+    , public qb::ICallback {
+public:
+    qb::io::async::task<bool>
+    onInit() override {
+        this->registerCallback(*this);
+        return ThrowsInTheMiddle<E>::onInit();
+    }
+    void
+    on(qb::LoopEvent const &) override {
+        g_batch_in_the_ring.wait(false);
+    }
+    using ThrowsInTheMiddle<E>::on;
+};
+
+template <typename E>
+class SendsOneBatch final
+    : public qb::Actor
+    , public qb::ICallback {
+    const qb::ActorId _to;
+    int               _passes = 0;
+
+public:
+    explicit SendsOneBatch(qb::ActorId const to)
+        : _to(to) {}
+    qb::io::async::task<bool>
+    onInit() override {
+        registerCallback(*this);
+        co_return true;
+    }
+    void
+    on(qb::LoopEvent const &) override {
+        if (++_passes == 1) {
+            for (std::size_t n = 1; n <= kSent; ++n)
+                push<E>(_to, n);
+            return;
+        }
+        g_batch_in_the_ring = true; // flushed as one run by the pass before
+        g_batch_in_the_ring.notify_all();
+        kill();
+    }
+};
+
+template <typename E>
+class InterruptedBatch : public testing::Test {
+protected:
+    void
+    SetUp() override {
+        reset();
+        g_ends.fill(0);
+        g_batch_in_the_ring = false;
+    }
+    static void
+    expect_each_destroyed_once() {
+        EXPECT_EQ(g_calls.load(), static_cast<int>(kThrower));
+        for (std::size_t n = 1; n <= kSentByTheThrower; ++n)
+            EXPECT_EQ(g_ends[n], 1) << "destructor runs of event " << n;
+        EXPECT_EQ(g_ends[0] + g_ends[kSentByTheThrower + 1], 0);
+    }
+};
+
+struct EventNames {
+    template <typename E>
+    static std::string
+    GetName(int) {
+        return std::is_same_v<E, CountedEvent> ? "Counted" : "Wiped";
+    }
+};
+using BatchEvents = testing::Types<CountedEvent, WipedEvent>;
+TYPED_TEST_SUITE(InterruptedBatch, BatchEvents, EventNames);
+
+TYPED_TEST(InterruptedBatch, OfItsOwnCoreIsDestroyedOnce) {
+    {
+        qb::Main main;
+        main.addActor<SendsToItself<TypeParam>>(0);
+        main.start(false);
+        main.join();
+        ASSERT_TRUE(main.hasError());
+    }
+    this->expect_each_destroyed_once();
+}
+
+TYPED_TEST(InterruptedBatch, OfAnotherCoreIsDestroyedOnce) {
+    {
+        qb::Main   main;
+        const auto to = main.addActor<ReadsOneBatch<TypeParam>>(0);
+        main.addActor<SendsOneBatch<TypeParam>>(1, to);
+        main.start(true);
+        main.join();
+        ASSERT_TRUE(main.hasError());
+    }
+    this->expect_each_destroyed_once();
 }
 
 } // namespace handler_throw_test

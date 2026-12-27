@@ -72,6 +72,11 @@
  *    the table's detail access type (`ska::detailv10::slot_access`, no member of the public table), walked ascending and
  *    taken again after each erase, lets the values go in the order clear() destroys them, allocating nothing.
  *
+ *    And the entries handed out (Huly QB-1396, `slot_access::hand_out`): the array taken out whole and the table left
+ *    as a new one, the values let go in that same order by the table's owner, each after the owner was shown what it
+ *    kept of it; a value's destructor finds the table with none of them, and what it puts in stays. Nothing is done
+ *    for a table whose array a clear() walks.
+ *
  * 8. **Each entry leaves the table just before its value dies** (Huly QB-1284). clear(), the destructor and the
  *    assignments of the node map let the entries go one by one, in 3.3.0's order, each unlinked and counted out before
  *    its value is destroyed: the value's destructor finds the table whole, without its own entry and with the others
@@ -1905,6 +1910,140 @@ TEST(UnorderedMapContract, TheSlotHeadsWalkedAscendingLetTheValuesGoInTheOrderCl
     EXPECT_TRUE(walked.empty());
     EXPECT_GT(slots_seen, 1u);
     EXPECT_EQ(gone, clear_order) << "the walk let the values go in another order than clear()";
+}
+
+// The entries handed out to the table's owner (Huly QB-1396): the session registry's end lets its sessions go this
+// way, outside its table. The owner is shown what it kept of each entry -- here the value -- after the entry is freed
+// and before the value dies; the values die in clear()'s order, and each destructor finds a table that holds none of
+// the entries handed out: as a new one, and what the destructor puts in it stays.
+namespace unordered_map_hand_out_test {
+
+struct noted;
+using table_t = qb::unordered_map<int, std::unique_ptr<noted>, unordered_map_slot_test::by_eight>;
+
+/// What the walk did, in order: +key where the owner was shown the value of `key`, -key - 1 where that value died.
+inline std::vector<int> events;
+inline table_t         *watched      = nullptr; ///< the table the values were in
+inline std::size_t      found        = 0;       ///< entries the destructors found in it, summed
+inline int              puts_one_in  = -1;      ///< the key whose destructor puts an entry in the table
+inline int              hands_out_in = -1;      ///< the key whose destructor asks for the entries itself
+inline int              handed_under = -1;      ///< what that call answered: 1 handed out, 0 refused
+
+struct noted {
+    int key = 0;
+    ~noted();
+};
+
+inline std::unique_ptr<noted>
+value_of(int key) {
+    auto value = std::make_unique<noted>();
+    value->key = key;
+    return value;
+}
+
+inline bool
+hand_out(table_t &table) {
+    return ska::detailv10::slot_access::hand_out(
+        table, [](auto &entry) noexcept { return std::move(entry.second); },
+        [](std::unique_ptr<noted> const &kept) noexcept { events.push_back(kept->key); });
+}
+
+inline noted::~noted() {
+    events.push_back(-key - 1);
+    if (!watched)
+        return;
+    found += watched->size();
+    if (key == puts_one_in)
+        watched->emplace(1000, nullptr);
+    if (key == hands_out_in)
+        handed_under = hand_out(*watched) ? 1 : 0;
+}
+
+inline void
+fill(table_t &table) {
+    for (int k = 0; k < 200; ++k)
+        table.emplace(k, value_of(k));
+}
+
+/// The keys in the order their values died.
+inline std::vector<int>
+deaths() {
+    std::vector<int> keys;
+    for (const int event : events)
+        if (event < 0)
+            keys.push_back(-event - 1);
+    return keys;
+}
+
+} // namespace unordered_map_hand_out_test
+
+TEST(UnorderedMapContract, TheEntriesHandedOutDieInTheOrderClearLetsThemGoAndFindTheTableWithNone) {
+    using namespace unordered_map_hand_out_test;
+    watched = nullptr;
+    table_t empty;
+    events.clear();
+    EXPECT_TRUE(hand_out(empty)) << "a table with no entry";
+    EXPECT_TRUE(events.empty());
+    EXPECT_EQ(empty.bucket_count(), table_t().bucket_count());
+
+    table_t cleared;
+    fill(cleared);
+    events.clear();
+    cleared.clear();
+    const std::vector<int> clear_order = deaths();
+    ASSERT_EQ(clear_order.size(), 200u);
+
+    for (const bool a_destructor_puts_one_in : {false, true}) {
+        SCOPED_TRACE(a_destructor_puts_one_in ? "a destructor puts an entry in the table" : "the destructors read the table");
+        table_t table;
+        fill(table);
+        ASSERT_EQ(table.bucket_count(), cleared.bucket_count());
+        events.clear();
+        watched           = &table;
+        found             = 0;
+        puts_one_in       = a_destructor_puts_one_in ? clear_order[100] : -1;
+        const bool handed = hand_out(table);
+        watched           = nullptr;
+        puts_one_in       = -1;
+
+        EXPECT_TRUE(handed);
+        EXPECT_EQ(deaths(), clear_order) << "the values died in another order than clear() lets them go";
+        ASSERT_EQ(events.size(), 400u);
+        for (std::size_t i = 0; i < events.size(); i += 2) {
+            ASSERT_EQ(events[i], clear_order[i / 2]) << "the owner was not shown the value just before it died";
+            ASSERT_EQ(events[i + 1], -clear_order[i / 2] - 1);
+        }
+        if (a_destructor_puts_one_in) {
+            EXPECT_EQ(found, 99u) << "the 99 destructors after the one that put an entry in find that entry alone";
+            ASSERT_EQ(table.size(), 1u) << "what a destructor put in the table did not stay";
+            EXPECT_TRUE(table.contains(1000));
+        } else {
+            EXPECT_EQ(found, 0u) << "a destructor found an entry handed out still in the table";
+            EXPECT_TRUE(table.empty());
+            EXPECT_EQ(table.bucket_count(), table_t().bucket_count()) << "the table kept an array it handed the entries of";
+        }
+    }
+}
+
+// The array of a table under clear() is the walk's: a value's destructor that asks for the entries there is refused,
+// nothing is done, and the walk lets every value go, once.
+TEST(UnorderedMapContract, NoEntryIsHandedOutOfATableThatAClearWalks) {
+    using namespace unordered_map_hand_out_test;
+    table_t table;
+    fill(table);
+    events.clear();
+    watched      = &table;
+    found        = 0;
+    handed_under = -1;
+    hands_out_in = 57;
+    table.clear();
+    watched      = nullptr;
+    hands_out_in = -1;
+
+    EXPECT_EQ(handed_under, 0) << "the entries of an array a clear() walks were handed out";
+    EXPECT_EQ(events.size(), 200u) << "a value shown to the owner, or one that did not die once";
+    EXPECT_EQ(deaths().size(), 200u);
+    EXPECT_TRUE(table.empty());
 }
 
 // Each entry leaves the table just before its value dies (Huly QB-1284). clear(), the table's destructor and its

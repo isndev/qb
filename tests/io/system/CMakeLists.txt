@@ -109,7 +109,7 @@ qb_add_test(MODULE qb-io TIER system NAME accept-goes-on             SOURCES tcp
 qb_add_test(MODULE qb-io TIER system NAME io-handler-broadcast-reentrancy SOURCES tcp/io-handler-broadcast-reentrancy.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 
 # --- udp (socket options / transport datagram / datagram loopback) ---
-qb_add_test(MODULE qb-io TIER system NAME socket-options    SOURCES udp/socket-options.cpp    DEPENDS ${PROJECT_NAME} REQUIRES network)
+qb_add_test(MODULE qb-io TIER system NAME socket-options    SOURCES udp/socket-options.cpp    DEPENDS ${PROJECT_NAME} ${CMAKE_DL_LIBS} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME transport-datagram SOURCES udp/transport-datagram.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME udp-datagram      SOURCES udp/udp-datagram.cpp      DEPENDS ${PROJECT_NAME} REQUIRES network)
 # Huly QB-1284: ONE source, three binaries -- its cases wait on purpose, and one binary ran them in 57 s under the sanitizers and 61 s on macOS, half this tier's 120 s. QB_DATAGRAM_CASES names the part each registers (the file's head says which).
@@ -531,7 +531,7 @@ qb_add_test(MODULE qb-io TIER system NAME close-after-peer-tls SOURCES tcp/close
 # OpenSSL peer as a clean end where 3.3 gave it an unexpected EOF -- every own-ended close, a session's lingering close
 # included; none when the peer ended it, before the handshake, or when queued output is dropped; a socket that cannot
 # take the alert is closed without it; and a saved session resumes after either side closed (Huly QB-1270).
-qb_add_test(MODULE qb-io TIER system NAME tls-close-notify SOURCES tls/tls-close-notify.cpp DEPENDS ${PROJECT_NAME} REQUIRES ssl network)
+qb_add_test(MODULE qb-io TIER system NAME tls-close-notify SOURCES tls/tls-close-notify.cpp DEPENDS ${PROJECT_NAME} ${CMAKE_DL_LIBS} REQUIRES ssl network)
 # A server that refuses a client's TLS handshake lets it read the alert that says why, whatever the client was sending, on
 # a loop and outside one; what the loop holds for refused clients keeps its bounds (Huly QB-1414).
 qb_add_test(MODULE qb-io TIER system NAME tls-refused-handshake SOURCES tls/tls-refused-handshake.cpp DEPENDS ${PROJECT_NAME} ${CMAKE_DL_LIBS} REQUIRES ssl network)

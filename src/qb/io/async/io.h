@@ -198,6 +198,30 @@ concept serves_every_peer = resets_input_per_read<T> || requires { requires comp
 template <typename T>
 inline constexpr after_throw after_throw_of = serves_every_peer<T> ? after_throw::goes_on : after_throw::ends;
 
+/// Makes non-blocking the transport of a component that starts. @return false when the system refuses: a read or a write of
+/// it could wait. A `set_nonblocking()` that answers no `int` -- a file's, a program's own -- refuses nothing.
+template <typename Transport>
+[[nodiscard]] QB_GNU_ALWAYS_INLINE bool
+made_nonblocking(Transport &transport) noexcept {
+    if constexpr (std::is_same_v<decltype(transport.set_nonblocking(true)), int>)
+        return transport.set_nonblocking(true) == 0;
+    else {
+        static_cast<void>(transport.set_nonblocking(true));
+        return true;
+    }
+}
+
+/// The start of a component whose transport the system keeps blocking (Huly QB-1414): nothing is read or written, and its
+/// loop's next dispatch ends the component as a socket error does, with the error of the refusal. The watcher is stopped,
+/// both ways in its mask: what asks for a read or a write before that dispatch starts nothing.
+QB_NOINLINE QB_COLD inline void
+end_refused_start(event::io &watcher, int &system_error) noexcept {
+    system_error = qb::io::socket::get_last_errno();
+    watcher.stop();
+    watcher.set(EV_READ | EV_WRITE);
+    detail::feed_own_watcher(watcher, EV_ERROR);
+}
+
 /// Cuts the datagram a datagram component's transport was building (Huly QB-1284), as a refused append
 /// cuts one; nothing for any other component. Declared here for `drop_datagram_on_handler_exception()`, defined with
 /// `output_access` below, which reaches the transport's own member.
@@ -269,25 +293,27 @@ concept timeout_of_io_object =
         && requires(T &object) { qb::detail::reach<session_io_base_t<T>>(object).disconnect(int{}); });
 
 /// The object `watcher` serves has no descriptor any more, and one of its handlers has just returned: whether that is its
-/// end, `closed_by_its_handler()` of each io base. Out of line: nothing of it is on the path of a transport that is open.
+/// end, `ends_by_its_own_close()` of each io base. Out of line: nothing of it is on the path of a transport that is open.
+/// @return false for an object that is over already, or that was let go with no reason: stop(), a transport handed over.
 [[nodiscard]] QB_NOINLINE QB_COLD inline bool
 ends_by_its_own_close(event::io const &watcher, unsigned char const disposed, int &reason, int &system_error) noexcept {
-    if (disposed || !watcher.is_active())
-        return false; // over, or let go: stop(), a transport handed over
+    if (disposed || (!reason && !watcher.is_active()))
+        return false;
     if (!reason)
         reason = static_cast<int>(event::disconnect_reason::user_initiated);
     system_error = 0;
     return true;
 }
 
-/// What a timer's handler of an io object is followed by: each io base whose transport that handler closed ends, by its
-/// next dispatch, as after a `disconnect()` made there (Huly QB-1424).
-struct closed_in_a_timer {
+/// What a handler that no dispatch of an io base called is followed by -- its object's timer's, one its other base called:
+/// each io base whose transport that handler closed ends, by its next dispatch, as after a `disconnect()` made there
+/// (Huly QB-1424).
+struct closed_by_a_handler {
     template <typename Base>
     static void
     ends(Base &base) noexcept {
-        if constexpr (requires { base.closed_by_its_handler(); }) {
-            if (!detail::has_ended(base) && base.closed_by_its_handler()) [[unlikely]]
+        if constexpr (requires { base.lost_its_transport(); }) {
+            if (!detail::has_ended(base) && base.lost_its_transport() && base.ends_by_its_own_close()) [[unlikely]]
                 base.disconnect(base._reason);
         }
     }
@@ -295,9 +321,9 @@ struct closed_in_a_timer {
     static void
     after(T &object) noexcept {
         if constexpr (timeout_of_two_io_bases<T>)
-            detail::each_ending_base(object, [](auto &base) { closed_in_a_timer::ends(base); });
+            detail::each_ending_base(object, [](auto &base) { closed_by_a_handler::ends(base); });
         else
-            closed_in_a_timer::ends(qb::detail::reach<session_io_base_t<T>>(object));
+            closed_by_a_handler::ends(qb::detail::reach<session_io_base_t<T>>(object));
     }
 };
 
@@ -388,6 +414,7 @@ enum class suspended_dispatch : std::uint8_t {
     served,   ///< nothing more to read in this dispatch: it counts as served, and the write pass follows
     returned, ///< the dispatch is over (a read that would block)
     failed,   ///< the read failed, or a handler ended the connection: dispose
+    closed,   ///< a handler closed the transport, or handed it over (`input<>`: `io<>` slices in its own dispatch)
     resumed   ///< slice retained bytes without reading the socket
 };
 
@@ -593,6 +620,7 @@ private:
                                                       "ended in the handler, or the handler cleared the listener: nothing of it is read");
                         return;
                     }
+                    detail::closed_by_a_handler::after(Derived); // before its timer is armed again: one it closed has ended
                     if (detail::goes_on_after_its_timer(Derived)) {
                         detail::log_handler_exception("on(event::timer)", "the object goes on, its timer armed again: it serves every peer");
                         if (_timeout > 0. && !this->_async_event.is_active())
@@ -600,28 +628,27 @@ private:
                     } else
                         detail::log_handler_exception("on(event::timer)", "the object ends: it had ended before its handler threw");
                 }
-            } else if constexpr (detail::timeout_of_two_io_bases<_Derived>) {
+            } else if constexpr (detail::timeout_of_io_object<_Derived>) {
                 try {
                     Derived.on(event);
                 } catch (...) {
-                    if constexpr (detail::destructible_object<_Derived>) {
-                        if (frame.destroyed()) [[unlikely]] {
-                            detail::log_handler_destroyed_its_object("on(event::timer)");
-                            return;
-                        }
+                    // Ended only where it is still there: 3.3.0 let any object end in this handler (Huly QB-1424).
+                    if (!detail::thread_listener()._dispatched_object_lives()) [[unlikely]] {
+                        detail::log_handler_destroyed_its_object("on(event::timer)");
+                        return;
                     }
-                    detail::end_each_base_on_timer_exception(Derived);
+                    if constexpr (detail::timeout_of_two_io_bases<_Derived>)
+                        detail::end_each_base_on_timer_exception(Derived);
+                    else
+                        detail::end_on_handler_exception(qb::detail::reach<detail::session_io_base_t<_Derived>>(Derived), "on(event::timer)");
                 }
-            } else if constexpr (detail::timeout_of_io_object<_Derived>) {
-                detail::run_session_handler(qb::detail::reach<detail::session_io_base_t<_Derived>>(Derived), "on(event::timer)",
-                                            [this, &event] { Derived.on(event); });
             } else
                 Derived.on(event);
             // A handler that closed the transport of its object -- a connection found idle -- ended it (Huly QB-1424). The
             // object is read only where it is still there: 3.3.0 let any end in this handler.
             if constexpr (detail::timeout_of_io_object<_Derived>) {
                 if (detail::thread_listener()._dispatched_object_lives())
-                    detail::closed_in_a_timer::after(Derived);
+                    detail::closed_by_a_handler::after(Derived);
             }
         } else {
             this->_async_event.set(after);
@@ -2581,6 +2608,8 @@ public:
      * @details Sets the component's transport to non-blocking mode
      *          and starts the `event::io` watcher to listen for read events (`EV_READ`).
      *          Resets any previous disconnection reason (`_reason = 0`) and system error (`_system_error = 0`).
+     *          Where the system refuses that mode nothing is read or written, and the loop's next dispatch ends the component
+     *          with the error of the refusal (Huly QB-1414).
      *
      * @note **Usage:** This method should be called after setting up the transport (e.g., after `connect()` or `accept()`)
      *       and optionally setting a protocol via `switch_protocol()`. Once started, the component will automatically
@@ -2638,7 +2667,8 @@ public:
         _is_disposed  = detail::started_again<detail::component_t<_Derived>::has_server>(_is_disposed);
         _reason       = 0;
         _system_error = 0;
-        detail::component_of(Derived).transport().set_nonblocking(true);
+        if (!detail::made_nonblocking(detail::component_of(Derived).transport())) [[unlikely]]
+            return detail::end_refused_start(this->_async_event, _system_error);
         _nonblocking = true; // what the end of its transport knows (detail::end_transport): no second call
         this->_async_event.start(handle, read_events());
         if constexpr (detail::holds_input<decltype(qb_input_holder())>) {
@@ -3093,8 +3123,9 @@ private:
 #endif
     bool
     process_messages(std::size_t &to_flush, [[maybe_unused]] const auto &frame) {
-        _on_message = true;
-        while (const std::size_t ret = this->_protocol->getMessageSize()) {
+        _on_message     = true;
+        std::size_t ret = this->_protocol->getMessageSize();
+        while (ret != 0) {
             // onMessage() may switch_protocol() (e.g. handshake → HTTP/2 upgrade) or even clear_protocols() (retired: destroyed
             // once this read pass returns, QB-1278). The OLD protocol's should_flush() governs flushing the bytes of THIS
             // message, and it is a per-protocol invariant (no setter is ever called after construction): read here, before
@@ -3143,6 +3174,9 @@ private:
             if ((_reason | _read_paused) != 0 || !this->_protocol->ok()) [[unlikely]]
                 return __end_pass__(to_flush);
             __consume__(to_flush);
+            ret = this->_protocol->getMessageSize();
+            if (ret != 0 && lost_its_transport()) [[unlikely]]
+                break; // asked where another message waits: none is given to an object whose handler closed its transport
         }
         _on_message = false;
         // A framer that rejects its input invalidates itself and answers 0 -- a zero-length size
@@ -3151,6 +3185,8 @@ private:
         // event that a silent peer never sends (Huly QB-293). One predicted branch per read event.
         if (likely(this->_protocol->ok()))
             return true;
+        if (lost_its_transport())
+            return true; // refused, what followed the message whose handler closed it: its caller ends the pass
         if constexpr (detail::resets_input_per_read<_Derived>) {
             // The framer's own refusal, here alone: the protocol was usable when it was asked, and no handler has run since.
             if (!_reason && this->_protocol != no_protocol())
@@ -3342,17 +3378,18 @@ private:
         if (_reason || !_protocol->ok()) {
             // Protocol error — or no protocol at all (the NoProtocol sentinel reads ok() == false) — where no reason was
             // given; one that was -- by disconnect(), by a handler's exception -- stands (Huly QB-1394).
-            if (!_reason) {
-                _system_error = 0;  // Protocol error, not system error
-                _reason       = -1; // Use reason code -1 for protocol errors (reserved for qb-io)
-            }
+            if (!_reason && _system_error == 0) // an error set before any dispatch is a refused start's (detail::end_refused_start)
+                _reason = -1;                   // Use reason code -1 for protocol errors (reserved for qb-io)
             goto error;
         }
 
         if (likely(event._revents & EV_READ)) {
             // Reading suspended, or resumed with input the suspension retained: off this path (`suspended_read()`).
             if (_read_paused != detail::read_flowing) [[unlikely]] {
-                if (suspended_read() == detail::suspended_dispatch::failed)
+                const auto outcome = suspended_read();
+                if (outcome == detail::suspended_dispatch::closed)
+                    goto closed;
+                if (outcome == detail::suspended_dispatch::failed)
                     goto error;
                 goto dispatched;
             }
@@ -3392,14 +3429,17 @@ private:
                 if (frame.destroyed()) [[unlikely]]
                     return;
             }
-            if (!_protocol_list.end_dispatch<&input::_protocol_list, &input::_on_message>(alive, *this) || closed_by_its_handler())
+            const bool goes_on = _protocol_list.end_dispatch<&input::_protocol_list, &input::_on_message>(alive, *this);
+            if (lost_its_transport()) [[unlikely]]
+                goto closed;
+            if (!goes_on)
                 goto error;
 
             detail::asked<detail::operation::eof>(Derived).eof();
             handle_post_read();
             if constexpr (detail::declares_one_of<_Derived, event::pending_read, event::eof>) {
-                if (closed_by_its_handler())
-                    goto error;
+                if (lost_its_transport()) [[unlikely]]
+                    goto closed;
             }
             feed_held_input(ret);
         } else {
@@ -3415,33 +3455,46 @@ private:
         if (!detail::killed_by_its_loop(this->_async_event._revents)) [[likely]] // the watcher's own: nothing kept live
             return;
         _system_error = detail::set_killed_error_of(Derived); // every exit, after the read: the socket refused for good
+        goto error;
+    closed:
+        // A handler closed the transport: the object ends here, or it was let go, and its pass with it (Huly QB-1424).
+        if constexpr (detail::timeout_of_two_io_bases<_Derived>)
+            detail::closed_by_a_handler::after(Derived); // its other base has no transport either
+        if (!ends_by_its_own_close())
+            return;
     error:
         // No Windows would-block exemption (Huly QB-294): a genuine would-block goes to `dispatched:` on not_recv_error();
         // a read that failed reports its own error (EBADF for a descriptor closed behind the object), a watcher its
         // loop killed what set_killed_error() set, every other path a reason -- a WSAEWOULDBLOCK here is a stale one.
-        if (!_reason || detail::killed_by_its_loop(this->_async_event._revents)) // a kill under a reason: refused all the same
-            _system_error = _reason && _system_error == 0 ? detail::set_killed_error_of(Derived) : qb::io::socket::get_last_errno();
+        if (_system_error == 0 && (!_reason || detail::killed_by_its_loop(this->_async_event._revents))) // a kill under a reason: refused too
+            _system_error = _reason ? detail::set_killed_error_of(Derived) : qb::io::socket::get_last_errno();
         dispose();
     }
 
 private:
     /**
-     * @brief Whether a handler that has just returned closed the transport of this object and left it closed: `close()`, or
-     *        `transport().close()` (Huly QB-1424). The object then ends, as `disconnect()` ends it: with the reason it was given,
-     *        `user_initiated` otherwise, and no error.
-     * @details Asked after the handlers of a dispatch, before anything else of it: the number the descriptor had is the
-     *          system's, which may have given it to another object already. Not of an object that is stopped, or whose
-     *          transport was handed over -- a session taken out of its server --: it is told nothing, as by `stop()`.
+     * @brief Whether this object has no transport any more: a handler that has just returned closed it -- `close()`,
+     *        `transport().close()` --, or handed it over (Huly QB-1424).
+     * @details The one question of a dispatch, asked where a handler returned to it, before anything else of the pass: the
+     *          number the descriptor had is the system's, which may have given it to another object already. Nothing more is
+     *          read, written, dispatched or asked of the loop then: the pass goes to `closed:`.
      */
     [[nodiscard]] QB_GNU_ALWAYS_INLINE bool
-    closed_by_its_handler() noexcept {
-        if constexpr (requires { detail::component_of(Derived).transport().native_handle() == qb::io::invalid_socket; }) {
-            if (detail::component_of(Derived).transport().native_handle() == qb::io::invalid_socket) [[unlikely]]
-                return detail::ends_by_its_own_close(this->_async_event, _is_disposed, _reason, _system_error);
-        }
-        return false;
+    lost_its_transport() noexcept {
+        if constexpr (requires { detail::component_of(Derived).transport().native_handle() == qb::io::invalid_socket; })
+            return detail::component_of(Derived).transport().native_handle() == qb::io::invalid_socket;
+        else
+            return false;
     }
-    friend struct detail::closed_in_a_timer; // the same, of a timer's handler
+
+    /// Whether an object that lost its transport ends there, as `disconnect()` ends it: with the reason it was given,
+    /// `user_initiated` otherwise, and no error. Not one that was stopped, or whose transport was handed over -- a session
+    /// taken out of its server --: it is told nothing, as by `stop()`.
+    [[nodiscard]] bool
+    ends_by_its_own_close() noexcept {
+        return detail::ends_by_its_own_close(this->_async_event, _is_disposed, _reason, _system_error);
+    }
+    friend struct detail::closed_by_a_handler; // the same question, asked from outside a dispatch of this base
 
     /**
      * @brief A TLS read that must write before it reads -- a handshake message answering what it took -- could not,
@@ -3576,15 +3629,18 @@ private:
     QB_NOINLINE QB_COLD auto
     suspended_read() noexcept -> detail::suspended_dispatch {
         if (!reading_paused()) {
-            _read_paused = detail::read_flowing;
-            if (const bool alive = process_messages();
-                !_protocol_list.end_dispatch<&input::_protocol_list, &input::_on_message>(alive, *this) || closed_by_its_handler())
+            _read_paused       = detail::read_flowing;
+            const bool alive   = process_messages();
+            const bool goes_on = _protocol_list.end_dispatch<&input::_protocol_list, &input::_on_message>(alive, *this);
+            if (lost_its_transport())
+                return detail::suspended_dispatch::closed;
+            if (!goes_on)
                 return detail::suspended_dispatch::failed;
             detail::asked<detail::operation::eof>(Derived).eof();
             handle_post_read();
             if constexpr (detail::declares_one_of<_Derived, event::pending_read, event::eof>) {
-                if (closed_by_its_handler())
-                    return detail::suspended_dispatch::failed;
+                if (lost_its_transport())
+                    return detail::suspended_dispatch::closed;
             }
             feed_held_input();
             return detail::suspended_dispatch::served;
@@ -3820,6 +3876,8 @@ public:
      * @details Sets the component's transport to non-blocking mode
      *          and starts the `event::io` watcher to listen for write events (`EV_WRITE`).
      *          Resets any previous disconnection reason (`_reason = 0`) and system error (`_system_error = 0`).
+     *          Where the system refuses that mode nothing is read or written, and the loop's next dispatch ends the component
+     *          with the error of the refusal (Huly QB-1414).
      *
      * @note **Usage:** This method should be called after setting up the transport (e.g., after `connect()` or `accept()`).
      *       Once started, the component will automatically write buffered data (added via `publish()` or `operator<<`)
@@ -3862,7 +3920,8 @@ public:
         write_pass_asked();
         if constexpr (detail::answers_what_it_took<_Derived>)
             detail::output_access::seal(Derived); // what was built before this start leaves alone (Huly QB-1284)
-        detail::component_of(Derived).transport().set_nonblocking(true);
+        if (!detail::made_nonblocking(detail::component_of(Derived).transport())) [[unlikely]]
+            return detail::end_refused_start(this->_async_event, _system_error);
         _nonblocking = true; // what the end of its transport knows (detail::end_transport): no second call
         this->_async_event.start(detail::component_of(Derived).transport().native_handle(), EV_WRITE);
         if constexpr (detail::asks_write_passes<_Derived>) {
@@ -4384,10 +4443,6 @@ private:
                     Derived.on(std::move(evt__pending_write));
                 });
             }
-            if constexpr (detail::declares_one_of<_Derived, event::eos, event::pending_write>) {
-                if (closed_by_its_handler())
-                    goto error;
-            }
             goto dispatched;
         }
         if constexpr (detail::tls_io<_Derived>) {
@@ -4405,6 +4460,16 @@ private:
         }
         goto error;
     dispatched:
+        if constexpr (detail::declares_one_of<_Derived, event::eos, event::pending_write>) {
+            // A handler closed the transport: the object ends here, or it was let go, and its pass with it (Huly QB-1424).
+            if (lost_its_transport()) [[unlikely]] {
+                if constexpr (detail::timeout_of_two_io_bases<_Derived>)
+                    detail::closed_by_a_handler::after(Derived); // its other base has no transport either
+                if (!ends_by_its_own_close())
+                    return;
+                goto error;
+            }
+        }
         if (!detail::killed_by_its_loop(this->_async_event._revents)) [[likely]] // the watcher's own: nothing kept live
             return;
         _system_error = detail::set_killed_error_of(Derived); // every exit, after the write: the socket refused for good
@@ -4413,29 +4478,35 @@ private:
         // not_send_error(), against the same last error; a write that failed reports its own error, a watcher its
         // loop killed what set_killed_error() set, every other path a reason -- a WSAEWOULDBLOCK seen here could only
         // be a stale one, and honouring it left the component undisposed.
-        if (!_reason || detail::killed_by_its_loop(this->_async_event._revents)) // a kill under a reason: its error too
-            _system_error = _reason && _system_error == 0 ? detail::set_killed_error_of(Derived) : qb::io::socket::get_last_errno();
+        if (_system_error == 0 && (!_reason || detail::killed_by_its_loop(this->_async_event._revents))) // a kill under a reason: its error too
+            _system_error = _reason ? detail::set_killed_error_of(Derived) : qb::io::socket::get_last_errno();
         dispose();
     }
 
 private:
     /**
-     * @brief Whether a handler that has just returned closed the transport of this object and left it closed: `close()`, or
-     *        `transport().close()` (Huly QB-1424). The object then ends, as `disconnect()` ends it: with the reason it was given,
-     *        `user_initiated` otherwise, and no error.
-     * @details Asked after the handlers of a dispatch, before anything else of it: the number the descriptor had is the
-     *          system's, which may have given it to another object already. Not of an object that is stopped, or whose
-     *          transport was handed over -- a session taken out of its server --: it is told nothing, as by `stop()`.
+     * @brief Whether this object has no transport any more: a handler that has just returned closed it -- `close()`,
+     *        `transport().close()` --, or handed it over (Huly QB-1424).
+     * @details The one question of a dispatch, asked where a handler returned to it, before anything else of the pass: the
+     *          number the descriptor had is the system's, which may have given it to another object already. Nothing more is
+     *          read, written, dispatched or asked of the loop then: the pass goes to `closed:`.
      */
     [[nodiscard]] QB_GNU_ALWAYS_INLINE bool
-    closed_by_its_handler() noexcept {
-        if constexpr (requires { detail::component_of(Derived).transport().native_handle() == qb::io::invalid_socket; }) {
-            if (detail::component_of(Derived).transport().native_handle() == qb::io::invalid_socket) [[unlikely]]
-                return detail::ends_by_its_own_close(this->_async_event, _is_disposed, _reason, _system_error);
-        }
-        return false;
+    lost_its_transport() noexcept {
+        if constexpr (requires { detail::component_of(Derived).transport().native_handle() == qb::io::invalid_socket; })
+            return detail::component_of(Derived).transport().native_handle() == qb::io::invalid_socket;
+        else
+            return false;
     }
-    friend struct detail::closed_in_a_timer; // the same, of a timer's handler
+
+    /// Whether an object that lost its transport ends there, as `disconnect()` ends it: with the reason it was given,
+    /// `user_initiated` otherwise, and no error. Not one that was stopped, or whose transport was handed over -- a session
+    /// taken out of its server --: it is told nothing, as by `stop()`.
+    [[nodiscard]] bool
+    ends_by_its_own_close() noexcept {
+        return detail::ends_by_its_own_close(this->_async_event, _is_disposed, _reason, _system_error);
+    }
+    friend struct detail::closed_by_a_handler; // the same question, asked from outside a dispatch of this base
 
     /// Writability watched, the watcher started for it if it was not: what `ready_to_write()` does, less the write pass
     /// a datagram object may ask of its loop there. Not for a component that is stopped: its `start()` watches
@@ -4772,6 +4843,7 @@ class io : public base<io<_Derived>, event::io> {
     bool                  _read_waits   = false;     /**< TLS: writability was watched for a read; the transport says if one waits still. */
     bool                  _tls_read_due = false;     /**< TLS: a record OpenSSL held left under a suspension: a read is due at the resume. */
     bool                  _closes_clean = false;     /**< `close_after_deliver()` ended the protocol: no error of it (Huly QB-1424). */
+    std::uint8_t          _starts       = 0;         /**< start() counted: whether a handler started the object on another connection. */
     std::size_t _max_message_size       = QB_MAX_MESSAGE_SIZE; /**< Maximum allowed message size for DoS protection. Configurable at runtime. */
     std::size_t _bytes_read             = 0;                   /**< Total number of bytes read from the transport. */
     std::size_t _bytes_written          = 0;                   /**< Total number of bytes written to the transport. */
@@ -4873,6 +4945,7 @@ class io : public base<io<_Derived>, event::io> {
         // delivery. Scoped to `!_reason`: an aborting disconnect() delivered nothing and stays silent.
         if (!_reason) {
             if constexpr (qb::has_on<_Derived, event::eos>) {
+                const auto connection = _starts;
                 // A throw ends a connection (`handler_error`, Huly QB-1283): begin_linger() below answers false to the
                 // reason, as to a disconnect() the hook made.
                 if constexpr (detail::destructible_object<_Derived>) {
@@ -4890,6 +4963,10 @@ class io : public base<io<_Derived>, event::io> {
                         auto evt__eos = event::eos{};
                         Derived.on(std::move(evt__eos));
                     });
+                // Closed by that hook, it ends as its caller finds it; started on another connection, that one goes on:
+                // neither is the delivered one, whose peer is waited for below (Huly QB-1424).
+                if (lost_its_transport() || connection != _starts)
+                    return true;
             }
         }
         // Delivered -- and, for a server session, not closed yet: a peer still sending would turn the close into a
@@ -4929,6 +5006,10 @@ class io : public base<io<_Derived>, event::io> {
     /// The linger bound elapsed: flagged here, ended by the dispatch this feeds (linger_timer).
     void
     linger_expired() noexcept {
+        if (lost_its_transport() && !this->_async_event.is_active()) [[unlikely]] {
+            end_linger(); // stopped, then closed, from no handler of its own: let go, there is nobody to tell (Huly QB-1424)
+            return;
+        }
         _linger_spent = true;
         this->_async_event.feed_event(EV_READ);
     }
@@ -4942,22 +5023,32 @@ class io : public base<io<_Derived>, event::io> {
     }
 
     /**
-     * @brief Whether a handler that has just returned closed the transport of this object and left it closed: `close()`, or
-     *        `transport().close()` (Huly QB-1424). The object then ends, as `disconnect()` ends it: with the reason it was given,
-     *        `user_initiated` otherwise, and no error.
-     * @details Asked after the handlers of a dispatch, before anything else of it: the number the descriptor had is the
-     *          system's, which may have given it to another object already. Not of an object that is stopped, or whose
-     *          transport was handed over -- a session taken out of its server --: it is told nothing, as by `stop()`.
+     * @brief Whether this object has no transport any more: a handler that has just returned closed it -- `close()`,
+     *        `transport().close()` --, or handed it over (Huly QB-1424).
+     * @details The one question of a dispatch, asked where a handler returned to it, before anything else of the pass: the
+     *          number the descriptor had is the system's, which may have given it to another object already. Nothing more is
+     *          read, written, dispatched or asked of the loop then: the pass goes to `closed:`.
      */
     [[nodiscard]] QB_GNU_ALWAYS_INLINE bool
-    closed_by_its_handler() noexcept {
-        if constexpr (requires { detail::component_of(Derived).transport().native_handle() == qb::io::invalid_socket; }) {
-            if (detail::component_of(Derived).transport().native_handle() == qb::io::invalid_socket) [[unlikely]]
-                return detail::ends_by_its_own_close(this->_async_event, _is_disposed, _reason, _system_error);
-        }
+    lost_its_transport() noexcept {
+        if constexpr (requires { detail::component_of(Derived).transport().native_handle() == qb::io::invalid_socket; })
+            return detail::component_of(Derived).transport().native_handle() == qb::io::invalid_socket;
+        else
+            return false;
+    }
+
+    /// Whether an object that lost its transport ends there, as `disconnect()` ends it: with the reason it was given,
+    /// `user_initiated` otherwise, and no error. Not one that was stopped, or whose transport was handed over -- a session
+    /// taken out of its server --: it is told nothing, as by `stop()`, and the bound of a wait for its peer ends with it.
+    [[nodiscard]] QB_NOINLINE QB_COLD bool
+    ends_by_its_own_close() noexcept {
+        if (detail::ends_by_its_own_close(this->_async_event, _is_disposed, _reason, _system_error))
+            return true;
+        if (_lingering)
+            end_linger();
         return false;
     }
-    friend struct detail::closed_in_a_timer; // the same, of a timer's handler
+    friend struct detail::closed_by_a_handler; // the same question, asked from outside a dispatch of this base
 
     /**
      * @brief A TLS read that must write before it reads -- a handshake message answering what it took -- could not,
@@ -5399,6 +5490,8 @@ public:
      *          Resets any previous disconnection reason (`_reason = 0`) and system error (`_system_error = 0`).
      *          Write events (`EV_WRITE`) are automatically enabled when data is published via `publish()` or `operator<<`
      *          -- and at once when `out()` already holds data published before `start()` (Huly QB-202).
+     *          Where the system refuses that mode nothing is read or written, and the loop's next dispatch ends the component
+     *          with the error of the refusal (Huly QB-1414).
      *
      * @note **Usage:** This method should be called after setting up the transport (e.g., after `connect()` or `accept()`)
      *       and optionally setting a protocol via `switch_protocol()`. Once started, the component will automatically
@@ -5480,11 +5573,15 @@ public:
         _is_disposed  = detail::started_again<detail::component_t<_Derived>::has_server>(_is_disposed);
         _reason       = 0;
         _system_error = 0;
+        ++_starts;
+        if (_lingering && _protocol->ok()) [[unlikely]]
+            end_linger(); // another connection's bound: one that waits for its peer has a protocol that ended (Huly QB-1424)
         if constexpr (detail::tls_io<_Derived>)
             _tls_arm = false; // an empty arm a stop() dropped, as it drops the watcher's writability
         if constexpr (detail::answers_what_it_took<_Derived>)
             detail::output_access::seal(Derived); // what was built before this start leaves alone (Huly QB-1284)
-        detail::component_of(Derived).transport().set_nonblocking(true);
+        if (!detail::made_nonblocking(detail::component_of(Derived).transport())) [[unlikely]]
+            return detail::end_refused_start(this->_async_event, _system_error);
         _nonblocking = true; // what the end of its transport knows (detail::end_transport): no second call
         // What was published before start() leaves now (Huly QB-202): publish() asked for EV_WRITE on
         // a stopped watcher, and arming EV_READ alone overwrote it -- a command a reconnecting client
@@ -6309,8 +6406,9 @@ private:
 #endif
     bool
     process_messages(std::size_t &to_flush) {
-        _on_message = true;
-        while (const std::size_t ret = this->_protocol->getMessageSize()) {
+        _on_message     = true;
+        std::size_t ret = this->_protocol->getMessageSize();
+        while (ret != 0) {
             // onMessage() may switch_protocol() (handshake → upgrade) or even clear_protocols() (retired: destroyed
             // once this read pass returns, QB-1278). The OLD protocol's should_flush() governs flushing the bytes of THIS
             // message, and it is a per-protocol invariant (no setter is ever called after construction): read here, before
@@ -6363,6 +6461,9 @@ private:
             if ((_reason | _read_paused) != 0 || !this->_protocol->ok()) [[unlikely]]
                 return __end_pass__(to_flush);
             __consume__(to_flush);
+            ret = this->_protocol->getMessageSize();
+            if (ret != 0 && lost_its_transport()) [[unlikely]]
+                break; // asked where another message waits: none is given to an object whose handler closed its transport
         }
         _on_message = false;
         // A framer that rejects its input invalidates itself and answers 0 -- a zero-length size
@@ -6372,6 +6473,8 @@ private:
         // already published for earlier messages is delivered first, as for close_after_deliver().
         if (likely(this->_protocol->ok()))
             return true;
+        if (lost_its_transport())
+            return true; // refused, what followed the message whose handler closed it: its caller ends the pass
         if constexpr (detail::resets_input_per_read<_Derived>) {
             // The framer's own refusal, here alone: the protocol was usable when it was asked, and no handler has run since.
             if (!_reason && this->_protocol != no_protocol())
@@ -6429,7 +6532,8 @@ private:
             }
         }
         if (ends && detail::asked<detail::operation::pending_write>(Derived).pendingWrite()) {
-            this->ready_to_write();
+            if (!lost_its_transport()) // else nothing is watched: its caller ends the pass
+                this->ready_to_write();
             _on_message = false;
             return true;
         }
@@ -6820,6 +6924,8 @@ private:
                 switch (outcome) {
                     case detail::suspended_dispatch::returned:
                         goto dispatched;
+                    case detail::suspended_dispatch::closed: // `input<>`'s answer: here the loop is this dispatch's own
+                        goto closed;
                     case detail::suspended_dispatch::failed:
                         goto error;
                     case detail::suspended_dispatch::served:
@@ -6877,16 +6983,18 @@ private:
                 if (!alive && frame.destroyed()) [[unlikely]]
                     return;
                 // The protocols it retired end under the frame: false for an object one of their destructors destroyed.
-                if (!_protocol_list.end_framed_dispatch<&io::_protocol_list, &io::_on_message, detail::frame_mark>(alive, *this)) {
-                    if (frame.destroyed()) [[unlikely]]
-                        return;
-                    goto error;
-                }
-            } else if (const bool alive = process_messages(); !_protocol_list.end_dispatch<&io::_protocol_list, &io::_on_message>(alive, *this))
-                goto error;
-            // The object is there, and no other handler of it is called once one has closed its transport, nor is anything
-            // read or written: over TLS either would reach whatever has the descriptor's number by now (Huly QB-1424).
-            if (closed_by_its_handler())
+                ok = _protocol_list.end_framed_dispatch<&io::_protocol_list, &io::_on_message, detail::frame_mark>(alive, *this);
+                if (!ok && frame.destroyed()) [[unlikely]]
+                    return;
+            } else {
+                const bool alive = process_messages();
+                ok               = _protocol_list.end_dispatch<&io::_protocol_list, &io::_on_message>(alive, *this);
+            }
+            // The object is there. Its transport may not be: no other handler of it is called then, nor is anything read,
+            // written or asked of its watcher, whose number may be another object's by now (Huly QB-1424).
+            if (lost_its_transport()) [[unlikely]]
+                goto closed;
+            if (!ok)
                 goto error;
 
             detail::asked<detail::operation::eof>(Derived).eof();
@@ -6900,8 +7008,8 @@ private:
                     __drop_incomplete_frame__(); // handle_post_read()'s, past the mark
             }
             if constexpr (detail::declares_one_of<_Derived, event::pending_read, event::eof>) {
-                if (closed_by_its_handler())
-                    goto error;
+                if (lost_its_transport()) [[unlikely]]
+                    goto closed;
             }
             if constexpr (detail::holds_input<decltype(qb_input_holder())> || detail::tls_io<_Derived>) {
                 // A resumed pass did not read. A previous short read cannot tell us what TLS now holds.
@@ -6951,8 +7059,8 @@ private:
                             return;
                     }
                     if constexpr (qb::has_on<_Derived, event::pending_write>) {
-                        if (closed_by_its_handler())
-                            goto error;
+                        if (lost_its_transport()) [[unlikely]]
+                            goto closed;
                     }
                     goto dispatched;
                 }
@@ -6966,8 +7074,8 @@ private:
             } else if (!handle_write(restore_read))
                 goto error;
             if constexpr (detail::declares_one_of<_Derived, event::eos, event::pending_write>) {
-                if (closed_by_its_handler())
-                    goto error;
+                if (lost_its_transport()) [[unlikely]]
+                    goto closed;
             }
             if (restore_read) {
                 // There is no eos handler. The last user call is behind us, and changing
@@ -6993,7 +7101,8 @@ private:
         if (!detail::killed_by_its_loop(event._revents)) [[likely]]
             return;
     killed:
-        _system_error = detail::set_killed_error_of(Derived);
+        if (_system_error == 0) // else a start() the system refused (detail::end_refused_start)
+            _system_error = detail::set_killed_error_of(Derived);
         goto error;
     unserved:
         // Nothing was read or written: the not-ok path, the one place a lingering close is served -- the ok
@@ -7018,6 +7127,11 @@ private:
         // reason a handler's not_ok() tells, on input<> too. A close_after_deliver() ends clean (Huly QB-1424).
         if (!_reason && !_protocol->ok() && !_closes_clean)
             _reason = static_cast<int>(event::disconnect_reason::protocol_error);
+        goto error;
+    closed:
+        // A handler closed the transport: the object ends here, or it was let go, and its pass with it (Huly QB-1424).
+        if (!ends_by_its_own_close())
+            return;
     error:
         end_failed_dispatch(event);
     }
