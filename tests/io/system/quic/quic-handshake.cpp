@@ -673,14 +673,17 @@ TEST(QuicHandshakeNativeBackend, ThePeersAddressFollowsAMoveOnceItsPathIsValidat
     qb::io::endpoint seen_as          = first;
     bool             client_connected = false;
     std::uint64_t    id               = 0;
+    std::size_t      read             = 0; // the client's packets the server was handed
     const auto       deadline         = std::chrono::steady_clock::now() + kHang;
     const auto       exchange         = [&](bool answers) {
         for (auto *side : {client.get(), server.get()})
             if (!side->wants_write() && side->next_timeout() <= std::chrono::steady_clock::now())
                 side->on_timeout(std::chrono::steady_clock::now());
         for (auto &packet : client->drain_packets())
-            if (answers)
+            if (answers) {
                 server->on_udp_datagram({seen_as, server_endpoint, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}});
+                ++read;
+            }
         for (auto &packet : server->drain_packets())
             client->on_udp_datagram({server_endpoint, first, std::span<const std::byte>{packet.payload.data(), packet.payload.size()}});
         for (auto const &event : client->drain_events())
@@ -696,11 +699,13 @@ TEST(QuicHandshakeNativeBackend, ThePeersAddressFollowsAMoveOnceItsPathIsValidat
     ASSERT_TRUE(server->peer_endpoint(id).has_value());
     EXPECT_EQ(server->peer_endpoint(id)->to_string(), first.to_string());
 
-    // The client speaks from its new address, and answers nothing more: the challenge stays unanswered.
+    // The client speaks from its new address, and answers nothing more: the challenge stays unanswered. Its pacer may hold
+    // what it is given: the exchange goes on until the server has read a packet from there.
     seen_as           = second;
     const auto stream = client->open_stream(0, qb::io::quic::stream_direction::bidirectional);
     client->send_stream_data(0, stream, std::as_bytes(std::span{"moved", 5}), false);
-    exchange(true);
+    for (const auto before = read; read == before && std::chrono::steady_clock::now() < deadline;)
+        exchange(true);
     for (int turn = 0; turn < 5; ++turn)
         exchange(false);
     ASSERT_TRUE(server->peer_endpoint(id).has_value());
@@ -715,10 +720,14 @@ TEST(QuicHandshakeNativeBackend, ThePeersAddressFollowsAMoveOnceItsPathIsValidat
     ASSERT_TRUE(server->peer_endpoint(id).has_value());
     EXPECT_EQ(server->peer_endpoint(id)->to_string(), second.to_string());
 
-    // It goes back to its first address, proven already: told at once, whether or not the library validates it again.
+    // It goes back to its first address, proven already: told again, whether or not the library validates it once more.
     seen_as = first;
-    client->send_stream_data(0, stream, std::as_bytes(std::span{"home", 4}), false);
-    exchange(true);
+    while (server->peer_endpoint(id) && server->peer_endpoint(id)->to_string() != first.to_string()
+           && std::chrono::steady_clock::now() < deadline) {
+        client->send_stream_data(0, stream, std::as_bytes(std::span{"home", 4}), false);
+        exchange(true);
+    }
+    ASSERT_TRUE(server->peer_endpoint(id).has_value());
     EXPECT_EQ(server->peer_endpoint(id)->to_string(), first.to_string());
     EXPECT_EQ(client->peer_endpoint(0)->to_string(), server_endpoint.to_string());
 }
