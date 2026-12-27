@@ -287,6 +287,8 @@ public:
         qb::detail::consume_front(_in, size); // a handler that closed the stream emptied it
     }
 
+    /// Closes this side alone: what the two buffers hold is dropped, and nothing more is published. The peer is told nothing
+    /// and its data still comes to the session's handlers: `disconnect()` is what ends the session.
     void
     close() noexcept {
         _open = false;

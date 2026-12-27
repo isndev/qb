@@ -151,9 +151,9 @@ public:
      *       `disconnect_reason::message_too_large` (`-2`).
      *
      * @note **Datagrams** (Huly QB-1381): a component on a datagram transport serves every peer on one socket. A datagram
-     *       refused here -- `not_ok()`, whatever size is answered, or a size past `max_message_size()` or past what is
-     *       pending -- is dropped from there and counted (`transport::udp::dropped_reads()`), the protocol is `reset()`
-     *       and `ok()` again, and the next datagram is served.
+     *       refused here -- `not_ok()`, whatever size is answered, or a size past `max_message_size()`, or past what is
+     *       pending where `should_flush()` is true, the size a count of octets -- is dropped from there and counted
+     *       (`transport::udp::dropped_reads()`), the protocol is `reset()` and `ok()` again, and the next datagram is served.
      */
     virtual std::size_t getMessageSize() noexcept = 0;
 
