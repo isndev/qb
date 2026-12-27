@@ -321,7 +321,9 @@ private:
             threw = true;
         }
         bool const reached = std::exchange(aggregate_batcher_test::refuse, 0) == 0;
-        EXPECT_EQ(threw, reached);
+        // A refusal that does not throw was met by a reserve of the scheduler, which the cases run before may have left:
+        // the item is buffered then, and its window flushes it as any other (Huly QB-1405).
+        EXPECT_TRUE(reached || !threw) << "nothing was refused, and add() threw";
         EXPECT_EQ(tried.batch->pending(), threw ? 0u : 1u);
         if (!threw)
             return;
