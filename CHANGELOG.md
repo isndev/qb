@@ -1262,9 +1262,9 @@ policy.
 - **A handler may close its transport: the input is left empty (Huly QB-1381).** `istream::flush()`, like the
   `flush()` of a QUIC stream session, leaves the input empty when it is asked for more octets than the input holds.
   So a message whose handler calls the `close()` of its transport, which empties the input, is the last one
-  handed over: on TCP, on UDP, by a file watcher's `read_all()` and on a QUIC stream. A protocol over a buffer of your
-  own whose end is a sentinel without a size calls `reset()` when that buffer is emptied. The instructions of a TCP
-  message read and dispatched are no more than in 3.3.0 (g++ 14 and clang 19, x86-64).
+  handed over: on TCP, on UDP, by a file watcher's `read_all()` and on a QUIC stream. Over a buffer of your own that
+  tells neither `end() - begin()` nor `size()`, call `reset()` on the protocol when that buffer is emptied. The
+  instructions of a TCP message read and dispatched are no more than in 3.3.0 (g++ 14 and clang 19, x86-64).
 
 - **The text of a QUIC close names the TLS alert it was made for (Huly QB-1427).** A connection that refuses its peer in
   the handshake said `QUIC packet read failed: ERR_CRYPTO`, whatever the refusal. It now adds the alert's name, such as

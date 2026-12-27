@@ -451,11 +451,15 @@ public:
         if constexpr (std::is_same_v<std::remove_cvref_t<decltype(buffer)>, qb::allocator::pipe<char>>) {
             return __find__<qb::detail::octet_blocks>(buffer);
         } else {
-            // A custom buffer may expose a non-copyable iterator or an unsized sentinel. One that tells its size and holds
-            // fewer octets than were looked at was emptied since: searched from its beginning, as a pipe is. One that does
-            // not is searched from where the last search ended: who empties it calls `reset()`.
+            // A custom buffer may expose a non-copyable iterator or an unsized sentinel. One that tells what it holds, by
+            // `end() - begin()` or else by `size()`, and holds fewer octets than were looked at was emptied since: searched
+            // from its beginning, as a pipe is. One that tells neither is searched from where the last search ended: who
+            // empties it calls `reset()`.
             if constexpr (requires { static_cast<std::ptrdiff_t>(buffer.end() - buffer.begin()); }) {
                 if (_offset > static_cast<std::size_t>(buffer.end() - buffer.begin())) [[unlikely]]
+                    _offset = 0;
+            } else if constexpr (requires { static_cast<std::size_t>(buffer.size()); }) {
+                if (_offset > static_cast<std::size_t>(buffer.size())) [[unlikely]]
                     _offset = 0;
             }
             auto it = buffer.begin() + _offset;
@@ -554,7 +558,7 @@ public:
     getMessageSize() noexcept final {
         constexpr auto whole  = static_cast<std::ptrdiff_t>(_SizeBytes);
         const auto    &buffer = qb::io::async::detail::framed_input(this->_io);
-        const auto     left   = (buffer.end() - buffer.begin()) - static_cast<std::ptrdiff_t>(_offset); // to look at
+        const auto     left   = static_cast<std::ptrdiff_t>(buffer.end() - buffer.begin()) - static_cast<std::ptrdiff_t>(_offset); // to look at
         if (left < whole)
             return left >= 0 ? 0 : __search_again__();
 

@@ -25,6 +25,8 @@
  *     payload that is one byte short (no frame) then exactly complete (one frame).
  */
 
+#include <algorithm>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -671,6 +673,102 @@ public:
     onMessage(std::size_t) noexcept final {}
 };
 
+// A custom buffer whose octets stay in place, `held` of them the message's: a search that goes past those it holds reads
+// octets of the array.
+struct fixed_octets {
+    char        octets[64]{};
+    std::size_t held = 0;
+    void
+    assign(std::string_view text) noexcept {
+        held = text.copy(octets, sizeof octets);
+    }
+    [[nodiscard]] std::size_t
+    size() const noexcept {
+        return held;
+    }
+};
+
+// Its end is compared with, not subtracted: `size()` alone tells how much it holds.
+struct unsized_end_octets : fixed_octets {
+    struct sentinel {
+        const char *end;
+        friend bool
+        operator==(const char *at, const sentinel &self) noexcept {
+            return at >= self.end;
+        }
+    };
+    [[nodiscard]] const char *
+    begin() const noexcept {
+        return octets;
+    }
+    [[nodiscard]] sentinel
+    end() const noexcept {
+        return {octets + held};
+    }
+};
+
+// Its positions are subtracted, and the distance is unsigned.
+struct unsigned_distance_octets : fixed_octets {
+    struct position {
+        const unsigned_distance_octets *in;
+        std::size_t                     at;
+                                        operator const void *() const noexcept {
+            return in->octets + std::min(at, sizeof in->octets - 2);
+        }
+        position &
+        operator++() noexcept {
+            ++at;
+            return *this;
+        }
+        friend position
+        operator+(position from, std::integral auto count) noexcept {
+            return {from.in, from.at + static_cast<std::size_t>(count)};
+        }
+        friend std::size_t
+        operator-(const position &last, const position &first) noexcept {
+            return last.at - first.at;
+        }
+        // Past the array a position is the end, whichever it is compared with: a search that missed its end stops there.
+        friend bool
+        operator==(const position &one, const position &other) noexcept {
+            return one.at == other.at || one.at >= sizeof one.in->octets;
+        }
+    };
+    [[nodiscard]] position
+    begin() const noexcept {
+        return {this, 0};
+    }
+    [[nodiscard]] position
+    end() const noexcept {
+        return {this, held};
+    }
+};
+
+template <typename Octets>
+struct CustomProbe {
+    using base_io_t = qb::io::async::buffered_io<CustomProbe>;
+    Octets input;
+    Octets &
+    in() noexcept {
+        return input;
+    }
+};
+class UnsizedEndLine : public qb::protocol::base::byte_terminated<CustomProbe<unsized_end_octets>, '\n'> {
+public:
+    using byte_terminated::byte_terminated;
+    void
+    onMessage(std::size_t) noexcept final {}
+};
+struct LineFeed {
+    static constexpr char _EndBytes[] = "\r\n";
+};
+class UnsignedDistanceLine : public qb::protocol::base::bytes_terminated<CustomProbe<unsigned_distance_octets>, LineFeed> {
+public:
+    using bytes_terminated::bytes_terminated;
+    void
+    onMessage(std::size_t) noexcept final {}
+};
+
 // `Framer` has looked at `held` octets that hold no message; the input is emptied under it, as a `close()` made in a
 // handler empties it, and `next` comes. What it answers for the empty input, then for `next`, `size` octets of a message.
 template <typename Framer>
@@ -720,4 +818,37 @@ TEST(ProtocolBaseFraming, ADelimiterIsSearchedInWhatAnInputEmptiedUnderItsProtoc
     ASSERT_EQ(line.getMessageSize(), 0u);
     probe.in() = "abc\n";
     EXPECT_EQ(line.getMessageSize(), 4u);
+}
+
+/**
+ * @test The same over a buffer that tells what it holds by `size()` alone, its end only compared with.
+ */
+TEST(ProtocolBaseFraming, ABufferEmptiedUnderItsProtocolTellsItByItsSizeWhereItsEndIsNotSubtracted) {
+    CustomProbe<unsized_end_octets> probe;
+    UnsizedEndLine                  line{probe};
+    probe.in().assign(std::string(40, 'x'));
+    ASSERT_EQ(line.getMessageSize(), 0u);
+    probe.in().assign("abc\n");
+    EXPECT_EQ(line.getMessageSize(), 4u) << "the search went on after the octets of the message before";
+    probe.in().assign(std::string(40, 'x'));
+    ASSERT_EQ(line.getMessageSize(), 0u);
+    probe.in().assign(std::string(40, 'x') + "\n");
+    EXPECT_EQ(line.getMessageSize(), 41u);
+}
+
+/**
+ * @test The same over a buffer whose positions are an unsigned distance apart: fewer octets than were looked at is not a
+ *       great many.
+ */
+TEST(ProtocolBaseFraming, ABufferEmptiedUnderItsProtocolTellsItByADistanceThatIsUnsigned) {
+    CustomProbe<unsigned_distance_octets> probe;
+    UnsignedDistanceLine                  line{probe};
+    probe.in().assign(std::string(40, 'x'));
+    ASSERT_EQ(line.getMessageSize(), 0u);
+    probe.in().assign("\r\n");
+    EXPECT_EQ(line.getMessageSize(), 2u) << "the search went on after the octets of the message before";
+    probe.in().assign(std::string(40, 'x'));
+    ASSERT_EQ(line.getMessageSize(), 0u);
+    probe.in().assign(std::string(40, 'x') + "\r\n");
+    EXPECT_EQ(line.getMessageSize(), 42u);
 }
