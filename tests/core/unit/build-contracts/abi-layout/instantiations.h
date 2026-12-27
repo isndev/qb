@@ -480,10 +480,6 @@ template class qb::io::async::quic::endpoint_with_sessions<qb::io::async::quic::
                                                            qb_abi_reach::quic_session_stub>;
 template class qb::io::async::quic::endpoint_with_sessions<qb::io::async::quic::endpoint, qb_abi_reach::quic_connector_stub,
                                                            qb_abi_reach::quic_void_client_stub>;
-// The registry asks each class it serves whether it leaves its drains to qb's server or to qb's connector
-// (`facades_tell_all()`): the one it does not derive from is made a class of too, keyed by its types.
-template class qb::io::async::quic::server<qb_abi_reach::quic_connector_stub, qb_abi_reach::quic_void_client_stub>;
-template class qb::io::async::quic::connector<qb_abi_reach::quic_server_stub, qb_abi_reach::quic_session_stub>;
 template class qb::ServiceActor<qb::PubSub<qb_abi_reach::event_stub>>;
 template class qb::router::memh<qb::Event>::Disposer<qb_abi_reach::event_stub>;
 template class qb::router::memh<qb::Event>::EventResolver<qb_abi_reach::event_stub>;
