@@ -209,6 +209,9 @@ TEST(InitStashLifetime, ActivationDeadlineDisposesStash) {
 // ===========================================================================
 // 1d. Stash overflow cap: the dropped overflow events are disposed too.
 // ===========================================================================
+// The cap itself, read as a program reads it: the pages give the number, and a program sizes a burst by the name.
+static_assert(qb::VirtualCore::kActivationStashCap == 4096u, "the stash of an Activating actor holds the 4096 events the pages say");
+
 TEST(InitStashLifetime, StashOverflowDisposesAllDroppedPayloads) {
     PayloadEvent::live.store(0);
     // Overflowing the cap itself forces the activation to fail (the actor parks until that

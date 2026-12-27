@@ -674,6 +674,50 @@ consume_explicit_move128() {
     co_return o;
 }
 
+#if !defined(_MSC_VER) || defined(__clang__) // cl refuses such a T here: range_stream() takes it by value (C2719)
+/// What range_stream() counts with, aligned to two cache lines; each object made says whether it sits there.
+struct alignas(128) Index128 {
+    static inline alignment_census made;
+    int                            value = 0;
+
+    explicit Index128(int v) noexcept
+        : value(v) {
+        made.record(opaque_address(this), alignof(Index128));
+    }
+    Index128(Index128 const &o) noexcept
+        : value(o.value) {
+        made.record(opaque_address(this), alignof(Index128));
+    }
+    Index128 &operator=(Index128 const &) = default;
+    Index128
+    operator++(int) noexcept {
+        Index128 before(*this);
+        ++value;
+        return before;
+    }
+    friend bool
+    operator>=(Index128 const &a, Index128 const &b) noexcept {
+        return a.value >= b.value;
+    }
+};
+
+/// Ranges of two values each, all made before the first is read.
+task<Observed128>
+consume_ranges128(int const ranges) {
+    Observed128                         o;
+    std::vector<async_stream<Index128>> made;
+    spacers                             between;
+    for (int i = 0; i < ranges; ++i) {
+        made.push_back(range_stream(Index128{10 * i}, Index128{10 * i + 2}));
+        between.push_back(std::make_unique<std::uint64_t>(i));
+    }
+    for (auto &range : made)
+        for (auto const &index : co_await range.collect())
+            o.values.push_back(index.value);
+    co_return o;
+}
+#endif
+
 /// Runs a task that never waits on the loop to its end, without a scheduler, and reads its value where the promise
 /// keeps it; null when it did not end with a value.
 template <typename T>
@@ -1135,3 +1179,26 @@ TEST_F(OverAlignedPromise, ASwappingMoveAssignmentAlignedPastTheCacheLineSwapsWi
     else
         EXPECT_NE(after, (std::vector<int>{1})) << "the operand of the second co_yield got the previous value back";
 }
+
+#if !defined(_MSC_VER) || defined(__clang__)
+/**
+ * @test range_stream() of a type aligned past the cache line gives each value of the range, and every object it makes of
+ *       the type -- the count it keeps, the end it captures, the value in a promise -- sits at the type's alignment.
+ */
+TEST_F(OverAlignedPromise, ARangeStreamOfATypeAlignedPastTheCacheLineKeepsItAtItsAlignment) {
+    constexpr int          ranges = 16;
+    std::vector<long long> expected;
+    for (int i = 0; i < ranges; ++i)
+        for (int const value : {10 * i, 10 * i + 1})
+            expected.push_back(value);
+    Index128::made = {};
+
+    auto const               consumer = consume_ranges128(ranges);
+    Observed128 const *const o        = run_to_end(consumer);
+    ASSERT_NE(o, nullptr) << "the consumer did not end with a value";
+    EXPECT_EQ(o->values, expected);
+    EXPECT_GE(Index128::made.seen, static_cast<std::size_t>(ranges) * 6) << "fewer objects than a range alone makes";
+    EXPECT_EQ(Index128::made.misaligned, 0u) << "of " << Index128::made.seen << ", the first at " << Index128::made.first_off << " mod "
+                                             << alignof(Index128);
+}
+#endif

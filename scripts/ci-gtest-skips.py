@@ -765,6 +765,11 @@ def self_test(script=__file__):
          ["ctest:planted-missing"], "row", 1,
          ["planted-missing: ctest's status notrun, Unable to find executable -- not a skip a list holds, and the row "
           "cannot be judged", "not judged"], ["[skip] ctest:planted-missing", "listed and not skipped"]),
+        ("an entry ctest could not run, its message naming SKIP_RETURN_CODE=75 inside other words, listed as a skip",
+         gtest("", "planted-words", "notrun", "Unable to find executable: planted SKIP_RETURN_CODE=75 (in build)"),
+         ["ctest:planted-words"], "row", 1,
+         ["planted-words: ctest's status notrun, Unable to find executable: planted SKIP_RETURN_CODE=75 (in build) -- "
+          "not a skip a list holds"], ["[skip] ctest:planted-words", "listed and not skipped"]),
         ("an entry ctest did not run as its fixture failed",
          gtest("", "planted-fixture", "notrun", "Fixture dependency failed"), [], "row", 1,
          ["planted-fixture: ctest's status notrun, Fixture dependency failed"], ["skipped and not listed"]),

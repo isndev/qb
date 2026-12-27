@@ -39,9 +39,13 @@
  */
 
 #include <atomic>
+#include <coroutine>
 #include <exception>
+#include <functional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <utility>
 
 #include <gtest/gtest.h>
 #include <qb/io/async/coroutine.h>
@@ -613,6 +617,31 @@ looks_at(std::exception_ptr ep) {
     co_return;
 }
 
+/// The same with a second parameter that the promise's second member could take: a coroutine_handle<>.
+task<void>
+looks_at_with_a_handle(std::exception_ptr ep, std::coroutine_handle<> on_error) {
+    (void) ep;
+    (void) on_error;
+    looked_at.store(true);
+    co_return;
+}
+
+/// An object that converts to an exception_ptr: the first argument of its member coroutine's promise is the object.
+struct failed_call {
+    std::exception_ptr error;
+                       operator std::exception_ptr() const noexcept {
+        return error;
+    }
+    task<void>
+    looks_at_itself() {
+        looked_at.store(true);
+        co_return;
+    }
+};
+
+// Of an aggregate promise every shape above, and any that a later member would make viable, is one its arguments build.
+static_assert(!std::is_aggregate_v<task<void>::promise_type>);
+
 } // namespace exception_propagation_test
 
 /**
@@ -638,4 +667,36 @@ TEST_F(CoroutineExceptionTests, AnExceptionPtrArgumentIsNotAStoredException) {
     EXPECT_TRUE(pump_until([&] { return done.load(); })) << "the awaiting coroutine never completed";
     EXPECT_FALSE(threw.load()) << "co_await rethrew the coroutine's exception_ptr argument: the promise was built from it";
     EXPECT_TRUE(exception_propagation_test::looked_at.load()) << "the awaited body never ran";
+}
+
+/**
+ * @test Nor is one that comes with a coroutine_handle<>, or an object of a member coroutine that converts to an
+ *       exception_ptr: the two other argument lists that initialised the aggregate promise (Huly QB-1246).
+ */
+TEST_F(CoroutineExceptionTests, AnExceptionPtrBesideAHandleOrOutOfTheObjectIsNotAStoredException) {
+    auto const                                                 error = std::make_exception_ptr(std::runtime_error("an argument"));
+    exception_propagation_test::failed_call                    call{error};
+    std::pair<char const *, std::function<task<void>()>> const calls[] = {
+        {"(exception_ptr, coroutine_handle<>)", [&] { return exception_propagation_test::looks_at_with_a_handle(error, {}); }},
+        {"a member of a class that converts to exception_ptr", [&] { return call.looks_at_itself(); }},
+    };
+    for (auto const &[shape, make] : calls) {
+        SCOPED_TRACE(shape);
+        exception_propagation_test::looked_at.store(false);
+        std::atomic<bool> done{false};
+        std::atomic<bool> threw{false};
+        auto const       *make_ptr = &make;
+        coro_scheduler().spawn([&done, &threw, make_ptr]() -> task<void> {
+            try {
+                co_await (*make_ptr)();
+            } catch (std::exception const &) {
+                threw.store(true);
+            }
+            done.store(true);
+            co_return;
+        });
+        ASSERT_TRUE(pump_until([&] { return done.load(); })) << "the awaiting coroutine never completed";
+        EXPECT_FALSE(threw.load()) << "co_await rethrew the coroutine's argument: the promise was built from it";
+        EXPECT_TRUE(exception_propagation_test::looked_at.load()) << "the awaited body never ran";
+    }
 }

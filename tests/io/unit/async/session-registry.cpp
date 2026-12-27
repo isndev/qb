@@ -893,6 +893,25 @@ TEST(SessionRegistry, AnOldSessionsDestructorMayDestroyTheRegistryBeingAssigned)
         EXPECT_EQ(session->received, 1u);
 }
 
+// clear_sessions() lets the old sessions go the same way, and forgot the index next: an old session's destructor that
+// ends the server left that a destroyed registry to write. The other old sessions are destroyed all the same, each once.
+TEST(SessionRegistry, AnOldSessionsDestructorMayDestroyTheRegistryBeingCleared) {
+    for (const bool sparse : {false, true}) {
+        SCOPED_TRACE(sparse ? "through the index" : "the table walked");
+        session_registry_test::ledger book;
+        auto                          server = std::make_unique<session_registry_test::ending_server>();
+        session_registry_test::three(*server, book, sparse);
+        book.on_destroy = [&] {
+            delete server.release();
+        };
+
+        server->clear_sessions();
+        EXPECT_EQ(server, nullptr);
+        EXPECT_EQ(book.destroyed, 3u) << "a session destroyed twice, or not at all";
+        EXPECT_TRUE(qb::test::buried_intact()) << "the registry was written after its server's end";
+    }
+}
+
 TEST(SessionRegistry, AClearedRegistryKeepsSessionsRegisteredByTheOldDestructors) {
     session_registry_test::ledger        book;
     session_registry_test::ending_server server;
@@ -1080,6 +1099,41 @@ TEST(SessionRegistry, ADestructorMayRegisterItsSuccessorUnderItsOwnId) {
             EXPECT_EQ(session_registry_alloc::made.load(), 0u) << "the next broadcast listed the sessions again";
         }
     }
+}
+
+// A destructor that runs in the registry's erase may change the table under it: take another session out, or register
+// sessions until the table grows. The erase is over by then: each session is destroyed once, and the next broadcast
+// reaches once each session the table holds.
+TEST(SessionRegistry, ADestructorMayTakeAnotherSessionOutOrRegisterUntilTheTableGrows) {
+    using tio = session_registry_test::ending_session::transport_io_type;
+    for (const bool grows : {false, true})
+        for (const bool sparse : {false, true}) {
+            SCOPED_TRACE(testing::Message() << (grows ? "registers" : "takes another out")
+                                            << (sparse ? ", through the index" : ", the table walked"));
+            session_registry_test::ledger        book;
+            session_registry_test::ending_server server;
+            const auto                           ids   = session_registry_test::three(server, book, sparse);
+            const std::size_t                    slots = server.sessions().bucket_count();
+            book.on_destroy                            = [&] {
+                if (!grows) {
+                    server.unregisterSession(ids[1]);
+                    return;
+                }
+                while (server.sessions().bucket_count() == slots)
+                    ASSERT_NE(server.registerSession(tio{}, book), nullptr);
+            };
+            server.unregisterSession(ids[0]);
+            EXPECT_EQ(book.destroyed, grows ? 1u : 2u);
+            EXPECT_FALSE(server.sessions().contains(ids[0]));
+            EXPECT_EQ(server.sessions().contains(ids[1]), grows);
+            EXPECT_TRUE(server.sessions().contains(ids[2]));
+            book.sends = 0;
+            server.stream('z');
+            EXPECT_EQ(book.sends, server.session_count());
+            for (auto const &[id, session] : server.sessions())
+                EXPECT_EQ(session->received, 1u);
+            EXPECT_TRUE(session_registry_test::ending_door::order_whole(server));
+        }
 }
 
 // =============================================================================

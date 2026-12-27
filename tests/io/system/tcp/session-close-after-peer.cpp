@@ -1020,6 +1020,40 @@ TEST_F(ServerWithNamesOfItsOwn, ABroadcastGoesThroughTheSessionClassesOwnInserti
     EXPECT_EQ(SelfWritingSession::operands, 2);
 }
 
+// The three other ways a broadcast is sent: stream_if(), and stream() or stream_if() made under another broadcast --
+// here from the predicate that it asks. Each gives its operands to the session class's own operator<<.
+TEST_F(ServerWithNamesOfItsOwn, EveryWayABroadcastIsSentGoesThroughTheSessionClassesOwnInsertionOperator) {
+    auto server = std::make_unique<ServerOfSelfWritingSessions>();
+    ASSERT_EQ(server->transport().listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+    const auto port = server->transport().local_endpoint().port();
+    server->start();
+    ASSERT_EQ(peer.connect_v4("127.0.0.1", port), qb::io::SocketStatus::Done);
+    ASSERT_TRUE(qb::io::test::pump_until([&] { return server->session_count() == 1u; })) << "the session was never registered";
+    const auto each = [](SelfWritingSession const &) {
+        return true;
+    };
+    const auto under_another = [&](auto const &broadcast) {
+        server->stream_if(
+            [&](SelfWritingSession const &) {
+                broadcast();
+                return false; // nothing of the outer one: what is counted is the inner one's
+            },
+            "outer\n");
+    };
+    const std::pair<char const *, std::function<void()>> ways[] = {
+        {"stream_if()", [&] { server->stream_if(each, "hello", '\n'); }},
+        {"stream() under a broadcast", [&] { under_another([&] { server->stream("hello", '\n'); }); }},
+        {"stream_if() under a broadcast", [&] { under_another([&] { server->stream_if(each, "hello", '\n'); }); }},
+    };
+    for (auto const &[way, send] : ways) {
+        SCOPED_TRACE(way);
+        SelfWritingSession::operands = 0;
+        send();
+        EXPECT_EQ(SelfWritingSession::operands, 2) << "the broadcast did not go through the session class's own operator<<";
+        EXPECT_TRUE(read_all(peer, 100ms).received.empty()) << "the broadcast was written for a session that redefines it";
+    }
+}
+
 // A server on two registries: the session's own class says which of them it belongs to, and that one's lifetime is
 // the guard -- for a session of either. The other registry's session dies with the server.
 TEST_F(ServerWithNamesOfItsOwn, AServerOnTwoRegistriesMayBeReleasedInTheDisconnectHandlerOfASessionOfEither) {
