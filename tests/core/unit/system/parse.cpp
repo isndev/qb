@@ -1,5 +1,5 @@
 /**
- * @file qb/source/core/tests/unit/system/parse.cpp
+ * @file qb/tests/core/unit/system/parse.cpp
  * @brief Unit coverage for qb::to_number / qb::to_number_prefix (qb/system/parse.h).
  *
  * Pins the contract the codebase-wide std::sto* -> std::from_chars migration

@@ -1,5 +1,5 @@
 /**
- * @file qb/source/core/tests/shared/MpscFanInHarness.h
+ * @file qb/tests/core/shared/MpscFanInHarness.h
  * @brief Lock-free MPSC fan-in scaffold for the pseudo-framework mailbox benches
  *
  * bm-mpsc-mailbox-sweep and bm-mpsc-router-mailbox both model a single consumer core draining

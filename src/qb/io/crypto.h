@@ -395,7 +395,7 @@ public:
 #endif // QB_HAS_SSL
 
     // ---- OpenSSL-free members -------------------------------------------------
-    // Defined in qb/source/io/src/crypto_core.cpp, which is compiled whether or
+    // Defined in src/qb/io/crypto_core.cpp, which is compiled whether or
     // not OpenSSL is present. Do not move OpenSSL-dependent code between here
     // and the closing marker below.
 

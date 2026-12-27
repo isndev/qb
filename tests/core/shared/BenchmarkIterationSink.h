@@ -1,5 +1,5 @@
 /**
- * @file qb/source/core/tests/shared/BenchmarkIterationSink.h
+ * @file qb/tests/core/shared/BenchmarkIterationSink.h
  * @brief Cross-thread last-run latency stats for Google Benchmark (actor benchmarks)
  *
  * With \c Main::start(true), actors (and their destructors) run on VirtualCore worker

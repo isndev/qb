@@ -1,5 +1,5 @@
 /**
- * @file qb/source/core/tests/shared/TestEvent.h
+ * @file qb/tests/core/shared/TestEvent.h
  * @brief Shared event payloads for the qb-core latency / throughput benchmarks.
  *
  * \c LightEvent / \c TestEvent carry a timestamp and a numeric TTL for ping-pong work.

@@ -2286,7 +2286,7 @@ TEST(SSLSocketLoopback, Tls12NegotiationRejectsServerPostHandshakeAuth) {
 }
 
 // ===========================================================================
-// Additional coverage for the separately-compiled TU source/io/src/tcp/ssl/socket.cpp:
+// Additional coverage for the separately-compiled TU src/qb/io/tcp/ssl/socket.cpp:
 // the SSL_get_error read/write switches that only fire on WANT_READ / peer-abort /
 // backpressure, the connect-to-closed-port early return, the queued-error string
 // path, the resume() chainable + deferred set_session, self-move, and the raw

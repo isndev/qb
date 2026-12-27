@@ -1,5 +1,5 @@
 /**
- * @file qb/source/core/tests/shared/BenchmarkActorArgs.h
+ * @file qb/tests/core/shared/BenchmarkActorArgs.h
  * @brief Shared Google Benchmark argument generators for actor throughput benches
  *
  * @author qb - C++ Actor Framework

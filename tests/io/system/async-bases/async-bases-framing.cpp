@@ -1,5 +1,5 @@
 /**
- * @file qb/source/io/tests/system/async-bases/async-bases-framing.cpp
+ * @file qb/tests/io/system/async-bases/async-bases-framing.cpp
  * @brief Focused tests for async::input, async::output and async::io CRTP bases.
  *
  * These tests drive libev read/write readiness over a local connected socket pair without

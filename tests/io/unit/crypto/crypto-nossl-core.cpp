@@ -6,7 +6,7 @@
  * (`to_hex_string` / `hex_value` / `hex_to_string`), `xor_bytes` and
  * `constant_time_compare`. Those are plain C++ — a nibble loop over a digit table, a
  * 256-entry lookup, an XOR loop, a `volatile` accumulate — and they are declared and
- * defined (qb/source/io/src/crypto_core.cpp) whether or not OpenSSL is present, because
+ * defined (src/qb/io/crypto_core.cpp) whether or not OpenSSL is present, because
  * qbm-pgsql's `bytea` wire codec and the HPACK tests need them in a `QB_WITH_SSL=OFF`
  * build.
  *

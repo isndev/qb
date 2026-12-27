@@ -27,7 +27,7 @@
 
 // JWT signing/verification is HMAC, RSA and ECDSA all the way down; there is no
 // OpenSSL-free subset of this header. crypto_jwt.cpp is only compiled when
-// QB_HAS_SSL is defined (see qb/source/io/src/io.cpp), so without it every
+// QB_HAS_SSL is defined (see src/qb/io/io.cpp), so without it every
 // declaration below is a symbol that does not exist. Fail here, not with a page
 // of "undefined symbols: qb::jwt::..." at link time.
 //

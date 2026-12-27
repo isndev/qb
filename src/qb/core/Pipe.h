@@ -236,8 +236,8 @@ public:
      *          let such an event carry the length of its payload in a member. The core reads the
      *          width from the segment that an event so wide has to itself (Huly QB-1387).
      *          Pinned by `OversizeEvent.OversizedEventDoesNotWedgeTheEngine` in
-     *          `source/core/tests/system/messaging/oversize-event-probe.cpp` and `WideEvent.*` in
-     *          `source/core/tests/system/messaging/wide-event.cpp`.
+     *          `tests/core/system/messaging/oversize-event-probe.cpp` and `WideEvent.*` in
+     *          `tests/core/system/messaging/wide-event.cpp`.
      */
     template <typename _Event, typename... _Args>
     [[nodiscard]] _Event &allocated_push(std::size_t size, _Args &&...args) const noexcept;

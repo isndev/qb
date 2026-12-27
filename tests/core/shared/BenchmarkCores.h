@@ -1,5 +1,5 @@
 /**
- * @file qb/source/core/tests/shared/BenchmarkCores.h
+ * @file qb/tests/core/shared/BenchmarkCores.h
  * @brief Core-count helpers for Google Benchmark actor/throughput benches
  *
  * Throughput benches only need to know how many VirtualCore workers to spread actors

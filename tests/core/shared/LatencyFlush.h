@@ -1,5 +1,5 @@
 /**
- * @file qb/source/core/tests/shared/LatencyFlush.h
+ * @file qb/tests/core/shared/LatencyFlush.h
  * @brief Flush a `pg::latency` histogram into the shared bench sink (+ optional dump)
  *
  * The three latency benches (bm-ping-pong-latency, bm-multicast-latency, bm-pipeline-latency)

@@ -1315,7 +1315,7 @@ TEST(TCPSocket, CrossStackXpConnectReachesIPv6LoopbackServer) {
 }
 
 // ===========================================================================
-// Typed tcp::socket edge branches in source/io/src/tcp/socket.cpp: the read/write
+// Typed tcp::socket edge branches in src/qb/io/tcp/socket.cpp: the read/write
 // len>INT_MAX clamp and the URI dispatch fallthrough for an unknown address family.
 // No peer required — an invalid fd rejects the read/write immediately (EBADF is
 // returned before the buffer is touched), and the fallthrough returns before any

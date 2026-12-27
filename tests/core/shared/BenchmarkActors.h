@@ -1,5 +1,5 @@
 /**
- * @file qb/source/core/tests/shared/BenchmarkActors.h
+ * @file qb/tests/core/shared/BenchmarkActors.h
  * @brief Count-and-kill sink + loop-and-kill source skeletons for one-way throughput benches
  *
  * The one-way push throughput benches (bm-allocated-push, bm-producer-burst, bm-fan-in,
