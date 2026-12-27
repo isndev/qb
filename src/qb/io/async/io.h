@@ -2550,6 +2550,13 @@ public:
         // dispatch flag: it is the read pass's own, set when it begins and cleared at each of its exits, and a
         // start() made from one of its handlers must not lower the guard under it -- the loop that handler then
         // ran dispatched the component again, under its own onMessage() (Huly QB-1278).
+        // What an object left of a datagram as it ended is that datagram's sender's: dropped here with the protocol's partial
+        // state, never the head of the next datagram's frame (Huly QB-1381). Not under one of its own handlers: the datagram
+        // under dispatch goes on.
+        if constexpr (detail::resets_input_per_read<_Derived> && qb_drops_incomplete_frames<_Derived>()) {
+            if (!_on_message)
+                __drop_incomplete_frame__();
+        }
         _is_disposed  = detail::started_again<detail::component_t<_Derived>::has_server>(_is_disposed);
         _reason       = 0;
         _system_error = 0;
@@ -5287,6 +5294,13 @@ public:
         // dispatch flag: it is the read pass's own, set when it begins and cleared at each of its exits, and a
         // start() made from one of its handlers must not lower the guard under it -- the loop that handler then
         // ran dispatched the component again, under its own onMessage() (Huly QB-1278).
+        // What an object left of a datagram as it ended is that datagram's sender's: dropped here with the protocol's partial
+        // state, never the head of the next datagram's frame (Huly QB-1381). Not under one of its own handlers: the datagram
+        // under dispatch goes on.
+        if constexpr (detail::resets_input_per_read<_Derived> && qb_drops_incomplete_frames<_Derived>()) {
+            if (!_on_message)
+                __drop_incomplete_frame__();
+        }
         _is_disposed  = detail::started_again<detail::component_t<_Derived>::has_server>(_is_disposed);
         _reason       = 0;
         _system_error = 0;
@@ -7024,7 +7038,7 @@ protected:
      *        buffers and the protocols.
      * @details For an object that is ITSELF the io of every connection it opens -- a client that
      *          reconnects (qbm-http's HTTP/2 client, qbm-pgsql's `Database`) rather than building a
-     *          new io per connection. `dispose()` and `start()` never touch the buffers: what the
+     *          new io per connection. `dispose()` and `start()` never touch a stream's buffers: what the
      *          previous transport left unflushed in `out()` or unparsed in `in()` would otherwise be
      *          the first bytes of the next connection (measured on the HTTP/2 client: a request pushed
      *          and disconnected in the same tick went out ahead of the connection preface, and the

@@ -884,6 +884,7 @@ TEST(TextSessionUdp, ADatagramWhoseHandlerThrowsIsDroppedAndTheServerGoesOn) {
     ASSERT_EQ(server.transport().bind_v4(0, "127.0.0.1"), 0);
     const auto to = endpoint().as_in("127.0.0.1", server.transport().local_endpoint().port());
     server.start();
+    udp_throw.resets = 0; // the start's
 
     qb::io::udp::socket peer_a;
     qb::io::udp::socket peer_b;
@@ -1002,6 +1003,7 @@ protected:
         ASSERT_EQ(object->transport().bind_v4(0, "127.0.0.1"), 0);
         to = endpoint().as_in("127.0.0.1", object->transport().local_endpoint().port());
         object->start();
+        udp_throw.resets = 0; // the start's
         ASSERT_TRUE(peer.init());
         ASSERT_EQ(peer.bind_v4(0, "127.0.0.1"), 0);
     }
@@ -1071,7 +1073,8 @@ TYPED_TEST(ADatagramWhoseHandlerThrows, EndsTheObjectItsHandlerDisconnected) {
 // A DATAGRAM HAS AN EFFECT ON ITSELF ONLY (Huly QB-1381)
 //
 // One socket serves every peer, and a datagram is its sender's. What the protocol keeps of one -- the size a header
-// announced, the octets of an incomplete frame -- never frames the next.
+// announced, the octets of an incomplete frame -- never frames the next, at the end of a read or once the object is
+// started again.
 // =============================================================================
 
 namespace text_session_own_effect_test {
@@ -1087,8 +1090,8 @@ seen own;
 template <typename>
 struct NoOptIn {};
 
-/// Keeps its messages, and answers each where its base writes. With `OptIn`, `destructible_in_handlers`,
-/// the end of a read is the dispatch's own.
+/// Keeps its messages, and answers each where its base writes. "quit" ends the object. With `OptIn`,
+/// `destructible_in_handlers`, the end of a read is the dispatch's own.
 template <template <typename> class Base, template <typename> class Framer, template <typename> class OptIn = NoOptIn>
 class Taking
     : public Base<Taking<Base, Framer, OptIn>>
@@ -1097,10 +1100,19 @@ public:
     using Protocol = Framer<Taking>;
 
     void
+    forget_its_end() {
+        this->reset_io_state();
+    }
+
+    void
     on(typename Protocol::message &&message) {
         const std::string text(message.data, message.size);
         own.texts.push_back(text);
-        if constexpr (!std::is_base_of_v<async::input<Taking>, Taking>)
+        if (text == "quit")
+            this->disconnect(7);
+        else if (text == "start")
+            this->start();
+        else if constexpr (!std::is_base_of_v<async::input<Taking>, Taking>)
             *this << text;
     }
     void
@@ -1210,6 +1222,41 @@ TYPED_TEST(ADatagram, OfAHeaderAloneFramesNothingOfTheNextOne) {
     ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_a, framed("one") + header_of(300)));
     ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_b, framed("two") + framed("three")));
     EXPECT_EQ(own.texts, (texts{"ping", "one", "two", "three"}));
+    EXPECT_EQ(own.reasons, reasons{});
+}
+
+/**
+ * @test An object that ended inside a datagram and is started again frames the next datagram from its first octet.
+ * @brief What followed the message that ended it -- a whole one, a part of a header, a header, a part of a message -- is
+ *        dropped by `start()`, after `reset_io_state()` too.
+ */
+TYPED_TEST(ADatagram, ThatEndedTheObjectLeavesNothingToTheObjectStartedAgain) {
+    for (const auto &rest : {framed("lost"), header_of(4).substr(0, 1), header_of(4), header_of(4) + "lo"})
+        for (const bool state_reset : {false, true}) {
+            SCOPED_TRACE(std::to_string(rest.size()) + " octets behind the message that ended the object"
+                         + (state_reset ? ", its state reset" : ""));
+            own = {};
+            typename TypeParam::template object<qb::protocol::text::binary16> object;
+            ASSERT_NO_FATAL_FAILURE(this->open(object));
+            ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_a, framed("quit") + rest));
+            ASSERT_EQ(own.reasons, reasons{7});
+
+            if (state_reset)
+                object.forget_its_end();
+            object.start();
+            EXPECT_EQ(object.pendingRead(), 0u) << "the rest of the datagram outlived the start";
+            ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_b, framed("ping")));
+            EXPECT_EQ(own.texts, (texts{"quit", "ping"})) << "one sender's rest was given to the next";
+            EXPECT_EQ(own.reasons, reasons{7});
+        }
+}
+
+/// @test A `start()` made by the handler of a message leaves the rest of its datagram to the pass under way.
+TYPED_TEST(ADatagram, UnderDispatchGoesOnPastAStartOfItsHandler) {
+    typename TypeParam::template object<qb::protocol::text::binary16> object;
+    ASSERT_NO_FATAL_FAILURE(this->open(object));
+    ASSERT_NO_FATAL_FAILURE(this->deliver(this->peer_a, framed("start") + framed("next")));
+    EXPECT_EQ(own.texts, (texts{"start", "next"}));
     EXPECT_EQ(own.reasons, reasons{});
 }
 

@@ -1200,6 +1200,11 @@ policy.
   goes with its datagram. This holds for `io<>` and `input<>`. A protocol of your own on a datagram transport receives
   one `reset()` for each datagram: keep nothing there that spans several. Nothing changes on a stream transport.
 
+- **A UDP object started again frames its next datagram from the first octet (Huly QB-1381).** An object that ends
+  inside a datagram keeps what followed the message that ended it. `start()` now drops it: the octets in the input and
+  the protocol's partial state, on `io<>` and on `input<>`, after a `reset_io_state()` too. A `start()` called in a
+  handler leaves the datagram under dispatch as it is. On a stream transport `start()` touches no buffer, as before.
+
 - **A handler may close its transport: the input is left empty (Huly QB-1381).** `istream::flush()`, like the
   `flush()` of a QUIC stream session, leaves the input empty when it is asked for more octets than the input holds.
   So a message whose handler calls the `close()` of its transport, which empties the input, is the last one
