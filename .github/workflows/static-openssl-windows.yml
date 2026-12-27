@@ -69,7 +69,9 @@ jobs:
           $entries = @($named | Where-Object { $made -contains $_ })
           "registered $($named.Count), programs $($entries.Count): $($entries -join ' ')"
           if ($entries.Count -lt 20) { throw 'too few programs' }
-          cmake --build b --target @entries -- -k 0
+          # the libraries quic-openssl-verdict reads, which only the whole build makes
+          $planted = @($made | Where-Object { $_ -like 'qb-io-test-unit-ngtcp2-openssl-planted-*' })
+          cmake --build b --target @entries @planted -- -k 0
           $rc = $LASTEXITCODE
           $dumped = Get-ChildItem b/bin/tests -Filter *.exe | Select-Object -First 1
           dumpbin /nologo /dependents $dumped.FullName
