@@ -782,9 +782,10 @@ policy.
   says so (Huly QB-1284).** An append past `MaxDatagramSize` or `max_write_buffer_size()` is refused with `EMSGSIZE`.
   In 3.3.0 what had been appended before it stayed queued and left without it. Now nothing of that datagram leaves,
   and every later append to it is refused. A mark holds its place in the queue: `pendingWrite()` counts it, and is not
-  0 even when nothing else is queued. The next `write()` that reaches it removes it, counts it in `dropped_writes()`
-  and answers `qb::io::ErrDatagramDropped` (-3), where 3.3.0 sent what was left, or answered 0. That answer is one
-  datagram lost, not a failed socket: go on writing. The datagrams queued before it leave as usual.
+  0 even when nothing else is queued. The `write()` that reaches it removes it, counts it in `dropped_writes()` and
+  answers `qb::io::ErrDatagramDropped` (-3), where 3.3.0 sent what was left, or answered 0. That answer is one datagram
+  lost, not a failed socket: go on writing. The datagrams queued before it leave as usual. Where the queue has no room
+  for a mark, the datagram is counted at once, and no `write()` tells it.
 
 - **An operand that an async UDP object's class has an `operator<<` of its own for is refused past the first of a
   datagram (Huly QB-1284).** In 3.3.0 `*this << a` gave the object back, so the `b` of `*this << a << b` went to the
@@ -1233,7 +1234,8 @@ policy.
   is `reset()` at the end of every datagram, one that left no octet in the input too. `size_as_header`
   (`text::binary8`, `binary16`, `binary32`) takes a header off the input and keeps the size it announced: that size
   goes with its datagram. This holds for `io<>` and `input<>`. A protocol of your own on a datagram transport receives
-  one `reset()` for each datagram: keep nothing there that spans several. Nothing changes on a stream transport.
+  a `reset()` for each datagram, and a second one where its handler threw or it refused a message: keep nothing there
+  that spans several datagrams, and count nothing. Nothing changes on a stream transport.
 
 - **A UDP object started again frames its next datagram from the first octet (Huly QB-1381).** An object that ends
   inside a datagram keeps what followed the message that ended it. `start()` now drops it: the octets in the input and
@@ -1262,9 +1264,10 @@ policy.
 
 - **A TLS client's set-up that OpenSSL refuses tells the reason of the call that failed, whatever the thread's OpenSSL
   error queue held, and leaves no entry there (Huly QB-1395).** `tls_failure()` tells the first error the SSL library
-  raised in that call. 3.3.0 recorded no reason and left OpenSSL's entries: a program that read them after a refused
-  connect reads `tls_failure()`, or `get_last_ssl_error_string()`, which names the reason as before. A call that answers
-  only a `bool` or a null pointer, such as a listener's setting, still leaves OpenSSL's entry.
+  raised in that call; the last one with an OpenSSL 3.0 to 3.2 built without its deprecated functions. 3.3.0 recorded no
+  reason and left OpenSSL's entries: a program that read them after a refused connect reads `tls_failure()`.
+  `get_last_ssl_error_string()` names the reason as before, but for a session OpenSSL could not create. A call that
+  answers only a `bool` or a null pointer, such as a listener's setting, still leaves OpenSSL's entry.
 
 - **On Windows a certificate, a key or an authority is loaded whatever alphabet its name is written in (Huly QB-1393).** A
   name the code page lacks threw `std::system_error` out of `ssl::Context`, of the raw `qb::io::ssl` helpers, which answer
@@ -1307,7 +1310,8 @@ policy.
 - **`configure_mtls()` and `configure_mtls_server_context()` keep the `on_verify` hook of their context (Huly
   QB-1414).** They change the verification mode as `Context::verify()` does: a hook set before the call judges the
   client's certificate after it too. A callback of `set_custom_verify_callback()` or
-  `set_custom_client_verify_callback()` is replaced by OpenSSL's own check, as before: set it after the call.
+  `set_custom_client_verify_callback()` is replaced, as before, by OpenSSL's own check, or by the context's `on_verify`
+  hook where one was set: set it after the call.
 
 - **A core no longer waits for a core that has stopped, nor for seconds for a full mailbox (Huly QB-1370).** What is
   queued for a stopped core whose mailbox is full is now discarded, as `peer_stopped` dead letters. It stayed queued
@@ -2112,7 +2116,8 @@ policy.
   safe in a `noexcept` frame.
 
 - **`qb::format_message()` returns the whole text or throws `std::bad_alloc` (Huly QB-1415).** In 3.3.0, refused the
-  memory its text grows into, it returned the text cut there, with no other sign.
+  memory its text grows into, it returned the text cut there, with no other sign. A value whose own `<<` fails the
+  stream still ends the text where it failed.
 
 - **A full disk no longer makes a log file for each line (Huly QB-1284).** In 3.3.0 a write the log file refused (disk
   or quota full, the process's file size limit) opened a next file, empty, for each later line, or, where that one
