@@ -16,10 +16,10 @@ standalone.
 > of it); qb-io is usable standalone. Optional **qbm** modules add HTTP/1.1·2·3 + WebSocket,
 > PostgreSQL and Redis. Apache-2.0, CMake ≥ 3.24, Linux · macOS · Windows, x86-64 · ARM64.
 
-Five rules decide whether generated qb code is correct; everything else is detail.
+Six rules decide whether generated qb code is correct; everything else is detail.
 
 1. **Time is `std::chrono`.** Every timeout / TTL / interval / delay / latency is a
-   `qb::duration` (= `std::chrono::nanoseconds`); it accepts finer-or-equal chrono literals
+   `qb::duration` (= `std::chrono::nanoseconds`). It accepts integer durations with whole nanoseconds per tick
    and rejects bare integers at compile time. `qb::mono_time` is the steady clock,
    `qb::wall_time` the system clock, and subtracting one from the other does not compile.
    Never emit `qb::Timestamp`, `qb::Duration`, `qb::TimePoint`, `to_timestamp(`,
@@ -31,8 +31,8 @@ Five rules decide whether generated qb code is correct; everything else is detai
 3. **`push` / `send` / `broadcast` are `noexcept`.** A throwing event constructor, or an OOM
    growing the pipe, calls `std::terminate()`. Events are relocated with raw `memcpy`, so no
    member may point into its own storage: a by-value `std::string` is never a valid event
-   member — use `qb::string<N>` or box it behind a smart pointer. `send<T>()` additionally
-   requires a trivially destructible event and is unordered; `push<T>()` is ordered. `reply()` and
+   member — use `qb::string<N>` or box it behind a smart pointer. `send<T>()` is unordered.
+   Only `qb::EventQOS0` events must be trivially destructible. `push<T>()` is ordered. `reply()` and
    `forward()` are eager and unordered like `send`; `push_reply()` / `push_forward()` are the
    same answers with `push`'s FIFO.
 4. **A coroutine captures by value before its first `co_await`.** The actor can be destroyed
@@ -58,12 +58,14 @@ single worker thread. No mutexes: thread-safety comes from isolation, not locks.
 
 **VirtualCore** — a worker thread (`std::jthread`) that owns a set of actors and runs one event loop
 dispatching their events, callbacks, async I/O, and inter-core message flushing. An actor is strictly
-**thread-affine**: it never migrates cores. Per loop iteration: drain inter-core mailbox → drain local
-event queue → run `ICallback::on(qb::LoopEvent const&)` ticks → flush outgoing pipes → idle.
+**thread-affine** and stays on one core. Each pass handles signals, runs one I/O turn if needed,
+pumps pending activations, flushes outgoing pipes, then drains the same-core queue and the mailbox
+in that order. The core skips ticks if actors await removal. It reaps killed actors before idling.
 
 **Main (`qb::Main`, alias `qb::engine`)** — the top-level controller. Configure cores/actors **before**
 `start()`, then `start()`/`join()`. Spawns one VirtualCore thread per used core. Inter-core messaging
-uses lock-free MPSC ring buffers; same-source→same-dest delivery is FIFO-ordered.
+uses MPSC ring buffers. Pushes from one actor to the same destination keep their order.
+An eager `send` can overtake a push.
 
 **Event (`qb::Event`)** — the only inter-actor message. Subclass it, add data members, register a
 handler in `onInit()`, implement `on(const EventType&)`. Sending is non-blocking.
@@ -153,8 +155,9 @@ Key members (all called from inside the actor): `id()`, `getIndex()`, `is_alive(
 
 Lifecycle: by default every actor auto-subscribes to `KillEvent`, `SignalEvent`,
 `UnregisterCallbackEvent`, `PingEvent`, `RequireEvent` (the last routes `co_await qb::ping`/`require`
-replies). For graceful cleanup override `on(const qb::KillEvent&)` and
-**call `kill()` at the end**. The virtual destructor runs later under VirtualCore control (RAII members
+replies). For custom cleanup, in `onInit()` register your own handlers for both `KillEvent` and `SignalEvent`.
+Call the same cleanup member and then `kill()` for a peer's `KillEvent` or a `SignalEvent` carrying
+SIGINT or SIGTERM. `Main::stop()` requests SIGINT. The virtual destructor runs later under VirtualCore control (RAII members
 clean up there). To opt out of the five default subscriptions construct with the `qb::no_default_events`
 tag — then you must register at least `SignalEvent` yourself in `onInit()`: `Main::stop()` and
 SIGINT/SIGTERM reach an actor only as a `SignalEvent`, and the engine never sends a `KillEvent`, so
@@ -187,8 +190,8 @@ any path** — the runtime relocates events with raw `memcpy` (`reply`/`forward`
 cross-core hop copies it twice) and a
 *short* `std::string` points into its own inline buffer on libstdc++, so it dangles after the move;
 libc++ recomputes `data()` from `this`, which is why this corrupts on Linux and passes every macOS
-test. Use `qb::string<N>` or box it. Events sent via **`send<T>()` must additionally be trivially
-destructible**; `push<T>()` carries no destructibility requirement.
+test. Use `qb::string<N>` or box it. Prefer trivially destructible events for `send<T>()`.
+The compiler requires this for `qb::EventQOS0` subclasses on every enqueue path, including `push<T>()`.
 `push` = ordered, returns the event by mutable reference for
 in-place population — that reference lives until the handler that obtained it **returns** (the
 pipe is segmented and never moves a queued event; further pushes are fine, a `co_await` or a
@@ -210,12 +213,21 @@ header size. No single-store rewrite or performance gain is implied. Source: `sr
 
 ```cpp
 #include <qb/main.h>
+#include <qb/actor.h>
+
+struct MyActor : qb::Actor {
+    qb::io::async::task<bool> onInit() override {
+        co_return true;
+    }
+};
+
 int main() {
     qb::Main engine;
     engine.core(0).setLatency(qb::duration::zero());  // 0 = busy-spin (lowest latency, 100% CPU)
-    auto id = engine.addActor<MyActor>(0, ctor_args...);   // returns ActorId; pick core
-    engine.core(1).setAffinity({2, 3});        // pin VirtualCore 1 to CPUs 2,3 (best-effort)
+    engine.addActor<MyActor>(0);
+    engine.core(0).setAffinity({2, 3});        // pin VirtualCore 0 to CPUs 2,3 (best-effort)
     engine.start();                            // async=true (default): returns when cores ready
+    qb::Main::stop();
     engine.join();                             // block until all actors stop
     if (engine.hasError()) return 1;           // surfaces VirtualCore failures post-join
 }
@@ -224,7 +236,7 @@ int main() {
 `start(false)` makes the calling thread the last worker and normally blocks until that worker stops; the
 thread's affinity, which its core pinned, is put back when it returns (3.3, Huly QB-1083).
 `Main::core(idx)` throws once the engine is running, and `std::range_error` for `idx >= qb::MaxCores`
-(256). A core started with **0 actors fails startup** (`Error::NoActor`). `setLatency` takes a
+(256). `core(i)` registers core `i`. A core started with **0 actors fails startup** (`Error::NoActor`). `setLatency` takes a
 `qb::duration`: `qb::duration::zero()` = busy-spin (an idle pass still makes one ordered read of the CPU counter, `lfence; rdtsc`: that read paces the poll of the peer rings); `>0` parks up to that span, a second at most per park (3.4, Huly QB-1227: `Main::stop()` wakes no parked core, so it lands within that second), when idle — after
 polling for `setIdleSpin` (default 50 µs) since its last activity, so a prompt reply is still picked
 up on the lock-free path. WHERE it parks depends on what the core owns: with active qb-io watchers
@@ -719,8 +731,9 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   handler answers the request (Huly QB-1100). Not from `onInit()`: a self-ask before `onInit()` completes throws
   `std::logic_error` at once, since the handlers run only afterwards.
   Manual fallback: store pending
-  state keyed by request id; schedule a self-sent timeout via `qb::io::async::callback`; clear on
-  response or timeout.
+  state keyed by request id. In a `spawn` coroutine, capture the id and delay by value and use
+  `co_await ctx.sleep(d); ctx.template push<TimeoutEvent>(request_id);`. Clear the entry on reply or timeout.
+  Ignore late events. The actor cancels the sleep on death. A timed `qb::io::async::callback` can outlive it.
 - **Response consumption (QB-1104)** — `resolve_ask(e)` returns true for delivery to a live operation
   or for discarding an obsolete own response. Do not process such an event as another request.
   False means unrelated/unsolicited work; correlation id zero remains uncorrelated. The same rule
@@ -778,8 +791,8 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
 - **reply vs forward** — both reuse the received event (require a non-const `on(Event&)` handler).
   `reply(e)` swaps dest↔source; `forward(dest, e)` keeps the original source. Neither works on
   broadcast events (dropped). After the call the event is consumed — do not touch it. Both are
-  eager and unordered (cross-core they are published at once, ahead of the handler's earlier
-  pushes); `push_reply(e)` / `push_forward(dest, e)` are the same answers taking the pipe,
+  eager and unordered. Across cores they try the ring immediately and can overtake earlier
+  pushes. If the ring is full, they join the pipe. `push_reply(e)` / `push_forward(dest, e)` are the same answers taking the pipe,
   FIFO with everything the actor pushed to that destination — use them when an answer must
   follow what you pushed.
 - **Blocking work** — `callback(fn)` calls `fn` inline; `callback(fn, delay > 0)` runs it later on
@@ -1043,7 +1056,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
 - **`listener::current` builds its loop on the first use that needs one;** a thread that uses nothing of qb builds
   none. _(listener.h, `_require_loop`)_
 - **Time model is `std::chrono`-only on public signatures.** All timeouts/TTL/intervals/delays take
-  `qb::duration` (= `std::chrono::nanoseconds`); it accepts finer-or-equal chrono literals and **rejects
+  `qb::duration` (= `std::chrono::nanoseconds`). It accepts integer durations with whole nanoseconds per tick and **rejects
   bare integers at compile time**. `qb::mono_time` (steady) is for deadlines/timers/latency, `qb::wall_time`
   (system) for dates/expiry/wire; subtracting one from the other does not compile. The event loop's timers
   run on the clock `steady_clock` reads (macOS with libc++: `CLOCK_MONOTONIC_RAW`, the `EV_MONOTONIC_CLOCK` of
