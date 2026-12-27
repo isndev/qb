@@ -23,7 +23,20 @@ protected:
 
 public:
     using stream_session_type = StreamSession;
-    using endpoint_with_sessions<endpoint, Derived, StreamSession>::endpoint_with_sessions;
+
+    // The endpoint's constructors. A server is one before its first listen(): a backend that the program started, given here or
+    // to `set_backend()`, serves it as one that listen() started (Huly QB-1389).
+    server() noexcept(std::is_nothrow_default_constructible_v<endpoint_with_sessions<endpoint, Derived, StreamSession>>) {
+        this->_server_role = true;
+    }
+    explicit server(qb::io::quic::settings settings)
+        : endpoint_with_sessions<endpoint, Derived, StreamSession>(settings) {
+        this->_server_role = true;
+    }
+    explicit server(std::unique_ptr<qb::io::quic::backend> backend, qb::io::quic::settings settings = {})
+        : endpoint_with_sessions<endpoint, Derived, StreamSession>(std::move(backend), settings) {
+        this->_server_role = true;
+    }
 
     bool
     listen(qb::io::uri const &bind_uri, std::filesystem::path const &cert_file, std::filesystem::path const &key_file,

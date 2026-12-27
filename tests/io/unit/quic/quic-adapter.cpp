@@ -8521,21 +8521,23 @@ public:
 };
 
 /// A facade of the program's own, given to the hand-over as itself: its send is the endpoint's.
-class OwnFacade
+template <typename Session>
+class FacadeOf
     : public qb::io::async::quic::endpoint
-    , public qb::io::async::quic::io_handler<OwnFacade, qb::io::test::DummyQuicStreamSession> {
+    , public qb::io::async::quic::io_handler<FacadeOf<Session>, Session> {
 public:
     using endpoint::endpoint;
 
     bool
-    flush(qb::io::test::DummyQuicStreamSession &session) {
-        return __flush_session__(*this, session, server_role());
+    flush(Session &session) {
+        return this->__flush_session__(*this, session, server_role());
     }
     bool
-    finish(qb::io::test::DummyQuicStreamSession &session) {
-        return __finish_session__(*this, session, server_role());
+    finish(Session &session) {
+        return this->__finish_session__(*this, session, server_role());
     }
 };
+using OwnFacade = FacadeOf<qb::io::test::DummyQuicStreamSession>;
 /// Another, with a send of its own, which needs no backend.
 class OwnSend
     : public qb::io::async::quic::endpoint
@@ -8928,6 +8930,592 @@ TEST(QuicAdapterConnector, ABackendThatRefusedAStartOfTheEndpointsOwnReceivesNot
 }
 
 namespace quic_adapter_started_test {
+/// A server of stream sessions that keeps what it is told.
+template <typename Session>
+class Host : public qb::io::async::quic::server<Host<Session>, Session> {
+public:
+    using Host::server::server;
+
+    std::vector<std::uint64_t> closes;
+
+    void
+    on(qb::io::async::quic::event::connection_closed const &ev) {
+        closes.push_back(ev.connection_id);
+    }
+};
+
+/// A server no `listen()` was ever made on, given a backend the program started as a listener.
+template <typename Server, typename... Args>
+std::unique_ptr<Server>
+never_listened(way by, FakeQuicBackend *&raw, Args &&...args) {
+    auto next = make_fake(raw);
+    raw->start_server(qb::io::endpoint{"127.0.0.1", 0}, {"h3"}, {});
+    if (by == way::constructor)
+        return std::make_unique<Server>(std::move(next), args...);
+    auto server = std::make_unique<Server>(args...);
+    server->set_backend(std::move(next));
+    return server;
+}
+
+void
+queue_close_of(FakeQuicBackend &backend, std::uint64_t connection_id) {
+    backend.queued_events.push_back({qb::io::quic::backend_event::kind::connection_closed, connection_id, 0, 0, "", {}});
+}
+
+/// A unidirectional stream the server opened is its to finish, whichever way its session is handed over.
+template <typename Session>
+void
+finishes_the_stream_it_opened(way by) {
+    FakeQuicBackend *raw    = nullptr;
+    const auto       server = never_listened<Host<Session>>(by, raw);
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, 5, 0, 0, "", {}});
+    server->poll();
+    auto *const session = server->open_unidirectional_stream_session(); // on its sole peer
+    ASSERT_NE(session, nullptr);
+    EXPECT_EQ(raw->last_open_connection_id, 5u);
+    ASSERT_EQ(session->id(), 3u);
+    puts_out(*session, "event");
+    EXPECT_TRUE(server->finish_stream_session(*session)) << "the server took its own stream for its peer's";
+    EXPECT_EQ(raw->sent_stream_bytes, 5u);
+    EXPECT_EQ(raw->sent_connection_id, 5u);
+    EXPECT_EQ(raw->sent_stream_id, 3u);
+    EXPECT_EQ(raw->fin_calls, 1);
+}
+} // namespace quic_adapter_started_test
+
+/**
+ * @test A server given a backend the program started is a server before any listen() of its own
+ * @brief Huly QB-1389: only `listen()` set its role. Given a started listener, it took its own unidirectional stream for its
+ *        peer's -- no FIN left --, its peer's for its own -- no credit went back --, and the close of one peer for the end of
+ *        the endpoint. By the constructor, or by `set_backend()` on one that never listened.
+ */
+TEST_P(QuicStartedByTheProgram, IsServedAsAListenersByAServerThatNeverListened) {
+    namespace t = quic_adapter_started_test;
+    t::finishes_the_stream_it_opened<qb::io::test::DummyQuicStreamSession>(GetParam());
+    t::finishes_the_stream_it_opened<t::ToldEos>(GetParam());
+    t::finishes_the_stream_it_opened<quic_adapter_test::OwnOutputQuicSession>(GetParam());
+
+    quic_adapter_test::reset_quic_witnesses();
+    quic_adapter_test::quic_frame_hook = [](auto &, auto const &) {
+        return true;
+    }; // it reads, and answers nothing
+    FakeQuicBackend *raw    = nullptr;
+    const auto       server = t::never_listened<quic_adapter_test::ThrowingQuicServer>(GetParam(), raw);
+    for (const std::uint64_t peer : {5u, 7u})
+        raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, peer, 0, 0, "", {}});
+    raw->stats.active_connections = 2;
+    quic_adapter_test::queue_stream_data(*raw, 5, 2, "ping");
+    quic_adapter_test::queue_stream_data(*raw, 7, 2, "ping");
+    server->poll();
+    ASSERT_EQ(server->received, "pingping");
+    EXPECT_EQ(raw->extended_bytes, 8u) << "the credit of the stream its peer opened did not go back";
+    ASSERT_NE(server->stream_session(5, 2), nullptr);
+
+    const auto epoch              = server->transport_epoch();
+    raw->stats.active_connections = 1;
+    t::queue_close_of(*raw, 5);
+    quic_adapter_test::queue_stream_data(*raw, 7, 2, "pong"); // behind it, in the same batch
+    server->poll();
+    EXPECT_EQ(server->current_state(), State::connected) << "one peer's close closed the server";
+    EXPECT_EQ(server->transport_epoch(), epoch);
+    EXPECT_EQ(server->stream_session(5, 2), nullptr);
+    EXPECT_NE(server->stream_session(7, 2), nullptr);
+    EXPECT_EQ(server->received, "pingpingpong") << "the other peer's data was lost with the close";
+    server->send_datagram(std::string_view{"x"}); // connection 0: the sole peer
+    EXPECT_EQ(raw->sent_datagram_connection_id, 7u);
+    quic_adapter_test::reset_quic_witnesses();
+}
+
+/// @test The closes of that server's peers are told with its own close, as after a `listen()` (Huly QB-1389)
+TEST_P(QuicStartedByTheProgram, TellsTheClosesOfAServerThatNeverListened) {
+    namespace t             = quic_adapter_started_test;
+    FakeQuicBackend *raw    = nullptr;
+    const auto       server = t::never_listened<t::Host<qb::io::test::DummyQuicStreamSession>>(GetParam(), raw, qb::io::quic::settings{});
+    for (const std::uint64_t peer : {5u, 7u})
+        raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, peer, 0, 0, "", {}});
+    server->poll();
+    for (const std::uint64_t closed : {0u, 5u, 7u})
+        t::queue_close_of(*raw, closed);
+    server->close();
+    EXPECT_EQ(raw->close_calls, 1);
+    EXPECT_EQ(server->closes, (std::vector<std::uint64_t>{0, 5, 7}));
+    EXPECT_EQ(server->current_state(), State::closed);
+}
+
+/// @test It opens on a peer that the program connected before it gave that backend, which alone knows it, as in 3.3.0; closed,
+///       or once its own listen() returned, it opens on the peers it lists alone (Huly QB-1389)
+TEST_P(QuicStartedByTheProgram, IsOpenedOnByAServerForThePeersItConnectedBefore) {
+    namespace t             = quic_adapter_started_test;
+    FakeQuicBackend *raw    = nullptr;
+    const auto       server = t::never_listened<t::Host<qb::io::test::DummyQuicStreamSession>>(GetParam(), raw);
+    const auto       opens  = [&](std::uint64_t peer) {
+        const int before = raw->open_bidi_calls;
+        try {
+            const auto stream = server->open_bidirectional_stream(peer);
+            EXPECT_EQ(raw->open_bidi_calls, before + 1);
+            EXPECT_EQ(raw->last_open_connection_id, stream.connection_id());
+            return true;
+        } catch (std::runtime_error const &) {
+            EXPECT_EQ(raw->open_bidi_calls, before);
+            return false;
+        }
+    };
+    EXPECT_TRUE(opens(5)) << "a peer the program connected was refused";
+    EXPECT_TRUE(opens(0));
+    for (const std::uint64_t peer : {7u, 9u})
+        raw->queued_events.push_back({qb::io::quic::backend_event::kind::connected, peer, 0, 0, "", {}});
+    server->poll();
+    EXPECT_TRUE(opens(5));
+    EXPECT_TRUE(opens(7));
+    EXPECT_FALSE(opens(0)) << "connection 0 names one of several peers";
+    server->close();
+    EXPECT_FALSE(opens(5)) << "a stream was opened on a closed server";
+    ASSERT_TRUE(server->listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    EXPECT_FALSE(opens(5)) << "a server that listens opened on a peer it was never told";
+    EXPECT_FALSE(opens(0));
+}
+
+namespace quic_adapter_started_test {
+/// A client that connected, then closed.
+inline std::unique_ptr<Plain>
+closed_client(FakeQuicBackend *&raw) {
+    auto client = std::make_unique<Plain>(make_fake(raw));
+    EXPECT_TRUE(client->connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    client->close();
+    return client;
+}
+
+/// Puts a backend that the program started in place on a closed endpoint, then queues what it says of `peer`: a stream's
+/// data, a DATAGRAM.
+template <typename Endpoint>
+FakeQuicBackend *
+speaks_past_the_close(Endpoint &endpoint, std::uint64_t peer) {
+    EXPECT_EQ(endpoint.current_state(), State::closed);
+    FakeQuicBackend *raw  = nullptr;
+    auto             next = make_fake(raw);
+    start(*raw);
+    endpoint.set_backend(std::move(next));
+    quic_adapter_test::queue_stream_data(*raw, peer, 1, "ping");
+    raw->queued_events.push_back({qb::io::quic::backend_event::kind::datagram, peer, 0, 0, "", {}});
+    endpoint.poll();
+    return raw;
+}
+} // namespace quic_adapter_started_test
+
+/**
+ * @test A closed endpoint given a backend that the program started tells all that this one says
+ * @brief Huly QB-1389: its sends and its opens reached that backend, and of what came back it told the closes alone -- no data
+ *        of the streams it had opened. 3.3.0 told everything. The backend's own close, or the endpoint's, ends it: what is of
+ *        that generation after it is not told.
+ */
+TEST(QuicAdapterConnector, AClosedClientGivenABackendTheProgramStartedIsToldAllItSays) {
+    namespace t             = quic_adapter_started_test;
+    FakeQuicBackend *first  = nullptr;
+    const auto       client = t::closed_client(first);
+    auto *const      raw    = t::speaks_past_the_close(*client, 0);
+    EXPECT_EQ(client->data_told, 1) << "the data of the backend the program started was dropped";
+    EXPECT_NE(client->stream_session(0, 1), nullptr);
+    quic_adapter_test::queue_stream_closed(*raw, 0, 1, qb::io::quic::stream_close_reason::finished);
+    client->poll();
+    EXPECT_EQ(client->stream_session(0, 1), nullptr) << "the stream closed and its session stayed";
+    EXPECT_EQ(raw->extended_bytes, 4u) << "what the session had not read was not given back";
+    client->closes.clear();
+    t::queue_close_of(*raw, 0);
+    quic_adapter_test::queue_stream_data(*raw, 0, 5, "late");
+    client->poll();
+    EXPECT_EQ(client->closes, (std::vector<std::uint64_t>{0}));
+    quic_adapter_test::queue_stream_data(*raw, 0, 5, "late");
+    client->poll();
+    EXPECT_EQ(client->data_told, 1) << "the data of a generation that ended was told";
+}
+
+/// @test The same of a server, whose peers may have connected before it was given that backend: their data, and their closes
+///       (Huly QB-1389)
+TEST(QuicAdapterServer, AClosedServerGivenABackendTheProgramStartedIsToldAllItSays) {
+    namespace t            = quic_adapter_started_test;
+    FakeQuicBackend *first = nullptr;
+    using Server           = t::Host<qb::io::test::DummyQuicStreamSession>;
+    Server server{make_fake(first)};
+    ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    server.close();
+    auto *const raw = t::speaks_past_the_close(server, 5);
+    EXPECT_NE(server.stream_session(5, 1), nullptr) << "the data of the backend the program started was dropped";
+    t::queue_close_of(*raw, 5);
+    server.poll();
+    EXPECT_EQ(server.stream_session(5, 1), nullptr) << "the peer closed and its session stayed";
+    EXPECT_EQ(server.closes, (std::vector<std::uint64_t>{5}));
+    server.close();
+    server.closes.clear();
+    quic_adapter_test::queue_stream_data(*raw, 5, 5, "late");
+    t::queue_close_of(*raw, 5);
+    server.poll();
+    EXPECT_EQ(server.stream_session(5, 5), nullptr);
+    EXPECT_TRUE(server.closes.empty()) << "the close of a connection never told connected was told after the server's";
+}
+
+/// @test Of a backend that nobody started, nothing is told of its streams, as before, until the program starts it (Huly QB-1389)
+TEST(QuicAdapterConnector, AClosedClientGivenABackendIsToldOfItsStreamsOnceTheProgramStartsIt) {
+    namespace t            = quic_adapter_started_test;
+    FakeQuicBackend *first = nullptr, *raw = nullptr;
+    const auto       client = t::closed_client(first);
+    client->set_backend(make_fake(raw));
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "ping");
+    client->poll();
+    EXPECT_EQ(client->data_told, 0) << "data of a backend nobody started was told on a closed endpoint";
+    t::start(*raw);
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "ping");
+    client->poll();
+    EXPECT_EQ(client->data_told, 1) << "the data of the backend the program started was dropped";
+}
+
+/// @test A transport that failed ends what the program started: nothing is told of what the backend says after it, its own close
+///       included
+TEST(QuicAdapterConnector, ATransportThatFailedEndsWhatTheProgramStarted) {
+    namespace t = quic_adapter_started_test;
+    struct Fails : t::Plain {
+        using t::Plain::Plain;
+        void
+        fails() {
+            fail_transport(9, "failed by its class");
+        }
+    };
+    FakeQuicBackend *raw  = nullptr;
+    auto             next = make_fake(raw);
+    t::start(*raw);
+    Fails client{std::move(next)};
+    client.send_datagram(std::string_view{"x"}); // served: the answer is kept
+    ASSERT_EQ(raw->send_datagram_calls, 1);
+    client.fails();
+    EXPECT_EQ(client.closes, (std::vector<std::uint64_t>{0}));
+    quic_adapter_test::queue_stream_data(*raw, 0, 1, "late");
+    t::queue_close_of(*raw, 0);
+    client.poll();
+    EXPECT_EQ(client.data_told, 0) << "data told once the transport failed";
+    EXPECT_EQ(client.closes, (std::vector<std::uint64_t>{0}));
+}
+
+namespace quic_adapter_started_test {
+/// How a start of the endpoint's own fails.
+enum class failure { at_the_start, at_the_configuration, before_the_backend };
+constexpr std::array failures{failure::at_the_start, failure::at_the_configuration, failure::before_the_backend};
+
+/// A start of the client's own that fails so.
+template <typename Client>
+void
+fails_to_connect(Client &client, FakeQuicBackend &raw, failure how) {
+    SCOPED_TRACE(how == failure::at_the_start           ? "start_client() throws"
+                 : how == failure::at_the_configuration ? "configure() throws"
+                                                        : "the address does not resolve");
+    const int started = raw.start_client_calls;
+    if (how == failure::before_the_backend) {
+        EXPECT_FALSE(client.connect(qb::io::uri{"quic://256.0.0.1:4433"}));
+        EXPECT_EQ(raw.start_client_calls, started);
+        return;
+    }
+    (how == failure::at_the_start ? raw.throw_on_start : raw.throw_on_configure) = true;
+    EXPECT_THROW(static_cast<void>(client.connect(qb::io::uri{"quic://127.0.0.1:4433"})), std::runtime_error);
+    EXPECT_EQ(raw.start_client_calls, started + (how == failure::at_the_start ? 1 : 0));
+}
+} // namespace quic_adapter_started_test
+
+/**
+ * @test A backend put in place on a closed endpoint is served once the program starts it, whatever start of the endpoint's
+ *       own failed on it before
+ * @brief Huly QB-1389: the start that follows a close stopped asking the backend whether it is started, for good when that
+ *        start failed: one the program then started received nothing, and its opens threw.
+ */
+TEST(QuicAdapterConnector, ABackendGivenAfterACloseIsServedOnceStartedWhateverStartFailedOnIt) {
+    namespace t = quic_adapter_started_test;
+    for (const auto how : t::failures) {
+        FakeQuicBackend *first  = nullptr;
+        const auto       client = t::closed_client(first);
+        FakeQuicBackend *raw    = nullptr;
+        client->set_backend(make_fake(raw));
+        t::fails_to_connect(*client, *raw, how);
+        SCOPED_TRACE(static_cast<int>(how));
+        client->send_datagram(std::string_view{"x"});
+        EXPECT_EQ(raw->send_datagram_calls, 0) << "a backend nobody started was reached";
+        t::start(*raw);
+        client->send_datagram(std::string_view{"x"});
+        EXPECT_EQ(raw->send_datagram_calls, 1) << "the backend the program started was not served";
+        EXPECT_NO_THROW(static_cast<void>(client->open_bidirectional_stream()));
+        client->close();
+        EXPECT_EQ(raw->close_calls, 1);
+    }
+}
+
+/// @test One the program had started before that failure is served after it, as on an endpoint that never closed (Huly QB-1389)
+TEST(QuicAdapterConnector, ABackendStartedAndGivenAfterACloseIsServedPastAStartThatFailedOnIt) {
+    namespace t = quic_adapter_started_test;
+    for (const bool closed : {false, true})
+        for (const auto how : t::failures) {
+            SCOPED_TRACE(closed ? "after a close" : "on an endpoint that never closed");
+            FakeQuicBackend *raw = nullptr;
+            t::Plain         client;
+            if (closed) {
+                FakeQuicBackend *first = nullptr;
+                client.set_backend(make_fake(first));
+                ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+                client.close();
+            }
+            auto next = make_fake(raw);
+            t::start(*raw);
+            client.set_backend(std::move(next));
+            t::fails_to_connect(client, *raw, how);
+            client.send_datagram(std::string_view{"x"});
+            EXPECT_EQ(raw->send_datagram_calls, 1) << "the backend the program started was no longer served";
+        }
+}
+
+/// @test The generation a close ended, begun by the endpoint or by the program, stays over when the next start fails, until
+///       its backend says that none stands; so does a backend that does not say whether it is started, once it refused one
+///       (Huly QB-1389)
+TEST(QuicAdapterConnector, ABackendWhoseGenerationEndedOrThatDoesNotTellStaysUnservedAfterAFailedStart) {
+    namespace t = quic_adapter_started_test;
+    for (const bool by_the_program : {false, true})
+        for (const bool told : {false, true}) {
+            SCOPED_TRACE(by_the_program ? "a start of the program's" : "a start of the endpoint's");
+            SCOPED_TRACE(told ? "the backend told the close" : "the endpoint closed");
+            FakeQuicBackend *raw = nullptr;
+            t::Plain         client{make_fake(raw)};
+            if (by_the_program)
+                t::start(*raw);
+            else
+                ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+            if (told) {
+                t::queue_close_of(*raw, 0);
+                client.poll();
+            } else
+                client.close();
+            ASSERT_EQ(client.current_state(), State::closed);
+            for (const auto how : t::failures) {
+                t::fails_to_connect(client, *raw, how);
+                client.send_datagram(std::string_view{"x"});
+                EXPECT_EQ(raw->send_datagram_calls, 0) << "the generation that ended received a DATAGRAM";
+            }
+            raw->start_returned = false; // a backend that says no again after its close
+            t::fails_to_connect(client, *raw, t::failure::at_the_start);
+            t::start(*raw);
+            client.send_datagram(std::string_view{"x"});
+            EXPECT_EQ(raw->send_datagram_calls, 1) << "the start the program made since was not served";
+        }
+    FakeQuicBackend *first  = nullptr;
+    const auto       client = t::closed_client(first);
+    FakeQuicBackend *raw    = nullptr;
+    client->set_backend(make_fake(raw));
+    raw->keeps_default_started = true;
+    t::fails_to_connect(*client, *raw, t::failure::at_the_start);
+    client->send_datagram(std::string_view{"x"});
+    client->close();
+    EXPECT_EQ(raw->send_datagram_calls, 0);
+    EXPECT_EQ(raw->close_calls, 0) << "a backend that refused its start was closed";
+}
+
+/**
+ * @test A start whose backend's configure() throws leaves nothing bound
+ * @brief Huly QB-1389: the socket was bound, then `configure()` threw past the cleanup of a start that throws: the next
+ *        `listen()` or `connect()` answered false at the bind. The backend was asked for no start: one that does not say
+ *        whether it is started is reached as before.
+ */
+TEST(QuicAdapterEndpoint, AStartWhoseConfigurationThrowsLeavesNothingBound) {
+    for (const bool closed : {false, true}) {
+        SCOPED_TRACE(closed ? "after a close" : "a first start");
+        for (const bool listens : {true, false}) {
+            SCOPED_TRACE(listens ? "listen()" : "connect()");
+            FakeQuicBackend              *raw = nullptr;
+            qb::io::async::quic::endpoint endpoint{make_fake(raw)};
+            const auto                    start = [&] {
+                return listens ? endpoint.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", "")
+                               : endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"});
+            };
+            if (closed) {
+                ASSERT_TRUE(start());
+                endpoint.close();
+            }
+            const int started       = raw->start_server_calls + raw->start_client_calls;
+            raw->throw_on_configure = true;
+            EXPECT_THROW(static_cast<void>(start()), std::runtime_error);
+            EXPECT_EQ(raw->start_server_calls + raw->start_client_calls, started);
+            EXPECT_FALSE(endpoint.is_open());
+            EXPECT_TRUE(start()) << "the socket of the start that threw is still bound";
+            EXPECT_EQ(raw->start_server_calls + raw->start_client_calls, started + 1);
+            EXPECT_TRUE(endpoint.is_open());
+        }
+    }
+    FakeQuicBackend              *raw = nullptr;
+    qb::io::async::quic::endpoint endpoint{make_fake(raw)};
+    raw->keeps_default_started = true;
+    raw->throw_on_configure    = true;
+    EXPECT_THROW(static_cast<void>(endpoint.connect(qb::io::uri{"quic://127.0.0.1:4433"})), std::runtime_error);
+    endpoint.send_datagram(std::string_view{"x"});
+    EXPECT_EQ(raw->send_datagram_calls, 1) << "a backend asked for no start was taken for one that refused it";
+}
+
+namespace quic_adapter_started_test {
+/// A stream session of 4-byte words with no `on(event::eos)`: handed over by the short path while its protocol goes on. Its
+/// protocol ends at the word "end!".
+class Words : public qb::io::use<Words>::quic::session {
+public:
+    using Base = qb::io::use<Words>::quic::session;
+
+    class Word : public qb::io::async::AProtocol<Words> {
+    public:
+        explicit Word(Words &session) noexcept
+            : AProtocol(session) {}
+        std::size_t
+        getMessageSize() noexcept final {
+            return _io.pendingRead() >= 4 ? 4 : 0;
+        }
+        void
+        onMessage(std::size_t size) final {
+            if (std::string_view{_io.in().begin(), size} == "end!")
+                _io.close_after_deliver();
+        }
+        void
+        reset() noexcept final {}
+    };
+
+    explicit Words(std::uint64_t stream_id)
+        : Base(stream_id) {
+        switch_protocol<Word>(*this);
+    }
+};
+/// The same, told `on(event::eos)`.
+class WordsToldEos : public Words {};
+
+/// The session of stream `id` of a client whose backend nobody started is still there, its stream unfinished; the backend
+/// started, `finish` ends it with one FIN.
+template <typename Client, typename Finish>
+void
+finishes_once_started(Client &client, FakeQuicBackend &idle, std::uint64_t id, Finish &&finish) {
+    const auto kept = client.session_handle(0, id);
+    ASSERT_NE(kept, nullptr);
+    EXPECT_FALSE(client.finish_stream_session(*kept));
+    EXPECT_FALSE(client.flush_stream_session(*kept));
+    EXPECT_FALSE(kept->is_disposed()) << "the session ended, and its FIN never left";
+    EXPECT_FALSE(client.__is_ended_stream__(0, id)) << "its stream was taken for finished";
+    EXPECT_EQ(idle.send_stream_data_calls, 0);
+    start(idle);
+    static_cast<void>(finish(client, *kept));
+    EXPECT_EQ(idle.fin_calls, 1);
+    EXPECT_EQ(idle.sent_stream_id, id);
+    EXPECT_EQ(idle.reset_stream_calls, 0);
+    EXPECT_TRUE(kept->is_disposed());
+    EXPECT_TRUE(client.__is_ended_stream__(0, id));
+}
+} // namespace quic_adapter_started_test
+
+/**
+ * @test The FIN owed by a session its protocol ended waits for a started backend, with nothing left to deliver
+ * @brief Huly QB-1389: with an output to give, the session kept it and its stream; with none, it ended there -- disposed of,
+ *        its stream marked finished --, and no backend started later got its FIN. `close_after_deliver()` by the program, by
+ *        the read of its last word, or in its `on(event::eos)`; a finish, or a flush, once the backend is started.
+ */
+TEST_P(QuicStartedByTheProgram, ReceivesTheFinThatASessionsProtocolOwed) {
+    namespace t      = quic_adapter_started_test;
+    const auto flush = t::by_facade_flush;
+    {
+        SCOPED_TRACE("by the program, a session of qb's");
+        t::both<t::Client<t::Words>> clients{GetParam()};
+        auto *const                  session = clients.unserved->register_stream_session(0, 0);
+        ASSERT_NE(session, nullptr);
+        session->close_after_deliver();
+        EXPECT_FALSE(clients.unserved->finish_stream_session(*session));
+        t::finishes_once_started(*clients.unserved, *clients.idle, 0, [](auto &client, auto &one) {
+            const bool sent = client.finish_stream_session(one);
+            EXPECT_TRUE(sent) << "the FIN that left was told as not sent";
+            return sent;
+        });
+    }
+    for (const bool by_eos : {false, true}) {
+        SCOPED_TRACE(by_eos ? "in its on(eos)" : "by the read of its last word");
+        quic_adapter_test::reset_quic_witnesses();
+        if (by_eos)
+            quic_adapter_test::quic_eos_hook = [](auto &session) {
+                session.close_after_deliver();
+            };
+        t::both<quic_adapter_test::ThrowingQuicConnector> clients{GetParam()};
+        quic_adapter_test::queue_stream_data(*clients.idle, 0, 1, by_eos ? "wo" : "end!"); // half a word: nothing answered
+        clients.unserved->poll();
+        t::finishes_once_started(*clients.unserved, *clients.idle, 1, flush);
+        EXPECT_EQ(quic_adapter_test::quic_ended, (std::vector<int>{-1}));
+        quic_adapter_test::reset_quic_witnesses();
+    }
+}
+
+/// @test A session its protocol ended on a stream its peer alone writes owes no FIN: it ends there, whatever the backend
+///       (Huly QB-1389)
+TEST_P(QuicStartedByTheProgram, OrNoneIsOwedOnAStreamThatIsItsPeersAlone) {
+    namespace t = quic_adapter_started_test;
+    t::both<t::Client<t::Words>> clients{GetParam()};
+    for (auto *const backend : {clients.raw, clients.idle})
+        quic_adapter_test::queue_stream_data(*backend, 0, 3, "end!");
+    for (auto *const client : {clients.served.get(), clients.unserved.get()}) {
+        client->poll();
+        const auto session = client->session_handle(0, 3); // one with no server stays there until its stream closes
+        ASSERT_NE(session, nullptr);
+        EXPECT_TRUE(session->is_disposed()) << "a session that owes nothing was kept from its end";
+        EXPECT_TRUE(client->__is_ended_stream__(0, 3));
+    }
+    EXPECT_EQ(clients.raw->fin_calls, 0);
+}
+
+/// @test Nor on a stream that is gone, or whose FIN went out, when its session's protocol ends it (Huly QB-1389)
+TEST_P(QuicStartedByTheProgram, OrNoneIsOwedOnAStreamThatIsGoneOrFinished) {
+    namespace t = quic_adapter_started_test;
+    {
+        FakeQuicBackend *raw    = nullptr;
+        const auto       client = t::given<t::Client<t::Words>>(GetParam(), true, raw);
+        ASSERT_NE(client->register_stream_session(0, 0), nullptr);
+        const auto held = client->session_handle(0, 0); // the application holds it past its registry
+        client->set_backend(make_fake(raw));
+        ASSERT_EQ(client->session_count(), 0u);
+        held->close_after_deliver();
+        EXPECT_FALSE(client->flush_stream_session(*held));
+        EXPECT_TRUE(held->is_disposed()) << "a session was kept for the FIN of a stream that is gone";
+    }
+    FakeQuicBackend *raw     = nullptr;
+    const auto       facade  = t::given<t::FacadeOf<t::Words>>(GetParam(), true, raw); // it clears nothing by itself
+    auto *const      session = facade->register_stream_session(0, 0);
+    ASSERT_NE(session, nullptr);
+    EXPECT_TRUE(facade->finish(*session));
+    const auto held = facade->session_handle(0, 0);
+    facade->set_backend(make_fake(raw));
+    held->close_after_deliver();
+    EXPECT_FALSE(facade->flush(*held));
+    EXPECT_TRUE(held->is_disposed()) << "a session was kept for a second FIN";
+    EXPECT_EQ(raw->fin_calls, 0);
+}
+
+#ifdef QB_HAS_QUIC
+/// @test The native backend that the endpoint made for a start that never reached it is served once the program starts it,
+///       after a close as before any (Huly QB-1389)
+TEST(QuicAdapterConnector, TheBackendTheEndpointMadeIsServedOnceTheProgramStartsIt) {
+    namespace t = quic_adapter_started_test;
+    qb::io::quic::tls_config tls;
+    tls.verify_peer = false;
+    for (const bool closed : {false, true}) {
+        SCOPED_TRACE(closed ? "after a close" : "before any start");
+        t::Plain client;
+        if (closed) {
+            ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}, tls));
+            client.close();
+            client.closes.clear();
+        }
+        ASSERT_FALSE(client.connect(qb::io::uri{"quic://256.0.0.1:4433"}, tls));
+        client.closes.clear(); // the close of the generation before, if the start that failed told it
+        ASSERT_NE(client.backend(), nullptr);
+        ASSERT_FALSE(client.backend()->started().value());
+        client.close();
+        EXPECT_TRUE(client.closes.empty());
+        client.backend()->start_client(qb::io::endpoint{"127.0.0.1", 0}, qb::io::endpoint{"127.0.0.1", 4433}, {"h3"}, tls);
+        client.close(7, "bye");
+        EXPECT_EQ(client.closes, (std::vector<std::uint64_t>{0})) << "the backend the program started was not closed";
+    }
+}
+#endif
+
+namespace quic_adapter_started_test {
 /// An endpoint that sends where it is told its backend was replaced.
 class SendsWhereReplaced : public qb::io::async::quic::endpoint {
 public:
@@ -8961,6 +9549,15 @@ TEST(QuicAdapterEndpoint, AClosedBackendReceivesNothingWhereItsNextStartIsTold) 
     client.set_backend(std::move(next));
     ASSERT_EQ(client.told, 2);
     EXPECT_EQ(started->send_datagram_calls, 1);
+    client.close();
+    next = make_fake(started);
+    t::start(*started);
+    client.set_backend(std::move(next));
+    ASSERT_EQ(client.told, 3);
+    EXPECT_EQ(started->send_datagram_calls, 1);
+    ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"})); // the endpoint's own start, on it
+    ASSERT_EQ(client.told, 4);
+    EXPECT_EQ(started->send_datagram_calls, 1) << "a backend took a DATAGRAM between the endpoint's close and its start";
 }
 
 /// @test A transport that failed is over until a start of the endpoint's own returns: a backend given to it since, started or

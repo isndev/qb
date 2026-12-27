@@ -210,12 +210,15 @@ public:
     std::size_t                              last_udp_datagram_bytes = 0;       ///< the size of the last one
     bool                                     throw_on_start          = false;   ///< the next start_client()/start_server() throws, once
     bool                                     fail_next_start_flush   = false; ///< the next start_client() queues a datagram the system refuses
+    bool                                     throw_on_configure      = false; ///< the next configure() throws, once
     std::vector<qb::io::quic::backend_event> queued_events;
     std::vector<qb::io::quic::packet>        queued_packets;
 
     void
     configure(qb::io::quic::settings const &config) override {
         ++configure_calls;
+        if (std::exchange(throw_on_configure, false))
+            throw std::runtime_error("configure boom");
         last_settings = config;
     }
 

@@ -2317,12 +2317,13 @@ policy.
 
 - **A QUIC endpoint's calls reach the backend that your program started, and none that nobody started (Huly
   QB-1389).** This concerns a backend that you give with the constructor or `set_backend()`. One that you started, before
-  or after, receives the endpoint's sends, credits, resets, stops, DATAGRAMs, opens and closes, as in 3.3.0. One that
-  nobody started receives none of them. With no started backend, `flush_stream_session()` and
-  `finish_stream_session()` return `false`, and the session keeps its output. `backend::started()` (new) tells the two
-  apart. A backend of your own answers it by overriding `do_started(backend_hook)`; one that does not is reached, as in
-  3.3.0, until it refuses a start of the endpoint's own. Compile it again, for the extended vtable. The `close()` of qb's
-  native backend reports nothing before a start: in 3.3.0 it reported the close of a connection that never was.
+  or after, receives the endpoint's sends, credits, resets, stops, DATAGRAMs, opens and closes. A `server` serves it
+  before any `listen()` of its own: the close of one peer no longer closes the server. A backend that nobody started
+  receives nothing: `flush_stream_session()`, with something to send, and `finish_stream_session()` return `false`, and
+  the session keeps its output. `backend::started()` (new) tells the two apart. A backend of your own overrides
+  `do_started(backend_hook)`; one that does not is reached, as in 3.3.0, until it refuses a start. Compile it again, for
+  the extended vtable. The `close()` of qb's native backend reports nothing before a start, where 3.3.0 reported a close.
+  A start whose backend's `configure()` throws leaves no socket bound.
 
 - **A native QUIC backend refuses a second start (Huly QB-1283).** This concerns a native backend that you attached,
   with the constructor or `set_backend()`. The endpoint reuses it after `close()`. In 3.3.0 its second `start_client()`

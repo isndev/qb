@@ -29,6 +29,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -441,6 +442,48 @@ TEST(QuicCloseAlloc, ACloseIsToldOnceWhateverAnAllocationDoesAtItsTelling) {
             ASSERT_LT(nth, 64) << "the sweep does not end";
         }
         std::cout << "[  SWEEP   ] " << s.name << ": " << sites << " allocation(s) refused in turn at the telling\n";
+    }
+}
+
+/**
+ * @test A start leaves nothing bound, or stands, whatever an allocation does
+ * @brief Huly QB-1389: each allocation of a `listen()` and of a `connect()` is refused in turn. One that throws -- the copy of
+ *        a certificate's path among them -- leaves the socket unbound: the same start, the allocator answering, succeeds.
+ */
+TEST(QuicCloseAlloc, AStartThatThrowsLeavesNothingBoundWhateverItsAllocationsDo) {
+    namespace t = quic_close_told_test;
+    if (quic_close_alloc_test::debug_library())
+        GTEST_SKIP() << "MSVC's debug standard library allocates in noexcept operations";
+    const std::filesystem::path certificate{std::string(64, 'c')};
+    const std::filesystem::path key{std::string(64, 'k')};
+    const qb::io::uri           listener{"quic://127.0.0.1:0"};
+    const qb::io::uri           remote{"quic://127.0.0.1:4433"};
+    for (const bool listens : {true, false}) {
+        int refused = 0;
+        for (int nth = 0;; ++nth) {
+            SCOPED_TRACE(std::string(listens ? "listen()" : "connect()") + ", allocation " + std::to_string(nth) + " refused");
+            t::Told    ep{std::make_unique<qb::io::test::FakeQuicBackend>()};
+            const auto start = [&] {
+                return listens ? ep.listen(listener, certificate, key) : ep.connect(remote);
+            };
+            bool       threw = true, answer = false;
+            const bool met = t::refusing(nth, [&] {
+                answer = start();
+                threw  = false;
+            });
+            if (threw) {
+                ++refused;
+                EXPECT_FALSE(ep.is_open()) << "a start that threw left the endpoint open";
+                EXPECT_TRUE(start()) << "a start that threw left the socket bound";
+            } else {
+                EXPECT_EQ(answer, ep.is_open());
+            }
+            if (!met)
+                break; // the call made no allocation of that rank: each one it makes was refused once
+            ASSERT_LT(nth, 64) << "the sweep does not end";
+        }
+        EXPECT_GE(refused, listens ? 2 : 1) << "no allocation of a start was refused";
+        std::cout << "[  SWEEP   ] " << (listens ? "listen()" : "connect()") << ": " << refused << " allocation(s) whose refusal throws\n";
     }
 }
 

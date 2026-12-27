@@ -579,7 +579,11 @@ protected:
                 // close_after_deliver() -- or a framing error -- disabled its protocol: its output delivered, it ends
                 // (protocol_error, as buffered_io ends it with nothing left to deliver) and its stream is finished, as
                 // io<>'s write pass closes a connection once its output is flushed. No in-handler
-                // "deliver, then end" was left on a QUIC stream: disconnect() aborts.
+                // "deliver, then end" was left on a QUIC stream: disconnect() aborts. Its FIN owed and no started backend to
+                // send it to, it goes on, for a flush or a finish once there is one.
+                if constexpr (qb_registry_::template asks_its_backend<std::remove_cvref_t<Send>>::value)
+                    if (qb_registry_::nobody_takes_its_fin(*this, session, send.ep))
+                        return detail::stream_end::held;
                 detail::state_of(session).disconnect(static_cast<int>(qb::io::async::event::disconnect_reason::protocol_error));
                 qb_registry_::end_session(*this, session, detail::ended_stream::finished, credit);
                 return detail::stream_end::delivered;
@@ -630,7 +634,8 @@ protected:
     /// `flush_stream_session(StreamSession &)`: the output handed over. @return Whether the session goes on: false when
     /// it had ended -- its stream reset --, its protocol ended it -- delivered, its stream finished --, it had been
     /// disposed of already, or its stream is gone -- a close its send delivered forgot it, or it was
-    /// forgotten before; false too when the endpoint has no started backend: the session keeps its output.
+    /// forgotten before; false too with something to send, the FIN its protocol owes included, and no started backend
+    /// to take it: the session keeps it.
     /// A session the application took out of the registry goes on while its stream
     /// does, whoever unregistered it -- also a handler under its own send. The session is held from the
     /// first thing told under its hand-over.
@@ -1173,13 +1178,11 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         qbs() const noexcept {
             return static_cast<detail::endpoint_of<Endpoint> const &>(endpoint);
         }
-        /// Whether its endpoint is closed and reaches no started backend. The state alone does not say it: a client that closed,
-        /// then was given a backend that the program started, opens streams there, its state still closed (Huly QB-1389). One
-        /// that closes under the admission is told by its epoch, which moves as its close is told.
+        /// Whether its endpoint is closed and reaches no started backend. The state alone does not say it: one that closed,
+        /// then was given a backend that the program started, opens streams there, its state still closed (Huly QB-1389).
         [[nodiscard]] bool
         serves_nothing() const noexcept {
-            return qbs().current_state() == detail::endpoint_of<Endpoint>::state::closed
-                   && (qbs().server_role() || !qbs().serves_a_started_backend());
+            return qbs().current_state() == detail::endpoint_of<Endpoint>::state::closed && !qbs().serves_past_its_close();
         }
     };
     /// A registry fed with no endpoint: nothing ends under it, and a refused stream is remembered.
@@ -1557,6 +1560,18 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
     nobody_takes_it(Send const &send) noexcept {
         if constexpr (asks_its_backend<Send>::value)
             return !send.has_a_started_backend();
+        else
+            return false;
+    }
+    /// The same of the FIN owed by a session its protocol ended, its output delivered: kept too, the session not ended -- it
+    /// ended, its stream marked finished, and no FIN ever left. None is owed on a stream that is gone, whose FIN went out, or
+    /// with no half of ours.
+    template <typename Endpoint>
+    [[nodiscard]] QB_NOINLINE static bool
+    nobody_takes_its_fin(io_handler const &self, StreamSession &session, Endpoint &ep) {
+        if constexpr (gives_output())
+            return !qbs_endpoint(ep).serves_a_started_backend() && !stream_gone(session) && !fin_already_sent(self, session)
+                   && halves_of(ids_said_by(session).stream_id, qbs_endpoint(ep).server_role()).send;
         else
             return false;
     }
@@ -4110,8 +4125,9 @@ public:
     /// reset --, its protocol ended it -- its output delivered, its stream finished --, it had been disposed of
     /// already, or its stream is gone -- closed whole, a close its own send delivered included, or its connection's
     /// sessions cleared: nothing is reset or finished on it then; a close of one half leaves our sending half to it. A
-    /// session taken out of the registry goes on while its stream does (Huly QB-1283). False also with an output that no
-    /// started backend is there to take: the session keeps it, for a flush once one is started (Huly QB-1389).
+    /// session taken out of the registry goes on while its stream does (Huly QB-1283). False also with an output, or the
+    /// FIN its protocol owes, that no started backend is there to take: the session keeps it, for a flush once one is
+    /// started (Huly QB-1389).
     bool
     flush_stream_session(StreamSession &session) {
         return handler_type::__flush_session__(static_cast<Endpoint &>(*this), session, this->server_role());
