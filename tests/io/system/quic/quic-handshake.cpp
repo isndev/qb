@@ -4501,6 +4501,168 @@ TEST(QuicHandshakeCloseCode, ASharedAlpnNegotiatesAndTheConnectedEventsCarryIt) 
         << "a close was received on a negotiated connection";
 }
 
+// Included here: the pages cite the lines above, which do not move.
+#include <cstring>
+#include <ngtcp2/ngtcp2_crypto.h>
+#include <ngtcp2/ngtcp2_crypto_ossl.h>
+#include <openssl/ssl.h>
+
+namespace quic_handshake_close_code_test {
+
+/// A client of ngtcp2's own, with an ALPN list or with none: qb's starts with one, and its own check of the ALPN the
+/// server selected would close before the server's handshake completes.
+class plain_client {
+public:
+    explicit plain_client(std::string const &alpn) {
+        const std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> context{SSL_CTX_new(TLS_client_method()), &SSL_CTX_free};
+        SSL_CTX_set_min_proto_version(context.get(), TLS1_3_VERSION);
+        _ssl.reset(SSL_new(context.get()));
+        EXPECT_EQ(ngtcp2_crypto_ossl_ctx_new(&_crypto, nullptr), 0);
+        ngtcp2_crypto_ossl_ctx_set_ssl(_crypto, _ssl.get());
+        EXPECT_EQ(ngtcp2_crypto_ossl_configure_client_session(_ssl.get()), 0);
+        if (!alpn.empty()) {
+            const std::string wire = static_cast<char>(alpn.size()) + alpn;
+            EXPECT_EQ(
+                SSL_set_alpn_protos(_ssl.get(), reinterpret_cast<unsigned char const *>(wire.data()), static_cast<unsigned int>(wire.size())),
+                0);
+        }
+        SSL_set_connect_state(_ssl.get());
+        _ref.get_conn = [](ngtcp2_crypto_conn_ref *ref) {
+            return static_cast<plain_client *>(ref->user_data)->_connection;
+        };
+        _ref.user_data = this;
+        SSL_set_app_data(_ssl.get(), &_ref);
+
+        ngtcp2_callbacks calls{};
+        calls.client_initial           = ngtcp2_crypto_client_initial_cb;
+        calls.recv_retry               = ngtcp2_crypto_recv_retry_cb;
+        calls.version_negotiation      = ngtcp2_crypto_version_negotiation_cb;
+        calls.recv_crypto_data         = ngtcp2_crypto_recv_crypto_data_cb;
+        calls.encrypt                  = ngtcp2_crypto_encrypt_cb;
+        calls.decrypt                  = ngtcp2_crypto_decrypt_cb;
+        calls.hp_mask                  = ngtcp2_crypto_hp_mask_cb;
+        calls.update_key               = ngtcp2_crypto_update_key_cb;
+        calls.delete_crypto_aead_ctx   = ngtcp2_crypto_delete_crypto_aead_ctx_cb;
+        calls.delete_crypto_cipher_ctx = ngtcp2_crypto_delete_crypto_cipher_ctx_cb;
+        calls.get_path_challenge_data  = ngtcp2_crypto_get_path_challenge_data_cb;
+        calls.rand                     = [](std::uint8_t *to, std::size_t size, ngtcp2_rand_ctx const *) {
+            std::memset(to, 0x5a, size);
+        };
+        calls.get_new_connection_id = [](ngtcp2_conn *, ngtcp2_cid *id, std::uint8_t *token, std::size_t size, void *self) {
+            std::array<std::uint8_t, NGTCP2_MAX_CIDLEN> bytes{};
+            bytes.fill(++static_cast<plain_client *>(self)->_ids);
+            ngtcp2_cid_init(id, bytes.data(), size);
+            std::memset(token, bytes[0], NGTCP2_STATELESS_RESET_TOKENLEN);
+            return 0;
+        };
+
+        ngtcp2_settings settings;
+        ngtcp2_settings_default(&settings);
+        settings.initial_ts = now();
+        ngtcp2_transport_params params;
+        ngtcp2_transport_params_default(&params);
+        std::array<std::uint8_t, NGTCP2_MIN_INITIAL_DCIDLEN> bytes{};
+        ngtcp2_cid                                           its, ours;
+        bytes.fill(0xa1);
+        ngtcp2_cid_init(&its, bytes.data(), bytes.size());
+        bytes.fill(0xb2);
+        ngtcp2_cid_init(&ours, bytes.data(), bytes.size());
+        auto at = path();
+        EXPECT_EQ(ngtcp2_conn_client_new(&_connection, &its, &ours, &at.path, NGTCP2_PROTO_VER_V1, &calls, &settings, &params, nullptr, this),
+                  0);
+        ngtcp2_conn_set_tls_native_handle(_connection, _crypto);
+    }
+    plain_client(plain_client const &)            = delete;
+    plain_client &operator=(plain_client const &) = delete;
+    ~plain_client() {
+        ngtcp2_conn_del(_connection);
+        SSL_set_app_data(_ssl.get(), nullptr);
+        ngtcp2_crypto_ossl_ctx_del(_crypto);
+    }
+
+    /// What it has to send, handed to `server`; then what `server` answers, read. It sends nothing after a close it read.
+    void
+    exchange_with(qb::io::quic::backend &server) {
+        std::array<std::uint8_t, NGTCP2_MAX_UDP_PAYLOAD_SIZE> buffer;
+        while (!_closed) {
+            auto       at      = path();
+            const auto written = ngtcp2_conn_write_pkt(_connection, &at.path, nullptr, buffer.data(), buffer.size(), now());
+            ASSERT_GE(written, 0) << ngtcp2_strerror(static_cast<int>(written));
+            if (written == 0)
+                break;
+            server.on_udp_datagram({_local, _remote, std::as_bytes(std::span{buffer.data(), static_cast<std::size_t>(written)})});
+        }
+        for (auto const &packet : server.drain_packets()) {
+            if (_closed)
+                break;
+            auto            at = path();
+            ngtcp2_pkt_info info{};
+            const int answer = ngtcp2_conn_read_pkt(_connection, &at.path, &info, reinterpret_cast<std::uint8_t const *>(packet.payload.data()),
+                                                    packet.payload.size(), now());
+            _closed          = answer == NGTCP2_ERR_DRAINING;
+            ASSERT_TRUE(answer == 0 || _closed) << ngtcp2_strerror(answer);
+        }
+    }
+
+private:
+    static ngtcp2_tstamp
+    now() {
+        return static_cast<ngtcp2_tstamp>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+    [[nodiscard]] ngtcp2_path_storage
+    path() const {
+        ngtcp2_path_storage at;
+        ngtcp2_path_storage_init(&at, reinterpret_cast<ngtcp2_sockaddr const *>(&_local.sa_), _local.len(),
+                                 reinterpret_cast<ngtcp2_sockaddr const *>(&_remote.sa_), _remote.len(), nullptr);
+        return at;
+    }
+
+    qb::io::endpoint                          _local{"127.0.0.1", kClientPort};
+    qb::io::endpoint                          _remote{"127.0.0.1", kServerPort};
+    std::unique_ptr<SSL, decltype(&SSL_free)> _ssl{nullptr, &SSL_free};
+    ngtcp2_crypto_ossl_ctx                   *_crypto     = nullptr;
+    ngtcp2_conn                              *_connection = nullptr;
+    ngtcp2_crypto_conn_ref                    _ref{};
+    std::uint8_t                              _ids    = 0;
+    bool                                      _closed = false; ///< it read the server's close
+};
+
+} // namespace quic_handshake_close_code_test
+
+/**
+ * @test A server whose client offers no ALPN at all closes the handshake with the same alert, CRYPTO_ERROR 0x178, and never
+ *       reports `connected` (RFC 9001 §8.1, Huly QB-1275).
+ * @brief TLS asks for the server's choice only when the client offers a list: with none the handshake completes, and the
+ *        server's check there is the net. The control, the same client with the server's ALPN, is told connected.
+ */
+TEST(QuicHandshakeCloseCode, AServerWhoseClientOffersNoAlpnClosesWithNoApplicationProtocol) {
+    namespace t = quic_handshake_close_code_test;
+    ASSERT_TRUE(require_ssl_files());
+    for (char const *const alpn : {"", "h3"}) {
+        SCOPED_TRACE(*alpn ? "the server's ALPN offered" : "no ALPN offered");
+        auto server = qb::io::quic::make_native_backend();
+        server->start_server(qb::io::endpoint{"127.0.0.1", t::kServerPort}, {"h3"}, t::server_tls());
+        t::plain_client client{alpn};
+        t::sides        seen;
+        const auto      deadline = std::chrono::steady_clock::now() + kHang;
+        while (!seen.server_connected && !seen.server_closed && std::chrono::steady_clock::now() < deadline) {
+            ASSERT_NO_FATAL_FAILURE(client.exchange_with(*server));
+            t::record(server->drain_events(), seen.server_connected, seen.server_closed);
+        }
+        if (*alpn) {
+            EXPECT_TRUE(seen.server_connected) << "this client does not connect at all: the case above proves nothing";
+            continue;
+        }
+        EXPECT_FALSE(seen.server_connected) << "a server told a client connected with which it agreed on no protocol";
+        ASSERT_TRUE(seen.server_closed) << "the server reported no close";
+        EXPECT_EQ(seen.server_closed->connection_reason, qb::io::quic::disconnect_reason::handshake_failed);
+        EXPECT_EQ(seen.server_closed->text, "QUIC ALPN negotiation failed");
+        EXPECT_EQ(seen.server_closed->error_code, t::kNoApplicationProtocol);
+        EXPECT_EQ(seen.server_closed->code_space, qb::io::quic::close_code_space::local_transport);
+    }
+}
+
 // A peer's CONNECTION_CLOSE is told as the peer sent it (Huly QB-1284): an
 // application close `application_close`, a TLS alert `handshake_failed`, any other transport close `transport_error`,
 // each with the code the peer sent and its reason when it is text. Before, every received close was told code 0 and

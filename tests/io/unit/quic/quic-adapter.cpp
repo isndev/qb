@@ -4422,6 +4422,7 @@ TEST(QuicAdapterServer, AHalfCloseOfTheStreamOfATakenOutSessionItsHolderDroppedR
     quic_adapter_test::queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::reset, true); // the peer's half
     server.poll();
     EXPECT_EQ(raw->reset_stream_calls, 1) << "our half of the abandoned stream was left open: the peer waits for it";
+    EXPECT_EQ(raw->reset_stream_code, 1u) << "not the code of a stream that a session left unended";
     EXPECT_EQ(raw->extended_bytes, 6u) << "what the session held was lost to the connection's window";
     EXPECT_EQ(server.__taken_out_count__(), 0u);
 }
@@ -4672,6 +4673,7 @@ TEST(QuicAdapterServer, ATakenOutSessionDroppedWhoseStreamSeesNoMoreEventIsSettl
     server.poll();
     EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream the dropped session left was never reset";
     EXPECT_EQ(raw->reset_stream_id, 0u);
+    EXPECT_EQ(raw->reset_stream_code, 1u) << "not the code of a stream that a session left unended";
     EXPECT_EQ(raw->extended_bytes, 4u + 2u + 4u) << "what the dropped session held was not given back";
     EXPECT_EQ(server.__taken_out_count__(), 0u);
 }
@@ -4697,6 +4699,7 @@ TEST(QuicAdapterServer, ASessionTakenOutThatNobodyElseHoldsLeavesItsStreamResetN
     server.poll();
     EXPECT_EQ(server.hooks, 1) << "the next data admitted a second session in the middle of the stream";
     EXPECT_EQ(raw->reset_stream_calls, 1) << "the stream it left was never reset";
+    EXPECT_EQ(raw->reset_stream_code, 1u) << "not the code of a stream that a session left unended";
     EXPECT_EQ(server.__taken_out_count__(), 0u);
 }
 
@@ -12891,9 +12894,9 @@ TEST(QuicAdapterCodeSpace, AKillsErrorAndAPeersTransportCodeOfTheSameNumberAreTo
 }
 
 /**
- * @test Every close the endpoint makes or carries tells the space of its code: the kill's and a failed read's `system`,
- *       a class's own failed transport `none`, a backend event's own space copied (`none` when it tells none), the closes a
- *       restart makes for its peers the listener close's
+ * @test Every close the endpoint makes or carries tells the space of its code: the kill's `system` (a failed read's and a
+ *       failed write's are the next case's), a class's own failed transport `none`, a backend event's own space copied
+ *       (`none` when it tells none), the closes a restart makes for its peers the listener close's
  * @brief Huly QB-1284: over the fake backend -- the endpoint's own sites; the native backend's are held over a native pair
  *        (quic-handshake).
  */
@@ -12976,6 +12979,53 @@ TEST(QuicAdapterCodeSpace, EveryCloseOfTheEndpointTellsTheSpaceOfItsCode) {
         ASSERT_GE(server.closes.size(), 2u) << spelled;
         EXPECT_EQ(server.closes[1], "5:1:7:" + is(space::local_application)) << "the close a restart made for peer 5";
     }
+}
+
+/**
+ * @test A client whose socket refuses a write, and one whose socket refuses a read, are told the system's error in the
+ *       system's space
+ * @brief Huly QB-1284: the two other ways a client's own socket fails. The write is one of a datagram longer than UDP
+ *        carries; the read is one of a descriptor that is no socket any more.
+ */
+TEST(QuicAdapterCodeSpace, AFailedWriteAndAFailedReadTellTheSystemsErrorInItsSpace) {
+    namespace t         = quic_adapter_kill_test;
+    const auto one_told = [](int error) {
+        return std::vector<std::string>{
+            "0:" + std::to_string(static_cast<int>(qb::io::quic::disconnect_reason::transport_error)) + ":" + std::to_string(error) + ":"
+            + std::to_string(static_cast<int>(qb::io::quic::close_code_space::system))
+        };
+    };
+#ifdef _WIN32
+    constexpr int too_long = WSAEMSGSIZE;
+#else
+    constexpr int too_long = EMSGSIZE;
+#endif
+    {
+        SCOPED_TRACE("a write");
+        FakeQuicBackend *raw = nullptr;
+        t::SpaceEndpoint client{make_fake(raw)};
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        qb::io::quic::packet oversized;
+        oversized.remote = raw->last_remote;
+        oversized.local  = raw->last_local;
+        oversized.payload.assign(qb::io::udp::socket::MaxDatagramSize + 8192, std::byte{'z'});
+        raw->queued_packets.push_back(std::move(oversized));
+        client.poll();
+        EXPECT_EQ(client.closes, one_told(too_long));
+    }
+#ifndef _WIN32
+    {
+        SCOPED_TRACE("a read");
+        FakeQuicBackend *raw = nullptr;
+        t::SpaceEndpoint client{make_fake(raw)};
+        ASSERT_TRUE(client.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+        const int fd = quic_adapter_read_test::descriptor_bound_to(client.local_endpoint().port());
+        ASSERT_GE(fd, 0) << "the endpoint's socket was not found";
+        ASSERT_TRUE(quic_adapter_read_test::fail_reads_of(fd));
+        quic_adapter_read_test::readable(client);
+        EXPECT_EQ(client.closes, one_told(ENOTSOCK));
+    }
+#endif
 }
 
 /**
