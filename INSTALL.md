@@ -20,6 +20,9 @@ Continuous integration builds and tests every change on the following matrix:
 > [`.github/workflows/cmake.yml`](.github/workflows/cmake.yml) is commented out: a hosted run would rebuild every
 > dependency from source. The maintainers build qb and run its suite on a Windows machine of their own, with MSVC and with
 > clang-cl, before a release. Those runs are not public: run the suite with your own toolchain if you depend on it there.
+> The oldest `cl` qb is built with is MSVC 19.44 (Visual Studio 2022): the `windows-msvc2022-cxx20-headers` job of the same
+> workflow compiles the libraries and the programs that use the headers most with it, on every push, and runs them. The
+> whole suite runs with MSVC 19.5x (Visual Studio 2026) and with clang-cl.
 
 Requirements:
 
