@@ -147,6 +147,23 @@ connect_attempt_budget(qb::duration const remaining, std::size_t const left) noe
     return std::min(remaining, std::max(remaining / static_cast<qb::duration::rep>(left), floor));
 }
 
+namespace {
+/// The answer of a connect. One that failed on the descriptor it opened itself (`own`) closes it, as between two addresses of
+/// a list: the socket holds none, as before the call, and its owner is told so by `is_open()` (Huly QB-1424). The error left
+/// is the connect's. One under way keeps its descriptor: how it ends is the caller's to ask.
+int
+answered(socket &connecting, bool const own, int const answer) noexcept {
+    if (answer != 0 && own) {
+        const int error = qb::io::socket::get_last_errno();
+        if (!qb::io::socket::connect_in_progress(error)) {
+            connecting.close();
+            qb::io::socket::set_last_errno(error);
+        }
+    }
+    return answer;
+}
+} // namespace
+
 // The three connects by name fall back through every address of the family (Huly QB-164): one that
 // refuses, does not route or does not answer in its share of the time is closed and the next is tried.
 // Only a descriptor this socket opens itself is replaced -- one that was already open when the connect
@@ -208,24 +225,26 @@ socket::connect_in(int af, std::string const &host, uint16_t port, qb::duration 
 
 int
 socket::connect(qb::io::endpoint const &ep) noexcept {
-    if (is_open()) {
+    const bool own = !is_open();
+    if (!own) {
         if (tcp_open_family_refuses(*this, ep))
             return -1;
     } else if (init(ep.af()))
         return -1;
 
-    return qb::io::socket::connect(ep);
+    return answered(*this, own, qb::io::socket::connect(ep));
 }
 
 int
 socket::connect(qb::io::endpoint const &ep, qb::duration wtimeout) noexcept {
-    if (is_open()) {
+    const bool own = !is_open();
+    if (!own) {
         if (tcp_open_family_refuses(*this, ep))
             return -1;
     } else if (init(ep.af()))
         return -1;
 
-    return qb::io::socket::connect_n(ep, wtimeout);
+    return answered(*this, own, qb::io::socket::connect_n(ep, wtimeout));
 }
 
 int
@@ -303,7 +322,8 @@ socket::n_connect_in(int af, std::string const &host, uint16_t port) noexcept {
 
 int
 socket::n_connect(qb::io::endpoint const &ep) noexcept {
-    if (is_open()) {
+    const bool own = !is_open();
+    if (!own) {
         // Only a KNOWN family mismatch is refused (tcp_open_family_refuses): without that, connecting through an
         // existing unbound socket (connect_with_socket) always failed on Windows.
         if (tcp_open_family_refuses(*this, ep))
@@ -311,7 +331,7 @@ socket::n_connect(qb::io::endpoint const &ep) noexcept {
     } else if (init(ep.af()))
         return -1;
 
-    return qb::io::socket::connect_n(ep);
+    return answered(*this, own, qb::io::socket::connect_n(ep));
 }
 
 int

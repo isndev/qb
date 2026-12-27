@@ -1218,6 +1218,12 @@ policy.
   elsewhere tells its object nothing: call `disconnect()`. `not_ok()` and `clear_protocols()` called outside a handler
   tell `protocol_error` on `io<>` as on `input<>`, and `close_after_deliver()` with nothing queued tells 0.
 
+- **A connect that fails closes the descriptor it opened (Huly QB-1424).** `connect(endpoint)`, its timed form and
+  `n_connect(endpoint)`, of `tcp::socket` and of `tcp::ssl::socket`, open a descriptor when the socket has none. One
+  that is refused, or runs out of time, closes it, as `connect()` over a list does between two addresses: `is_open()` is
+  false and the last error is the connect's. A descriptor that was open before the call is kept, and so is that of a
+  connect under way.
+
 - **A JSON datagram that cannot be decoded is dropped, and the UDP object goes on (Huly QB-1423).**
   `qb::protocol::json` and `json_packed` refuse a message that is framed and does not decode. On a datagram transport
   such a refusal now concerns its sender alone, as one made in `getMessageSize()` does: what is left of the datagram
