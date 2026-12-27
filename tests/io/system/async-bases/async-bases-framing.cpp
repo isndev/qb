@@ -241,6 +241,7 @@ public:
     // messages after it are handed over at the resume, by the suspended read.
     throws_in throw_in        = throws_in::nothing;
     bool      suspend_at_okay = false;
+    bool      clear_in_eof    = false; // Huly QB-1394: on(eof) ends its protocols, before it throws
 
     void
     on(qb::io::async::event::pending_read &&event) {
@@ -253,6 +254,8 @@ public:
     void
     on(qb::io::async::event::eof &&) {
         ++eof_events;
+        if (clear_in_eof)
+            clear_protocols();
         if (throw_in == throws_in::eof)
             throw probe_threw("input: on(eof) threw");
     }
@@ -625,6 +628,7 @@ public:
     // messages after it are handed over at the resume, by the suspended read.
     throws_in throw_in        = throws_in::nothing;
     bool      suspend_at_okay = false;
+    bool      clear_in_eof    = false; // Huly QB-1394: on(eof) ends its protocols, before it throws
 
     void
     on(qb::io::async::event::pending_read &&event) {
@@ -645,6 +649,8 @@ public:
     void
     on(qb::io::async::event::eof &&) {
         ++eof_events;
+        if (clear_in_eof)
+            clear_protocols();
         if (throw_in == throws_in::eof)
             throw probe_threw("duplex: on(eof) threw");
     }
@@ -1077,6 +1083,7 @@ TEST_F(AsyncIoBaseTest, InputDisposesWhenProtocolIsInvalidOrClearedBeforeRead) {
 
         EXPECT_EQ(input.disconnected_events, 1u);
         EXPECT_EQ(input.dispose_events, 1u);
+        EXPECT_EQ(input.last_disconnect_reason, -1) << "no reason was given: the protocol's end is the reason";
         EXPECT_FALSE(input.base().is_connected());
     }
 
@@ -4314,6 +4321,55 @@ TEST_F(AsyncIoBaseTest, InputWhosePendingReadOrEofHandlerThrowsEndsWithHandlerEr
         EXPECT_EQ(input.last_disconnect_reason, kHandlerError);
         EXPECT_FALSE(input.base().is_connected());
     }
+}
+
+// The reason an end was given stands when the protocols are gone too (Huly QB-1394): the one a handler's exception gives, the
+// one `disconnect()` was called with. `protocol_error` is told where none was given.
+namespace async_bases_framing_test {
+
+template <typename Protocol, typename Probe>
+void
+expect_the_reason_given_once_the_protocols_are_cleared(bool const in_eof) {
+    auto  pair = make_stream_pair();
+    Probe probe{pair.probe};
+    ASSERT_NE(probe.base().template switch_protocol<Protocol>(probe), nullptr);
+    probe.base().start();
+    if (in_eof) {
+        probe.clear_in_eof = true;
+        probe.throw_in     = throws_in::eof;
+        ASSERT_TRUE(deliver(pair, "abcd"));
+        ASSERT_TRUE(pass_until([&] { return probe.disconnected_events > 0u; }, "a handler that throws ends its object"));
+        EXPECT_EQ(probe.messages, (std::vector<std::string>{"abcd"}));
+        EXPECT_EQ(probe.eof_events, 1u);
+        EXPECT_EQ(probe.last_disconnect_reason, kHandlerError);
+    } else {
+        probe.base().clear_protocols();
+        probe.base().disconnect(6);
+        ASSERT_TRUE(pass_until([&] { return probe.disconnected_events > 0u; }, "disconnect() ends its object"));
+        EXPECT_EQ(probe.last_disconnect_reason, 6);
+    }
+    EXPECT_EQ(probe.base().protocol(), qb::io::async::no_protocol());
+    EXPECT_EQ(probe.disconnected_events, 1u);
+    EXPECT_EQ(probe.dispose_events, 1u);
+    EXPECT_FALSE(probe.base().is_connected());
+}
+
+} // namespace async_bases_framing_test
+
+TEST_F(AsyncIoBaseTest, InputWhoseEofHandlerClearsItsProtocolsThenThrowsEndsWithHandlerError) {
+    expect_the_reason_given_once_the_protocols_are_cleared<FourByteInputProtocol, PipeInputProbe>(true);
+}
+
+TEST_F(AsyncIoBaseTest, DuplexWhoseEofHandlerClearsItsProtocolsThenThrowsEndsWithHandlerError) {
+    expect_the_reason_given_once_the_protocols_are_cleared<FourByteDuplexProtocol, PipeDuplexProbe>(true);
+}
+
+TEST_F(AsyncIoBaseTest, InputDisconnectedOnceItsProtocolsAreClearedEndsWithTheReasonGiven) {
+    expect_the_reason_given_once_the_protocols_are_cleared<FourByteInputProtocol, PipeInputProbe>(false);
+}
+
+TEST_F(AsyncIoBaseTest, DuplexDisconnectedOnceItsProtocolsAreClearedEndsWithTheReasonGiven) {
+    expect_the_reason_given_once_the_protocols_are_cleared<FourByteDuplexProtocol, PipeDuplexProbe>(false);
 }
 
 TEST_F(AsyncIoBaseTest, OutputWhoseEosOrPendingWriteHandlerThrowsEndsWithHandlerError) {

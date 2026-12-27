@@ -1194,6 +1194,11 @@ policy.
   at each pass of its loop. `stop()`, `pause_reading()` and `disconnect()` hold meanwhile. An error of the listening
   socket still ends the acceptor, which is told it in `on(event::disconnected&&)`.
 
+- **The reason an object was ended with is told when its protocols are gone too (Huly QB-1394).** An `input<>` object
+  disconnected once its protocols are cleared, or not `ok()`, tells `on(event::disconnected)` the reason
+  `disconnect()` was given, or `handler_error` after a handler's exception, as `io<>` does. `protocol_error` is told
+  where no reason was given.
+
 - **What a UDP object's protocol keeps of a datagram goes at the end of that datagram (Huly QB-1381).** The protocol
   is `reset()` at the end of every datagram, one that left no octet in the input too. `size_as_header`
   (`text::binary8`, `binary16`, `binary32`) takes a header off the input and keeps the size it announced: that size

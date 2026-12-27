@@ -3277,9 +3277,9 @@ private:
         }
 
         if (_reason || !_protocol->ok()) {
-            // Protocol error — or no protocol at all (the NoProtocol sentinel reads ok() == false).
-            // Capture it before disposing.
-            if (!_protocol->ok()) {
+            // Protocol error — or no protocol at all (the NoProtocol sentinel reads ok() == false) — where no reason was
+            // given; one that was -- by disconnect(), by a handler's exception -- stands (Huly QB-1394).
+            if (!_reason) {
                 _system_error = 0;  // Protocol error, not system error
                 _reason       = -1; // Use reason code -1 for protocol errors (reserved for qb-io)
             }

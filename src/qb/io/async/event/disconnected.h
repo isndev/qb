@@ -97,7 +97,7 @@ struct disconnected {
                      * - `1`: User-initiated disconnect (default when calling `disconnect()`)
                      * - `> 0`: Reserved for application-specific use (e.g., `qbm-http` uses 0-5 for its
                      *   `DisconnectedReason` enum)
-                     * - `-1`: Protocol error (protocol marked as invalid via `not_ok()`) - automatic from `qb-io`
+                     * - `-1`: Protocol error (`not_ok()`, or no protocol left, and no reason given) - automatic from `qb-io`
                      * - `-2`: Message too large (DoS protection - message exceeded `max_message_size()`) - automatic
                      *   from `qb-io`
                      * - `-3`: Buffer size limit (DoS protection - a read with the input buffer at
