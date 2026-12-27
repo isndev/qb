@@ -821,6 +821,7 @@ Four functions that judge something no longer answer "refused" when they could n
 | `ev_now()` after `updateTimeout()` or `setTimeout()` | had just been read again | is what the loop read last | `qb::wall_now()` for the time of day |
 | the error of a `connect()` that failed before it reached the network: a name with no address, a TLS setup refused | the last error of the thread | its own: `EADDRNOTAVAIL`, `qb::io::ssl::failure_marker` | take it as the second argument of the callback, a `std::error_code const &` |
 | `set_max_read_buffer_size(n)`, `n` under 64 KiB | every read was refused, and the connection ended | reads up to `n` | nothing |
+| `close()` or `transport().close()` in a handler of an I/O object or of a session | nothing told the object: it stayed connected for itself, and a session stayed in its server | ends the object when that handler returns: `on(event::disconnected&&)` is called once, and the session leaves its server | nothing, unless you ended the object yourself after that call: do it once. Outside a handler, call `disconnect()` |
 | the window of a `qb::batcher` | counted from the first run of its timer | counts from the first item of the batch | nothing: a batch may leave earlier |
 | `coroutine_scope::join_any()`, when several tasks have ended | the lowest index among them | the one that ended first | nothing |
 | `getTimeout()` of a `with_timeout` given a negative value | that value | zero | test for zero |
