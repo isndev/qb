@@ -32,10 +32,10 @@ That buys a message path with no synchronisation on it at all, and a model small
 
 | It costs you | Where it is documented |
 |---|---|
-| An event is `memcpy`-relocated — by pipe growth or compaction, by `reply`/`forward`, and again on the cross-core hop — and its source destructor never runs, so a payload must be trivially **relocatable**, not merely copyable. A same-core `push` is no exception, and C++20 has no trait for that. | [messaging.md](./messaging.md#payloads-must-be-trivially-relocatable-not-merely-copyable) |
+| An event is `memcpy`-relocated — by `reply`/`forward`, on any core, and twice on the cross-core hop — and its source destructor never runs, so a payload must be trivially **relocatable**, not merely copyable. The type does not know which path it will take, and C++20 has no trait for that. | [messaging.md](./messaging.md#payloads-must-be-trivially-relocatable-not-merely-copyable) |
 | The reference `push` returns lives until your **handler returns** — across further pushes, since the pipe is segmented and never moves an event — but not across a `co_await` and never in a member. | [messaging.md](./messaging.md#the-reference-push-returns-lives-until-your-handler-returns) |
 | Blocking the calling thread inside a handler freezes every actor on that core, with no diagnostic. | [async_in_actors.md](../5_core_io_integration/async_in_actors.md#the-two-call-chains) |
-| The runtime holds memory for the traffic it has carried, and a full mesh of it is quadratic in the core count: the pages of a 64 KiB mailbox ring for each pair of cores that has exchanged events, written as they land — until 3.3 every mailbox wrote one per core at `start()`, 1 GiB at rest on 128 cores (measured on both hosts) — and a 256 KiB segment for every pipe that ever carried an event, kept in its core's pool until that core stops. Before its first event an engine holds a receive buffer per core and, per pair of cores, a ring's header page on POSIX (an idle 64-core engine: 22 MiB in all, measured on Linux) or an 8-byte slot on Windows. | [buffers.md](../0_foundations/buffers.md#memory-it-grows-and-it-does-not-come-back) |
+| The engine builds one mailbox ring per core pair at startup. Windows reserves the block and commits the header pages, then commits the slots on first use. Linux uses about 22 MiB at rest for 64 cores in the measured setup. Traffic also grows the event pipe pools. A full mesh costs memory proportional to the square of the core count. | [buffers.md](../0_foundations/buffers.md#memory-it-grows-and-it-does-not-come-back) |
 
 ## Pages in this section
 
@@ -63,7 +63,7 @@ Those last two sit beside [the patterns cookbook](../6_guides/patterns_cookbook.
 
 - [Core and IO integration](../5_core_io_integration/README.md) — how an actor drives `qb-io` sockets, sessions and timers on its own `VirtualCore` listener.
 - [Core invariants](../7_reference/core_invariants.md) — the same contracts in reference form, each cited to what enforces it.
-- [The pipe](../0_foundations/buffers.md) — the single buffer type behind both the mailbox and every I/O stream.
+- [The pipe](../0_foundations/buffers.md) — the buffer behind every I/O stream, and its segmented sibling behind every event pipe.
 - [Patterns cookbook](../6_guides/patterns_cookbook.md) — task-oriented recipes built from these primitives.
 
 **(Next:** [Core and IO integration](../5_core_io_integration/README.md), where actors meet the event loop.)**

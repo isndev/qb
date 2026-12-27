@@ -256,9 +256,8 @@ actor state, no synchronization is involved.
 enum class Topic { Weather, News, Stocks };
 
 // The body is boxed, not held by value. An event must be trivially RELOCATABLE:
-// the runtime moves it with raw memcpy (the source pipe relocates what it already
-// holds when it grows, reply/forward byte-recycle it, a cross-core hop copies it
-// twice), and a short std::string points into its own inline buffer on libstdc++.
+// the runtime moves it with raw memcpy (reply/forward byte-recycle it, on the same
+// core too, and a cross-core hop copies it twice), and a short std::string points into its own inline buffer on libstdc++.
 // A shared_ptr member carries only a heap pointer, so it survives relocation --
 // and here it also lets one payload back every Delivery.
 struct Subscribe   : qb::Event { Topic topic; qb::ActorId who; };
@@ -529,21 +528,23 @@ public:
 | `operator bool()` | `bool` | `== ready()`. |
 
 > **Pitfall:** a `RefActorHandle` may be dereferenced only on the owning `VirtualCore` thread — the
-> thread that created the child. It is a same-core construct: cross-core access is a logic error and
-> is asserted in debug builds. To reach an actor on another core, send to its `id()`.
+> thread that created the child. It is a same-core construct: cross-core access is a logic error
+> that nothing diagnoses as such (only a null result is asserted, in debug). To reach an actor on another core, send to its `id()`.
 
 ## Supervision
 
-The framework has no built-in supervisor hierarchy; supervision is a pattern you assemble from the
-primitives. A supervisor actor creates its workers, holds their ids (or `RefActorHandle`s for
-same-core children), and decides what to do when one stops. Because actor creation and termination
-both flow through the supervisor's handlers, restart and shutdown policies stay in one place.
+Use [`qb::Supervisor`](./patterns_library.md) to restart same-core children. By default a
+`qb::SupervisedActor` reports its own exit. Choose `qb::supervision::watch` to detect exits
+that the child cannot report. To write your own policy, call `watch(id)` and handle
+[`qb::DownEvent`](../6_guides/error_handling.md). This works across cores too.
+
+The supervisor below keeps handles to its same-core workers and replaces each worker that exits.
 
 ```cpp
 #include <qb/actor.h>
 #include <vector>
 
-struct WorkerDown : qb::Event { qb::ActorId who; };   // a worker reports its own exit
+struct Worker : qb::Actor {};
 
 class Supervisor : public qb::Actor {
     std::vector<qb::RefActorHandle<Worker>> _workers;
@@ -551,7 +552,7 @@ class Supervisor : public qb::Actor {
 
 public:
     qb::io::async::task<bool> onInit() override {
-        registerEvent<WorkerDown>(*this);
+        registerEvent<qb::DownEvent>(*this);
         registerEvent<qb::KillEvent>(*this);
         for (std::size_t i = 0; i < _target; ++i)
             spawnWorker();
@@ -559,15 +560,16 @@ public:
     }
 
     void spawnWorker() {
-        auto h = addRefHandle<Worker>(id());          // same-core child, reports to id()
-        if (h)
+        auto h = addRefHandle<Worker>();
+        if (h.valid()) {                         // includes an activating child
             _workers.push_back(h);
+            watch(h.id());
+        }
     }
 
-    void on(WorkerDown const &ev) {
-        // Restart policy: replace the worker that reported it is shutting down.
-        spawnWorker();
-        (void)ev;
+    void on(qb::DownEvent const &ev) {
+        if (std::erase_if(_workers, [&](auto const &h) { return h.id() == ev.watched; }))
+            spawnWorker();
     }
 
     void on(qb::KillEvent const &) {
@@ -581,9 +583,7 @@ public:
 
 Supervision techniques:
 
-- **Let workers report their own termination.** A worker pushes a `WorkerDown` to the supervisor in
-  its `on(KillEvent const &)` before calling `kill()`. The supervisor sees the exit through an
-  ordinary handler and applies its policy (restart, escalate, or let the pool shrink).
+- **Watch the workers.** Register `qb::DownEvent` and call `watch(worker_id)`. A live supervisor learns of a direct `kill()`, failed initialization or a stopped remote core. A worker’s own `KillEvent` handler only sees explicit requests.
 - **Cascade shutdown explicitly.** A supervisor's `on(KillEvent const &)` should push `KillEvent` to
   each worker before killing itself. There is no automatic parent/child teardown; the cooperative
   `kill()` model means you choose the order.
@@ -642,10 +642,8 @@ Behavior and limits:
 - **`require` is one-shot discovery, not a subscription.** It is a point-in-time broadcast: actors
   that start *after* the ping do not retroactively respond. Re-issue `require<T>()` if you need to
   rediscover later.
-- **Discovery reports presence only.** A live actor replies; there is no automatic notification when
-  a peer later terminates.
-  Detect a peer's death through your own protocol (such as the `WorkerDown` report in the
-  supervision pattern), not by waiting for a `Dead` `RequireEvent`.
+- **Discovery reports presence only.** A live actor replies; to hear of its end, `watch(id)` it: one
+  `qb::DownEvent` comes when it terminates. There is no `Dead` `RequireEvent` to wait for.
 - **Static wiring is simpler when ids are known up front.** If you create the dependencies yourself,
   capture their `ActorId`s from `addActor` and pass them through constructors (the
   `actor/actor-dependency.cpp` `ActorIdList` form). Reserve `require<T>()` for when you genuinely do
@@ -752,7 +750,7 @@ context.
 - **Treating `require<T>()` as a live registry.** It is a one-shot ping answered only by actors
   alive at that instant. Presence *is* the status — `qb::RequireEvent` carries only `type` and the
   inherited `correlation_id`, and there is **no status field** to test. Re-issue it to rediscover,
-  and detect deaths through your own protocol. (`qb/src/qb/core/Event.h:919`)
+  and call `watch(id)` for a `qb::DownEvent` when a peer dies. (`qb/src/qb/core/Event.h:919`)
 - **Calling a `getService<T>()` pointer's mutating methods.** A direct call runs synchronously and
   bypasses the queue — a re-entrancy hazard. Send an event to the service's `id()` instead.
 

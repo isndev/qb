@@ -70,17 +70,17 @@ The journey of a single `push` across a core boundary, in the order it happens.
 1. `Actor::push<E>(dest, args...)` forwards to `VirtualCore::push<E>(dest, id(), args...)`.
 2. `router::ensure_disposer<Event, E>()` registers a type-erased destructor for `E` if it is not trivially destructible. This runs at the *enqueue* funnel because that is the one place which statically knows the type; without it every drop path later would free bytes without running `~E()` (`src/qb/core/VirtualCore.h:1395`; `src/qb/system/event/router.h:1784-1803`).
 3. `__getPipe__(dest.index())` selects the outbound buffer for the destination core.
-4. `pipe.allocate_back(BUCKET_SIZE)` reserves `ceil(sizeof(E) / 64)` buckets at the tail. `BUCKET_SIZE` is `allocator::getItemSize<E, EventBucket>()` (`src/qb/system/allocator/pipe.h:45-47`).
-5. `detail::prepare_event_storage` zeroes that whole bucket range **in debug builds only** — the relocation guard in step 9 scans it, and an event's range is never fully written by its payload (`src/qb/core/Event.h:306-311`).
+4. `pipe.allocate_back(BUCKET_SIZE)` reserves `ceil(sizeof(E) / sizeof(EventBucket))` buckets at the tail. `BUCKET_SIZE` is `allocator::getItemSize<E, EventBucket>()` (`src/qb/system/allocator/pipe.h:45-47`).
+5. `detail::prepare_event_storage` zeroes that whole bucket range **in debug builds only** — the relocation guard in step 9 scans the bytes after the routing header, and an event's range is never fully written by its payload (`src/qb/core/Event.h:306-311`).
 6. The event is placement-newed into the reservation, then `fill_event` stamps `id`, `dest`, `source` and `bucket_size` into the header (`src/qb/core/VirtualCore.h:1401-1407`, `:1327-1345`).
 7. `push` returns a reference into the pipe. It stays valid until the handler that obtained it returns — see [below](#the-reference-push-returns-lives-until-your-handler-returns).
 
-**Later in the same loop pass, in `__flush_all__`.**
+**At the next flush, in `__flush_all__`.** For a push from a handler in the drain or from a tick, the first attempt comes on the next pass. An I/O callback or coroutine that runs before the flush can send in this pass. A full ring can delay delivery.
 
 8. The flush walks each non-empty outbound pipe one segment at a time — `front()` is the head segment's live range, and no event straddles two — stepping over whole events by their `bucket_size` (`src/qb/core/VirtualCore.cpp:592-618`).
-9. `try_send` → `SharedCoreCommunication::send(_resolved_index, event)`. In a debug build this first scans the event's whole bucket range for a pointer-sized word addressing that same range and aborts if it finds one (`src/qb/core/Main.cpp:315-328`).
-10. `enqueue(source_index, buckets, bucket_size)` copies the buckets into the destination mailbox's SPSC ring for *this* producer core — constructed since 3.3 in `Main::start()` without its slots, which on Windows the first event this core ever sends there commits (`src/qb/system/lockfree/mpsc.h:910-928`, `src/qb/system/lockfree/spsc.h:302-311`) — then `notify()` wakes a parked consumer (`src/qb/core/Main.cpp:337-339`). The producer slot is **this core's** resolved index, never `event.source` — `forward()` preserves the original sender, so deriving the slot from it would let two threads write one single-producer ring (`src/qb/core/Main.cpp:330-334`).
-11. On success the pipe cursor advances past the event. Its destructor is **not** run here: the bytes now live in the ring, and the receiver owns them.
+9. The flush groups whole events and calls `SharedCoreCommunication::send_run` with the producer core’s resolved index. It takes as many whole events as fit. In debug builds the guard scans each payload after the three routing words. It ignores the source and destination IDs and rejects a word that points into the payload (`src/qb/core/VirtualCore.cpp:592-606`, `src/qb/core/Main.cpp:259-274`, `:424-452`).
+10. The producer copies those buckets into its ring in the destination mailbox and calls `notify()` (`src/qb/core/Main.cpp:467-469`). The engine constructs the rings at startup. On Windows it commits the headers first and the slot pages as needed. A forwarded event keeps its original source ID, but the forwarding core writes its own ring.
+11. The pipe cursor advances by the number of buckets sent. The receiver owns the events and runs their destructors. If the first event does not fit, the core checks its size and QoS before it retries or drops it.
 
 **On the destination core, on its next pass.**
 
@@ -148,7 +148,7 @@ to(stats_id)
     .push<TimerStart>("session");
 ```
 
-`EventBuilder::push` discards the event reference rather than returning it, which is exactly right for the chained form: each call is the "next event queued to that core" that would have killed the previous reference anyway.
+`EventBuilder::push` discards the event reference rather than returning it, which is what a chain of calls needs: to fill an event after its construction, use `push` and its reference.
 
 ## `push` and `send` are the same allocation, from two ends
 
@@ -262,13 +262,13 @@ Pipe growth used to be a third: until 3.2 the contiguous pipe `memcpy`d everythi
 
 ### What the debug guard does, and the two things it cannot see
 
-Before handing an event to a peer's ring, a debug build scans the event's whole bucket range for a pointer-sized word addressing that same range, and aborts with a diagnostic rather than corrupting the receiver:
+A debug build skips the three routing words. It scans the remaining buckets, including padding, for a pointer-sized word that addresses this payload. It ignores words equal to the source or destination ID. A match triggers an assertion.
 
 ```cpp
-for (std::size_t off = 0; off + sizeof(std::uintptr_t) <= bytes; off += alignof(std::uintptr_t)) {
+for (std::size_t off = routing_header_bytes; off + sizeof(std::uintptr_t) <= bytes; off += alignof(std::uintptr_t)) {
     std::uintptr_t word = 0;
     std::memcpy(&word, base + off, sizeof(word));
-    if (word >= lo && word < hi)
+    if (word >= payload && word < hi && word != dest && word != source)
         return true;
 }
 ```
@@ -277,7 +277,7 @@ for (std::size_t off = 0; off + sizeof(std::uintptr_t) <= bytes; off += alignof(
 It is `#ifndef NDEBUG`, so release pays nothing (`src/qb/core/Main.cpp:315`). Two gaps follow from where it sits:
 
 - **It never runs for same-core delivery**, which does not go through the mailbox layer at all — the exact path the table above says is *not* exempt.
-- **It looks for a word addressing the event's current bytes.** A self-pointer that an earlier pipe growth already left dangling now points at the old buffer, outside the scanned range, and passes.
+- **It looks for a word addressing the event's current bytes.** A self-pointer that an earlier `reply` or `forward` already left dangling points at the old bytes, outside the scanned range, and passes.
 
 It is also only sound because every construction site zeroes the bucket range first. An event's range is not fully written by its payload — dead bytes inside `sizeof(E)`, tail padding, an `allocated_push` tail — and those bytes come out of a recycled buffer, so a stale value that happens to address the range makes the guard fire on a perfectly relocatable payload. That was measured at 2 runs in 30 on `qb-core-test-system-shutdown-saturation` before `prepare_event_storage` was introduced, with the offending words at offsets 40 and 56 of a 64-byte event whose live members end at 52 (`src/qb/core/Main.cpp:231-241`). Treat a clean debug run as evidence, not proof. Pinned by `RelocatablePayload.*` / `RelocatablePayloadDeathTest.*` in `qb/tests/core/system/messaging/relocatable-payload.cpp`.
 
@@ -345,7 +345,7 @@ broadcast<SystemNotice>("shutting down");          // every actor, every core �
 push<CacheFlush>(qb::BroadcastId(1), "users");     // every actor on core 1 — via push, ordered
 ```
 
-Because `broadcast` fans out through `send`, it inherits `send`'s drop path on every remote core. Broadcast a trivially destructible event, ideally one deriving from `qb::EventQOS0` so the `static_assert` holds you to it, and keep bulk data behind a `std::shared_ptr`.
+`broadcast` uses `send` for each core. Only a `qb::EventQOS0` event can be dropped on a full ring at flush time. Such events must be trivially destructible. To share bulk data, use an ordinary event with a `std::shared_ptr`.
 
 ## The size ceiling, and what happens past it
 
@@ -380,7 +380,7 @@ size = size / sizeof(EventBucket) + static_cast<bool>(size % sizeof(EventBucket)
 
 The `size` argument is the **extra bytes after the event object**; `sizeof(_Event)` is added internally and the sum is rounded up to whole buckets. So `allocated_push<E>(0)` reserves exactly one event's worth — the event is never under-allocated — and a non-zero `size` is correct only when you intend to write raw bytes into the region immediately following the event, the way `AllocatedPipePushActor` does with `allocated_push<TestEvent>(32)` plus a 32-byte tail (`qb/tests/core/system/messaging/messaging-api.cpp:145-148`).
 
-Passing `sizeof(E) + n` double-counts one event and halves the usable ceiling. Passing the payload size when the payload is heap-owned is worse:
+Passing `sizeof(E) + n` counts the event twice. Keep the total within the destination ring. Even on the same core, the bucket count must fit in 16 bits. At 65 536 buckets it wraps to zero (`src/qb/core/Pipe.h:355`). For heap data, pass zero as shown below.
 
 ```cpp
 auto blob = std::make_shared<std::vector<char>>(256 * 1024);
@@ -391,7 +391,7 @@ qb::Pipe pipe = getPipe(processor_id);
 pipe.allocated_push<BlobEvent>(0, blob);
 ```
 
-**Size the event small, not the payload.** The hint only helps the source pipe reserve space; the ceiling that matters is the destination ring, and no hint moves it.
+**Size the event small, not the payload.** `allocated_push` reserves the bytes that follow the event; the ceiling that matters is the destination ring, and no hint moves it.
 
 ### Alignment: one bucket, never more
 
@@ -410,7 +410,7 @@ What it does **not** cover:
 - **No cross-source ordering.** If A and B both push to C, each source's own subsequence is preserved; the merge is unspecified.
 - **No cross-destination ordering.** Two pushes from A to different actors have no relationship — even when both destinations are on the same core, because the flush and the drain interleave with the peers' own work.
 - **`send` is unordered, period** — see the retraction above.
-- **`reply` and `forward` are `send`**, so they are unordered relative to your pushes: cross-core the answer is published at once and reaches its destination *before* an event the same handler pushed to it earlier (pinned by `ReplyIsImmediate.*` in `qb/tests/core/system/messaging/messaging-reply-forward.cpp`). When an answer must follow your pushes, `push_reply` / `push_forward` are the same answers through `push`: FIFO with everything you pushed to that destination, delivered at the end of the pass (`PushReply.*`). `reply` / `forward` stay the immediate, unordered answer; `push_reply` / `push_forward` are the FIFO one — the verb names the family, as `push<E>` against `send<E>`. Choose by what the peer is waiting for: the answer alone, `reply`; the answer after what you pushed, `push_reply`. Ordering `reply` itself was measured and refused: a per-answer check of the pipe costs the hub shapes 6–10 % (QB-976).
+- **Ordering.** Across cores, `reply` and `forward` try the ring immediately. They can overtake earlier pushes. If the ring is full, the answer joins the pipe. Use `push_reply(event)` or `push_forward(dest, event)` to keep FIFO order with earlier pushes to that destination. For a cross-core answer queued during the drain, the first flush attempt comes on the next pass. See `ReplyIsImmediate.*` and `PushReply.*` in `qb/tests/core/system/messaging/messaging-reply-forward.cpp`.
 - **`broadcast` fans out as independent sends.** Per-recipient there is no ordering at all; across recipients there is no global order.
 
 ## The event header
@@ -448,7 +448,7 @@ This is a design position, not an oversight: events are expected to be small, al
 
 ## Pitfalls
 
-- **Holding a `push` reference across another send.** It dies at the next event queued to the same destination *core* — including one addressed to a different actor on that core. Compaction makes the failure invisible to every sanitizer. Populate the event, then queue.
+- **Holding a `push` reference past the handler.** It lives until the handler returns, across further pushes, but not across a `co_await` and never in a member: the event is delivered and destroyed meanwhile.
 - **A by-value `std::string` in an event.** Not valid on any path, not just cross-core. Use `qb::string<N>` for inline text, or box it behind a `std::shared_ptr`. The debug guard catches the common case on the cross-core hop only.
 - **Using `send` because it "looks faster".** It costs the ordering guarantee outright and only sometimes skips a flush cycle. The default answer is `push`.
 - **A non-trivially-destructible `send` payload.** Delivery is safe — the receiver destroys it exactly once. The drop path is not, and only `EventQOS0` events have one, which is exactly where the `static_assert` fires. Derive fire-and-forget events from `qb::EventQOS0`.
