@@ -24,7 +24,8 @@
  */
 
 #include <limits>
-#include <qb/io/system/file.h> // qb::io::sys::resolve_resource (working-dir-independent paths)
+#include <qb/io/system/file.h>        // qb::io::sys::resolve_resource (working-dir-independent paths)
+#include <qb/io/system/path_octets.h> // qb::detail::utf8_name
 #include <qb/io/tcp/ssl/socket.h>
 #include <qb/io/tcp/ssl/windows_trust.h>
 #include <qb/io/crypto.h>   // qb::detail::openssl_error_scope
@@ -202,8 +203,8 @@ create_server_context(const SSL_METHOD *method, std::filesystem::path cert_path,
     // Owned: a path made into a string allocates, and may be refused.
     std::unique_ptr<SSL_CTX, tls_free> ctx{method ? SSL_CTX_new(method) : nullptr};
     // The whole PEM chain, leaf first, as Context::identity loads it (Huly QB-611).
-    if (!ctx || SSL_CTX_use_certificate_chain_file(ctx.get(), cert_path.string().c_str()) != 1
-        || SSL_CTX_use_PrivateKey_file(ctx.get(), key_path.string().c_str(), SSL_FILETYPE_PEM) <= 0
+    if (!ctx || SSL_CTX_use_certificate_chain_file(ctx.get(), qb::detail::utf8_name(cert_path).c_str()) != 1
+        || SSL_CTX_use_PrivateKey_file(ctx.get(), qb::detail::utf8_name(key_path).c_str(), SSL_FILETYPE_PEM) <= 0
         || SSL_CTX_check_private_key(ctx.get()) <= 0)
         return nullptr;
     return ctx.release();
@@ -213,9 +214,8 @@ bool
 load_ca_certificates(SSL_CTX *ctx, const std::filesystem::path &ca_file_path) {
     if (!ctx || ca_file_path.empty())
         return false;
-    // .string() yields a narrow path for OpenSSL's char* API (path::c_str() is wchar_t* on
-    // Windows); resolve_resource keeps relative paths working from any cwd (cf. create_server_context).
-    if (SSL_CTX_load_verify_locations(ctx, qb::io::sys::resolve_resource(ca_file_path).string().c_str(), nullptr) != 1) {
+    // resolve_resource keeps relative paths working from any cwd (cf. create_server_context).
+    if (SSL_CTX_load_verify_locations(ctx, qb::detail::utf8_name(qb::io::sys::resolve_resource(ca_file_path)).c_str(), nullptr) != 1) {
         // Consider logging ERR_get_error() here
         return false;
     }
@@ -226,7 +226,7 @@ bool
 load_ca_directory(SSL_CTX *ctx, const std::filesystem::path &ca_dir_path) {
     if (!ctx || ca_dir_path.empty())
         return false;
-    if (SSL_CTX_load_verify_locations(ctx, nullptr, qb::io::sys::resolve_resource(ca_dir_path).string().c_str()) != 1) {
+    if (detail::load_trusted_directory(ctx, qb::io::sys::resolve_resource(ca_dir_path)) != 1) {
         // Consider logging ERR_get_error() here
         return false;
     }
@@ -283,7 +283,8 @@ configure_mtls_server_context(SSL_CTX *ctx, const std::filesystem::path &client_
     SSL_CTX_set_verify(ctx, verification_mode, nullptr); // Using OpenSSL's default verify callback
 
     if (!client_ca_file_path.empty()) {
-        if (SSL_CTX_load_verify_locations(ctx, qb::io::sys::resolve_resource(client_ca_file_path).string().c_str(), nullptr) != 1) {
+        if (SSL_CTX_load_verify_locations(ctx, qb::detail::utf8_name(qb::io::sys::resolve_resource(client_ca_file_path)).c_str(), nullptr)
+            != 1) {
             // Consider logging ERR_get_error() here
             return false;
         }
@@ -299,11 +300,12 @@ configure_client_certificate(SSL_CTX *ctx, const std::filesystem::path &client_c
         return false;
 
     // The whole PEM chain, leaf first, as Context::identity loads it (Huly QB-611).
-    if (SSL_CTX_use_certificate_chain_file(ctx, qb::io::sys::resolve_resource(client_cert_path).string().c_str()) != 1) {
+    if (SSL_CTX_use_certificate_chain_file(ctx, qb::detail::utf8_name(qb::io::sys::resolve_resource(client_cert_path)).c_str()) != 1) {
         // Consider logging ERR_get_error() here
         return false;
     }
-    if (SSL_CTX_use_PrivateKey_file(ctx, qb::io::sys::resolve_resource(client_key_path).string().c_str(), SSL_FILETYPE_PEM) <= 0) {
+    if (SSL_CTX_use_PrivateKey_file(ctx, qb::detail::utf8_name(qb::io::sys::resolve_resource(client_key_path)).c_str(), SSL_FILETYPE_PEM)
+        <= 0) {
         // Consider logging ERR_get_error() here
         return false;
     }
@@ -421,8 +423,7 @@ bool
 configure_dh_parameters_server(SSL_CTX *ctx, const std::filesystem::path &dh_param_file_path) {
     if (!ctx || dh_param_file_path.empty())
         return false;
-    // Narrow, cwd-independent path for OpenSSL's BIO_new_file (char* API).
-    const std::string native = qb::io::sys::resolve_resource(dh_param_file_path).string();
+    const std::string native = qb::detail::utf8_name(qb::io::sys::resolve_resource(dh_param_file_path));
 
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L // OpenSSL 3.0+
     // Use modern EVP_PKEY approach for OpenSSL 3.0+

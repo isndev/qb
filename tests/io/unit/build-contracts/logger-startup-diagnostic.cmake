@@ -57,6 +57,15 @@ if(NOT _err MATCHES "${_warning}")
     list(APPEND _failures "qb.1.log is a directory: the log file was not opened and no warning was printed")
 endif()
 
+#    The same in a directory whose name no ANSI code page has: naming it threw on Windows, and the warning was cut there
+#    (Huly QB-1393).
+set(_dir "${WORK_DIR}/clé-ключ-鍵")
+file(MAKE_DIRECTORY "${_dir}/qb.1.log")
+_qb_probe_in("in a directory of three alphabets" "${_dir}")
+if(NOT _err MATCHES "${_warning}.*every log line is DISCARDED")
+    list(APPEND _failures "in a directory of three alphabets: the warning was not printed whole:\n${_err}")
+endif()
+
 # 3. A directory without write permission: the open fails. POSIX only (no mode bits to clear on Windows), and only
 #    unprivileged (root writes anyway): otherwise the case is reported as not run, never passed silently.
 if(CMAKE_HOST_UNIX)

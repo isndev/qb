@@ -38,6 +38,7 @@
 #include <openssl/rand.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h> // X509_CHECK_FLAG_* for client hostname verification
+#include <qb/io/system/path_octets.h>
 #include <qb/io/tcp/ssl/windows_trust.h>
 #endif
 
@@ -1587,8 +1588,8 @@ private:
             throw std::runtime_error("SSL_CTX_new failed for QUIC server validation");
         SSL_CTX_set_min_proto_version(ctx.get(), TLS1_3_VERSION);
         SSL_CTX_set_max_proto_version(ctx.get(), TLS1_3_VERSION);
-        const auto cert_ok = SSL_CTX_use_certificate_chain_file(ctx.get(), tls.certificate_file.string().c_str()) == 1;
-        const auto key_ok  = SSL_CTX_use_PrivateKey_file(ctx.get(), tls.private_key_file.string().c_str(), SSL_FILETYPE_PEM) == 1;
+        const auto cert_ok = SSL_CTX_use_certificate_chain_file(ctx.get(), qb::detail::utf8_name(tls.certificate_file).c_str()) == 1;
+        const auto key_ok  = SSL_CTX_use_PrivateKey_file(ctx.get(), qb::detail::utf8_name(tls.private_key_file).c_str(), SSL_FILETYPE_PEM) == 1;
         if (!cert_ok)
             throw std::runtime_error("Failed to load QUIC server certificate");
         if (!key_ok)
@@ -1617,9 +1618,9 @@ private:
         if (server) {
             if (tls.certificate_file.empty() || tls.private_key_file.empty())
                 throw std::invalid_argument("QUIC server requires certificate and private key files");
-            if (SSL_CTX_use_certificate_chain_file(_ssl_ctx, tls.certificate_file.string().c_str()) != 1)
+            if (SSL_CTX_use_certificate_chain_file(_ssl_ctx, qb::detail::utf8_name(tls.certificate_file).c_str()) != 1)
                 throw std::runtime_error("Failed to load QUIC server certificate");
-            if (SSL_CTX_use_PrivateKey_file(_ssl_ctx, tls.private_key_file.string().c_str(), SSL_FILETYPE_PEM) != 1)
+            if (SSL_CTX_use_PrivateKey_file(_ssl_ctx, qb::detail::utf8_name(tls.private_key_file).c_str(), SSL_FILETYPE_PEM) != 1)
                 throw std::runtime_error("Failed to load QUIC server private key");
             SSL_CTX_set_alpn_select_cb(_ssl_ctx, alpn_select_cb, &_wire_alpn);
         } else if (tls.verify_peer) {

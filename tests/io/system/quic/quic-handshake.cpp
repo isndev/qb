@@ -1002,6 +1002,45 @@ drive_two_backend_handshake(qb::io::quic::backend &client, qb::io::quic::backend
 } // namespace
 
 /**
+ * @test A server's certificate and key are loaded whatever alphabet their names are written in, and an absent one is refused
+ * @brief On Windows the start threw std::system_error for a name the process's code page lacks (Huly QB-1393): the backend
+ *        names the files to OpenSSL twice, as it starts and as it accepts a client.
+ */
+TEST(QuicHandshakeNativeBackend, AServersFilesAreLoadedWhateverAlphabetTheirNamesAreWrittenIn) {
+    ASSERT_TRUE(require_ssl_files()) << "QUIC build ships its TLS certs; their absence is a packaging regression";
+    namespace fs    = std::filesystem;
+    const auto root = fs::current_path() / fs::path(u8"quic-cl\u00e9-\u043a\u043b\u044e\u0447-\u9375");
+    fs::create_directories(root);
+    qb::io::quic::tls_config tls;
+    tls.certificate_file = root / fs::path(u8"\u043a\u043b\u044e\u0447.cert.pem");
+    tls.private_key_file = root / fs::path(u8"\u9375.key.pem");
+    fs::copy_file(ssl_resource_path("cert.pem"), tls.certificate_file, fs::copy_options::overwrite_existing);
+    fs::copy_file(ssl_resource_path("key.pem"), tls.private_key_file, fs::copy_options::overwrite_existing);
+
+    const qb::io::endpoint server_endpoint{"127.0.0.1", 4433};
+    const qb::io::endpoint client_endpoint{"127.0.0.1", 5433};
+    auto                   server = qb::io::quic::make_native_backend();
+    auto                   client = qb::io::quic::make_native_backend();
+    ASSERT_NO_THROW(server->start_server(server_endpoint, {"h3"}, tls));
+    qb::io::quic::tls_config client_tls;
+    client_tls.server_name = "localhost";
+    client_tls.verify_peer = false;
+    client->start_client(client_endpoint, server_endpoint, {"h3"}, client_tls);
+    bool          client_connected     = false;
+    std::uint64_t server_connection_id = 0;
+    drive_two_backend_handshake(*client, *server, client_connected, server_connection_id);
+    EXPECT_TRUE(client_connected);
+
+    fs::remove_all(root);
+    EXPECT_THROW(qb::io::quic::make_native_backend()->start_server(server_endpoint, {"h3"}, tls), std::runtime_error);
+    try {
+        qb::io::quic::make_native_backend()->start_server(server_endpoint, {"h3"}, tls);
+    } catch (std::exception const &refused) {
+        EXPECT_STREQ(refused.what(), "Failed to load QUIC server certificate");
+    }
+}
+
+/**
  * @test At a server backend, id 0 names its sole connection for a reader as for an open
  * @brief Huly QB-1284: `open_stream(0)` took the sole connection the listener holds, while `local_streams_left(0)` and
  *        `smoothed_rtt(0)` answered none: a direct user of the backend that reads the credit first, as the readers

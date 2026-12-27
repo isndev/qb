@@ -1225,6 +1225,12 @@ policy.
   own whose end is a sentinel without a size calls `reset()` when that buffer is emptied. The instructions of a TCP
   message read and dispatched are no more than in 3.3.0 (g++ 14 and clang 19, x86-64).
 
+- **On Windows a certificate, a key or an authority is loaded whatever alphabet its name is written in (Huly QB-1393).** A
+  name the code page lacks threw `std::system_error` out of `ssl::Context`, of the raw `qb::io::ssl` helpers, which answer
+  `false` or `nullptr`, and of a QUIC server's start; 3.3.0 does the same. OpenSSL is now given each name in UTF-8, as a
+  `Context`'s reason spells it. A directory of authorities that page cannot name is read whole when given. A log's warning
+  names such a directory.
+
 - **A TCP connect that fails while memory is short tells its failure (Huly QB-1392).** When the loop had no memory to put
   the failure to its next turn, the connector was destroyed: its callback was never called, whatever the deadline, and a
   coroutine that awaited it never resumed. 3.3.0 does the same. The completion is now told once, on the same turn. A next

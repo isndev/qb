@@ -175,6 +175,9 @@ qb_add_test(MODULE qb-io TIER unit NAME compression-static-storage SOURCES compr
 qb_add_test(MODULE qb-io TIER unit NAME ssl-context-config     SOURCES ssl/ssl-context-config.cpp     DEPENDS ${PROJECT_NAME} REQUIRES ssl)
 qb_add_test(MODULE qb-io TIER unit NAME ssl-context-value      SOURCES ssl/ssl-context-value.cpp      DEPENDS ${PROJECT_NAME} REQUIRES ssl)
 qb_add_test(MODULE qb-io TIER unit NAME ssl-context-guards     SOURCES ssl/ssl-context-guards.cpp     DEPENDS ${PROJECT_NAME} REQUIRES ssl)
+# ssl-file-names (Huly QB-1393): a certificate, a key, an authority, a directory of authorities and DH parameters are loaded
+# whatever alphabet their name is written in.
+qb_add_test(MODULE qb-io TIER unit NAME ssl-file-names         SOURCES ssl/ssl-file-names.cpp         DEPENDS ${PROJECT_NAME} REQUIRES ssl)
 # ssl-windows-trust (Huly QB-1284): the authorities a TLS end trusts on Windows when the program names none. It compiles
 # src/qb/io/tcp/ssl/windows_trust.cpp itself, Windows' calls replaced, in place of the archive's object: a static qb-io alone.
 if (WIN32 AND NOT QB_BUILD_SHARED_LIBS)

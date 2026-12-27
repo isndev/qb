@@ -2,7 +2,7 @@
  * @file qb/io/tcp/ssl/windows_trust.h
  * @brief The authorities a verifying TLS end trusts when the program names none, on Windows those of Windows too
  *
- * Private to qb-io: the TLS socket, `ssl::Context::trust_system()` and the QUIC client call it. It is not installed.
+ * Private to qb-io: the TLS socket, `ssl::Context` and the QUIC client call it. It is not installed.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -22,6 +22,8 @@
 
 #ifndef QB_IO_TCP_SSL_WINDOWS_TRUST_H_
 #define QB_IO_TCP_SSL_WINDOWS_TRUST_H_
+
+#include <filesystem>
 
 #include "openssl_required.h"
 
@@ -59,6 +61,26 @@ int load_default_trust(SSL_CTX *ctx) noexcept;
 inline int
 load_default_trust(SSL_CTX *ctx) noexcept {
     return SSL_CTX_set_default_verify_paths(ctx);
+}
+#endif
+
+/**
+ * @brief SSL_CTX_load_verify_locations() for the directory @p dir, whatever alphabet its name is written in (Huly QB-1393).
+ * @details OpenSSL looks for an authority in the directory as a chain needs it, and asks the C library for its file by a
+ *          narrow name. On Windows that is a name of the ANSI code page: given the directory's UTF-8 it answers a success
+ *          and never finds a file (measured with 3.6.3). A directory that page has a name for is given under it, as before
+ *          3.4. One it has none for is read here, once: each file OpenSSL would look for there, `<hash>.<n>` a certificate
+ *          and `<hash>.r<n>` a CRL, goes to @p ctx's store. A file that does not load is passed over, and a directory that
+ *          cannot be read holds nothing: neither is a refusal, as OpenSSL has it.
+ * @return What SSL_CTX_load_verify_locations() answers.
+ * @throw std::bad_alloc and nothing else.
+ */
+#ifdef _WIN32
+int load_trusted_directory(SSL_CTX *ctx, std::filesystem::path const &dir);
+#else
+inline int
+load_trusted_directory(SSL_CTX *ctx, std::filesystem::path const &dir) {
+    return SSL_CTX_load_verify_locations(ctx, nullptr, dir.c_str());
 }
 #endif
 

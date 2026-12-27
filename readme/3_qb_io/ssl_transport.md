@@ -885,6 +885,13 @@ working directory first and then against the running executable's own directory.
 shipped next to its `cert.pem` / `key.pem` therefore loads them regardless of the cwd it is
 launched from.
 
+**A name may be written in any alphabet** (since 3.4, Huly QB-1393), here, in `ssl::Context` and in QUIC's `tls_config`.
+On Windows qb gives OpenSSL the name in UTF-8, which it opens first; a name the process's code page lacks used to throw
+`std::system_error` out of calls that answer `false`, `nullptr` or `ok()`. A directory of authorities is the one name
+OpenSSL has read by that page alone: one the page lacks is read whole when it is given, `<hash>.<n>` and `<hash>.r<n>`, so
+a file added to it later is not seen. The reason a `Context` gives names its file in UTF-8 there. On POSIX a name is its
+own octets, as before.
+
 <!-- src: qb/src/qb/io/tcp/ssl/socket.cpp:196-210 (create_server_context), :212-315 (the four CA/client-cert helpers), :213 (load_ca_certificates), :226 (load_ca_directory), :279 (configure_mtls_server_context), :297 (configure_client_certificate), :420-425 (configure_dh_parameters_server) -->
 
 ## Building an SSL server

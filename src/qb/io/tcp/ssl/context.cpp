@@ -21,8 +21,9 @@
 #include <qb/io/tcp/ssl/context.h>
 #include <qb/io/tcp/ssl/socket.h> // qb::io::ssl::Certificate (for VerifyContext::current_certificate)
 #include <qb/io/tcp/ssl/windows_trust.h>
-#include <qb/io/system/file.h> // qb::io::sys::resolve_resource
-#include <qb/io/crypto.h>      // qb::detail::openssl_error_scope
+#include <qb/io/system/file.h>        // qb::io::sys::resolve_resource
+#include <qb/io/system/path_octets.h> // qb::detail::utf8_name
+#include <qb/io/crypto.h>             // qb::detail::openssl_error_scope
 #include <openssl/err.h>
 #include <openssl/x509v3.h>
 #include <cstring>
@@ -466,10 +467,11 @@ Context::trust(std::filesystem::path ca_file_or_dir) {
         return *this;
     }
     const auto      resolved = qb::io::sys::resolve_resource(ca_file_or_dir);
+    const auto      s        = qb::detail::utf8_name(resolved);
     std::error_code ec;
-    const bool      is_dir = std::filesystem::is_directory(resolved, ec);
-    const auto      s      = resolved.string();
-    if (SSL_CTX_load_verify_locations(_ctx.get(), is_dir ? nullptr : s.c_str(), is_dir ? s.c_str() : nullptr) != 1)
+    const int       loaded = std::filesystem::is_directory(resolved, ec) ? detail::load_trusted_directory(_ctx.get(), resolved)
+                                                                         : SSL_CTX_load_verify_locations(_ctx.get(), s.c_str(), nullptr);
+    if (loaded != 1)
         fail(ctx_with_reason(errors, "SSL_CTX_load_verify_locations failed for " + s));
     return *this;
 }
@@ -487,8 +489,8 @@ Context::identity(std::filesystem::path cert, std::filesystem::path key) {
     const qb::detail::openssl_error_scope errors;
     if (!usable())
         return *this;
-    const auto cert_s = qb::io::sys::resolve_resource(cert).string();
-    const auto key_s  = qb::io::sys::resolve_resource(key).string();
+    const auto cert_s = qb::detail::utf8_name(qb::io::sys::resolve_resource(cert));
+    const auto key_s  = qb::detail::utf8_name(qb::io::sys::resolve_resource(key));
     // The whole PEM chain -- the leaf, then the intermediates the peer needs to reach its trust anchor
     // (Huly QB-611): a leaf-only load presents a chain no client can verify.
     if (SSL_CTX_use_certificate_chain_file(_ctx.get(), cert_s.c_str()) != 1)
@@ -554,7 +556,7 @@ Context::dh_params(std::filesystem::path pem) {
     const qb::detail::openssl_error_scope errors;
     if (!usable())
         return *this;
-    const auto                         native = qb::io::sys::resolve_resource(pem).string();
+    const auto                         native = qb::detail::utf8_name(qb::io::sys::resolve_resource(pem));
     const qb::detail::openssl_ptr<BIO> bio{BIO_new_file(native.c_str(), "r")};
     if (!bio) {
         fail(ctx_with_reason(errors, "dh_params: cannot open " + native));

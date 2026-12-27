@@ -24,15 +24,19 @@
 #include <cstdint>
 #include <cstdlib>
 #include <ctime>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <new>
+#include <string>
+#include <system_error>
 #include <utility>
 #include <windows.h>
 #include <wincrypt.h>
 #include <openssl/err.h>
 #include <openssl/x509v3.h>
-#include <qb/io/crypto.h> // qb::detail::openssl_error_scope
+#include <qb/io/crypto.h>             // qb::detail::openssl_error_scope
+#include <qb/io/system/path_octets.h> // qb::detail::path_octets, utf8_name
 #include "windows_trust.h"
 
 namespace qb::io::ssl::detail {
@@ -493,6 +497,34 @@ load_default_trust(SSL_CTX *ctx) noexcept {
     if (X509_STORE_get_get_issuer(store) == nullptr)
         X509_STORE_set_get_issuer(store, find_issuer);
     return answer;
+}
+
+int
+load_trusted_directory(SSL_CTX *ctx, std::filesystem::path const &dir) {
+    std::string octets;
+    auto const  refused = qb::detail::path_octets(dir, qb::detail::path_reader::openssl_directory, octets);
+    if (refused == std::errc::not_enough_memory)
+        throw std::bad_alloc();
+    if (refused == std::errc{} || qb::detail::utf8_name(dir).empty()) // a name no UTF-8 spells: OpenSSL refuses the empty one
+        return SSL_CTX_load_verify_locations(ctx, nullptr, octets.c_str());
+    X509_LOOKUP *const files = X509_STORE_add_lookup(SSL_CTX_get_cert_store(ctx), X509_LOOKUP_file());
+    if (files == nullptr)
+        return 0;
+    qb::detail::openssl_error_scope const errors; // those of the files passed over
+    std::error_code                       ended;
+    for (std::filesystem::directory_iterator file(dir, ended), end; !ended && file != end; file.increment(ended)) {
+        std::wstring const name = file->path().filename().native();
+        if (name.size() < 10 || name[8] != L'.' || name.find_first_not_of(L"0123456789abcdefABCDEF") != 8)
+            continue;
+        bool const        crl    = name[9] == L'r' || name[9] == L'R';
+        std::size_t const number = crl ? 10 : 9;
+        if (number == name.size() || name.find_first_not_of(L"0123456789", number) != std::wstring::npos)
+            continue;
+        std::string const known_as = qb::detail::utf8_name(file->path());
+        static_cast<void>(crl ? X509_load_crl_file(files, known_as.c_str(), X509_FILETYPE_PEM)
+                              : X509_load_cert_file(files, known_as.c_str(), X509_FILETYPE_PEM));
+    }
+    return 1;
 }
 
 } // namespace qb::io::ssl::detail

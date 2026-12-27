@@ -36,6 +36,7 @@
 #include <qb/io.h>
 #include <qb/io/async/coroutine/cancellation.h> // cancelled_error — the one exception NOT reported
 #include <qb/io/async/coroutine/task.h>         // declares report_detached_coroutine_exception
+#include <qb/io/system/path_octets.h>
 #ifdef QB_WITH_LOGGING
 namespace {
 // nanolog writes every line to a file it may have failed to open, and says nothing: the lines are discarded in
@@ -53,8 +54,12 @@ warn_log_not_opened(std::string const &first_roll, char const *const subject, ch
     try {
         std::error_code cwd_ec;
         const auto      cwd = std::filesystem::current_path(cwd_ec);
+        std::string     at  = "<unknown cwd>";
+        // As the C library names it, or in UTF-8 where Windows' code page has no name for it (Huly QB-1393).
+        if (!cwd_ec && qb::detail::path_octets(cwd, qb::detail::path_reader::watcher, at) != std::errc{})
+            at = qb::detail::utf8_name(cwd);
         qb::io::cerr() << "WARNING: qb logging is enabled (QB_WITH_LOGGING) but " << subject << " '" << first_roll
-                       << "' could not be opened in '" << (cwd_ec ? std::string{"<unknown cwd>"} : cwd.string())
+                       << "' could not be opened in '" << at
                        << "' -- every log line is DISCARDED until qb::io::log::init() names a file that opens." << advice << std::endl;
     } catch (...) {
         // Reporting must never become the failure.
