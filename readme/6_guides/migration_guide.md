@@ -819,7 +819,7 @@ Callbacks given by name are copied in the three modules, where some calls kept a
 
 **qbm-pgsql**
 
-- A structured binding of `connect_options` or of `stats()` names the new members at its end.
+- A structured binding of `connection_options` or of `stats()` names the new members at its end.
 - `result()` of a temporary reply is the value itself: a non-const reference bound to it no longer compiles. Name the reply first.
 - A binary column is read as the types that hold its values, else `error::field_type_mismatch`. Write `sum(n)::bigint` where you read a `sum(bigint)` as an `int64_t`.
 - A number read from a text column is the whole text, blanks around it aside: `12.75` read as an `int`, or a street address, throws `error::client_error`, where it gave the number the text began with. Every column of `execute(sql)` with no argument comes as text. Convert in the SQL: `trunc(price)::int`.
