@@ -1009,15 +1009,21 @@ public:
      */
     QB__DECL bool reopen(int af = AF_INET, int type = SOCK_STREAM, int protocol = 0);
 #ifdef _WIN32
+    /// `open()`, and Windows asked for the functions the three calls below use.
     QB__DECL bool open_ex(int af = AF_INET, int type = SOCK_STREAM, int protocol = 0);
 
+    /// Windows' `AcceptEx()`, on sockets opened by `open()` as by `open_ex()` (3.4, Huly QB-1357).
+    /// @return what it answers; false too when Windows does not give the function, and the last error says why
     QB__DECL static bool accept_ex(SOCKET sockfd_listened, SOCKET sockfd_prepared, PVOID lpOutputBuffer, DWORD dwReceiveDataLength,
                                    DWORD dwLocalAddressLength, DWORD dwRemoteAddressLength, LPDWORD lpdwBytesReceived,
                                    LPOVERLAPPED lpOverlapped);
 
+    /// Windows' `ConnectEx()`; its socket and its answer as `accept_ex()`'s.
     QB__DECL static bool connect_ex(SOCKET s, const struct sockaddr *name, int namelen, PVOID lpSendBuffer, DWORD dwSendDataLength,
                                     LPDWORD lpdwBytesSent, LPOVERLAPPED lpOverlapped);
 
+    /// Windows' `GetAcceptExSockaddrs()`: the two addresses an `accept_ex()` wrote. Null and 0 before any `accept_ex()` or
+    /// `open_ex()` of the process.
     QB__DECL static void translate_sockaddrs(PVOID lpOutputBuffer, DWORD dwReceiveDataLength, DWORD dwLocalAddressLength,
                                              DWORD dwRemoteAddressLength, sockaddr **LocalSockaddr, LPINT LocalSockaddrLength,
                                              sockaddr **RemoteSockaddr, LPINT RemoteSockaddrLength);

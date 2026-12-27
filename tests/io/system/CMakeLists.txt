@@ -309,6 +309,9 @@ if (QB_WITH_LOGGING)
 endif ()
 qb_add_test(MODULE qb-io TIER system NAME descriptor-inheritance SOURCES io/descriptor-inheritance.cpp DEPENDS ${PROJECT_NAME} REQUIRES network)
 qb_add_test(MODULE qb-io TIER system NAME socket-static-storage SOURCES io/socket-static-storage.cpp DEPENDS ${PROJECT_NAME} REQUIRES network) # Huly QB-1331
+if (WIN32)
+    qb_add_test(MODULE qb-io TIER system NAME winsock-extensions SOURCES io/winsock-extensions.cpp DEPENDS ${PROJECT_NAME} REQUIRES network) # Huly QB-1357
+endif ()
 # The quic label selects every entry that runs QUIC code (Huly QB-1284). An entry with cases for a build without QUIC
 # stays registered there and carries the label only where QUIC is built; one with none REQUIRES quic.
 set(_qb_quic_label "")
