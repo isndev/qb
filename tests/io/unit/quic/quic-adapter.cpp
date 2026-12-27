@@ -21029,7 +21029,7 @@ a_connection_closed_before_the_throw_leaves_no_mark() {
     });
 }
 
-/// The same, the making having reset its stream: its whole close was told there.
+/// The same, the making having reset its stream: its whole close was told there, and that reset is the only one.
 template <template <typename, typename> class Facade>
 void
 a_stream_reset_before_the_throw_leaves_no_mark() {
@@ -21046,6 +21046,8 @@ a_stream_reset_before_the_throw_leaves_no_mark() {
         rig.calls([&] { session = rig.host.open_bidirectional_stream_session(peer); });
         EXPECT_EQ(session, nullptr);
         EXPECT_FALSE(rig.host.__is_ended_stream__(peer, stream)) << "the stream closed and its mark stayed";
+        EXPECT_EQ(rig.raw->reset_stream_calls, 1) << "a stream already closed was reset again";
+        EXPECT_EQ(rig.raw->reset_stream_code, 5u);
         EXPECT_EQ(rig.thrown, "");
     });
 }
@@ -21125,9 +21127,100 @@ a_session_whose_making_ends_its_stream_is_not_kept() {
                 EXPECT_EQ(alive, 0);
                 EXPECT_EQ(rig.host.read.size(), served && !asked && where != door::started ? 1u : 0u);
                 EXPECT_FALSE(rig.host.__is_ended_stream__(peer, stream)) << "the mark of a stream already closed";
+                // A server tells that a connection closed by its peers, and resets there: its backend, which closed it, ignores it.
+                if (!rig.a_server || what != ends::connection) {
+                    EXPECT_EQ(rig.raw->reset_stream_calls, what == ends::stream ? 1 : 0) << "a stream already closed was reset again";
+                    EXPECT_EQ(rig.raw->reset_stream_code, what == ends::stream ? 5u : 0u);
+                }
+                if (what == ends::stream) {
+                    EXPECT_EQ(rig.raw->extended_bytes, asked || where == door::started ? 0u : 9u) << "what came for it was not given back";
+                }
                 EXPECT_EQ(rig.thrown, "");
             });
         }
+}
+
+/// The making of a session closes the endpoint, starts it again and registers there a session of the same ids, then throws, or
+/// returns: that session is of the new transport. It is neither ended for the first one, nor given nor fed as the first one's.
+template <template <typename, typename> class Facade>
+void
+a_session_of_the_next_transport_is_left_alone() {
+    for (const bool fails : {true, false})
+        for (const auto where : {door::opened, door::registered, door::fed}) {
+            SCOPED_TRACE(std::string{fails ? "throws" : "returns"} + ", door " + std::to_string(static_cast<int>(where)));
+            under_each_making<Facade>([&](auto &rig) {
+                alive                      = 0;
+                std::uint64_t stream       = 0;
+                void const   *next         = nullptr;
+                rig.raw->close_like_native = true;
+                rig.host.throws            = fails;
+                rig.host.step              = [&](std::uint64_t stream_id) {
+                    if (rig.host.tried != 1)
+                        return;
+                    stream = stream_id;
+                    rig.host.close();
+                    EXPECT_TRUE(rig.starts());
+                    next = rig.host.registerSession(peer, stream_id);
+                };
+                bool given = false;
+                rig.calls([&] {
+                    if (where == door::opened)
+                        given = rig.host.open_bidirectional_stream_session(peer) != nullptr;
+                    else if (where == door::registered)
+                        given = rig.host.registerSession(peer, rig.stream(0)) != nullptr;
+                    else
+                        given = rig.host.feed({peer, rig.stream(0), std::string_view{"one line\n"}, false});
+                });
+                ASSERT_NE(next, nullptr);
+                EXPECT_FALSE(given) << "the next transport's session was given for a stream of the first one";
+                EXPECT_EQ(rig.host.stream_session(peer, stream), next) << "the next transport's session was ended";
+                EXPECT_EQ(alive, 1);
+                EXPECT_EQ(rig.host.told_end, 0);
+                EXPECT_TRUE(rig.host.read.empty()) << "the next transport's session read the data of the first one";
+                EXPECT_FALSE(rig.host.__is_ended_stream__(peer, stream));
+                EXPECT_EQ(rig.raw->reset_stream_calls, 0);
+                EXPECT_EQ(rig.raw->extended_bytes, 0u);
+                EXPECT_EQ(rig.thrown, "");
+            });
+        }
+}
+
+/// A facade that takes one session, whose first making registers another: for the next stream, or for its own.
+template <template <typename, typename> class Facade>
+void
+the_one_place_is_taken_once() {
+    under_each_making<Facade>([](auto &rig) {
+        rig.host.set_max_sessions(1);
+        void const *inner = nullptr;
+        rig.host.step     = [&](std::uint64_t stream_id) {
+            if (rig.host.tried == 1)
+                inner = rig.host.registerSession(peer, stream_id + 4);
+        };
+        rig.data(0, "one line\n");
+        rig.drain();
+        // Under a constructor the other session takes the place first; under the creation hook the first one has it.
+        const bool first = rig.host.at == place::constructor;
+        EXPECT_EQ(inner != nullptr, first);
+        EXPECT_NE(rig.host.stream_session(peer, rig.stream(first ? 1 : 0)), nullptr);
+        EXPECT_EQ(rig.seen(), first ? "sessions tried 2, kept 1; read; resets 1 (stream 0, code 1); given back 9 of 9; stream 0 "
+                                      "remembered; nothing thrown"
+                                    : "sessions tried 1, kept 1; read <one line>; resets 0; given back 9 of 9; stream 0 not "
+                                      "remembered; nothing thrown");
+    });
+    under_each_making<Facade>([](auto &rig) {
+        rig.host.set_max_sessions(1);
+        rig.host.step = [&](std::uint64_t stream_id) {
+            if (rig.host.tried != 1)
+                return;
+            rig.host.unregisterSession(peer, stream_id); // the hook's: a constructor's is not registered yet
+            EXPECT_NE(rig.host.registerSession(peer, stream_id), nullptr);
+        };
+        rig.data(0, "one line\n");
+        rig.drain();
+        EXPECT_EQ(rig.seen(), "sessions tried 2, kept 1; read <one line>; resets 0; given back 9 of 9; stream 0 not remembered; "
+                              "nothing thrown")
+            << "the session registered for the stream itself has the place";
+    });
 }
 
 /// A clear of the program's closes nothing: the session made under it goes on, its stream still to be served.
@@ -21283,6 +21376,26 @@ TEST(QuicAdapterServer, ASessionWhoseConstructorEndsItsStreamIsNotKept) {
 TEST(QuicAdapterConnector, ASessionWhoseConstructorEndsItsStreamIsNotKept) {
     quic_adapter_unmade_test::a_session_whose_making_ends_its_stream_is_not_kept<qb::io::async::quic::connector>();
     quic_adapter_unmade_test::a_session_whose_constructor_clears_the_registry_is_kept<qb::io::async::quic::connector>();
+}
+
+/**
+ * @test A session that the making of another registers on the next transport is that transport's
+ * @brief Huly QB-1382: a constructor or a creation hook may close the endpoint and start it again, and register there a
+ *        session of the same ids. Whether it then throws or returns, that session goes on, untouched, and the stream of the
+ *        transport that ended gets none.
+ */
+TEST(QuicAdapterServer, ASessionTheMakingOfAnotherRegisteredOnTheNextTransportIsLeftAlone) {
+    quic_adapter_unmade_test::a_session_of_the_next_transport_is_left_alone<qb::io::async::quic::server>();
+}
+TEST(QuicAdapterConnector, ASessionTheMakingOfAnotherRegisteredOnTheNextTransportIsLeftAlone) {
+    quic_adapter_unmade_test::a_session_of_the_next_transport_is_left_alone<qb::io::async::quic::connector>();
+}
+
+/// @test A session whose constructor registers another takes no place past the cap: its stream is refused, unless the other
+/// is its own stream's (Huly QB-1382)
+TEST(QuicAdapterServer, ASessionWhoseConstructorRegistersAnotherTakesNoPlacePastTheCap) {
+    quic_adapter_unmade_test::the_one_place_is_taken_once<qb::io::async::quic::server>();
+    quic_adapter_unmade_test::the_one_place_is_taken_once<qb::io::async::quic::connector>();
 }
 
 /// @test A registry on no endpoint, its sessions made in each form it knows, refuses as a facade does (Huly QB-1382)

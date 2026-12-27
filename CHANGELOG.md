@@ -1295,9 +1295,9 @@ policy.
   `on(StreamSession&)` that throws: reset with code `1`, remembered as ended, and the bytes received for it given back
   to the peer's credit. What still comes for the stream makes no second session, and the rest of the batch is
   delivered. `registerSession()` and `open_*_stream_session()` return `nullptr`, and the stream an `open_*()` call
-  opened is reset. At the start of a stream nothing is reset: its first data tries again. The exception is logged and
-  contained there. A session whose constructor ends its stream, its connection or its endpoint is not kept either:
-  nothing would tell it its end.
+  opened is reset, unless it closed already. At the start of a stream nothing is reset: its first data tries again. The
+  exception is logged and contained there. A session whose constructor ends its stream, its connection or its endpoint
+  is not kept either: nothing would tell it its end.
 
 - **A client whose TLS handshake a server refuses can read why, whatever it was sending (Huly QB-1414).** The server
   writes its alert, then shuts its sending side alone and drops what the client sent. An io object gives the
