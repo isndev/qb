@@ -1069,7 +1069,9 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         const stream_key             key{ev.connection_id, ev.id};
         refused_at_a_close<Endpoint> refused{ep};
         const bool marked_before = self.__is_ended_stream__(ev.connection_id, ev.id); // a mark this close makes is not stopped
-        const auto epoch         = epoch_of(ep); // its credit, made outside a dispatch, may deliver a close
+        // Its credit, made outside a dispatch, may deliver a close, and the release of its session is the program's code: another
+        // transport started there takes no credit of this one's, and keeps its own mark of the stream.
+        const its_transport<Endpoint> same{ep, epoch_of(ep)};
         // Nothing of the stream is ours any more once it closed whole. A close of one half -- the peer's reset of its
         // own, a stop of our read: the backend says so (`one_half`), its reason cannot (a whole close after
         // any reset or stop reports `reset` too) -- leaves our sending half to whoever still holds its session, which
@@ -1102,7 +1104,8 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
                     remember_taken_out(self, key, at->second, false);
             }
             let_go(self, at); // under a frame of its own: its destructor is the program's (Huly QB-1284)
-            refused.keep([&] { give_back(ep, ev.connection_id, ev.id, unread, server_role); });
+            if (same()) [[likely]]
+                refused.keep([&] { give_back(ep, ev.connection_id, ev.id, unread, server_role); });
         } else if (!self.qb_registry_._taken_out.empty()) [[unlikely]] {
             refused.keep([&] {
                 if (whole)
@@ -1111,11 +1114,10 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
                     taken_out_half_closed(self, ep, key, server_role); // a live one keeps our sending half
             });
         }
-        if (!self.qb_registry_._ended_streams.empty()) [[unlikely]] {
+        if (!self.qb_registry_._ended_streams.empty() && same()) [[unlikely]] {
             if (const auto it = self.qb_registry_._ended_streams.find({ev.connection_id, ev.id});
                 it != self.qb_registry_._ended_streams.end()) {
-                if (it->second == ended_stream::finished && ev.reason == qb::io::quic::stream_close_reason::stop_sending && marked_before
-                    && epoch_of(ep) == epoch) {
+                if (it->second == ended_stream::finished && ev.reason == qb::io::quic::stream_close_reason::stop_sending && marked_before) {
                     it->second = ended_stream::stopped; // before the call: it may deliver the stop's own close
                     refused.keep([&] { ep.stop_stream(ev.connection_id, ev.id, 0); });
                 } else

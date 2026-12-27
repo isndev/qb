@@ -20706,8 +20706,9 @@ namespace quic_adapter_unmade_test {
 /// Where the making of a session throws, or ends what it is made for: in its constructor, or in the creation hook, whose
 /// refusal is the reference.
 enum class place { constructor, hook };
-constexpr std::uint64_t peer  = 42;
-inline int              alive = 0; ///< the sessions made and not destroyed
+constexpr std::uint64_t      peer  = 42;
+inline int                   alive = 0;  ///< the sessions made and not destroyed
+inline std::function<void()> at_release; ///< run once, by the next session destroyed
 
 /// What the program does as it makes a session, and what its sessions read.
 struct Making {
@@ -20749,6 +20750,8 @@ public:
     }
     ~Session() {
         --alive;
+        if (at_release)
+            std::exchange(at_release, nullptr)();
     }
     void
     on(typename Protocol::message &&line) {
@@ -20767,6 +20770,10 @@ class Host<Facade, false>
     , public Making {
 public:
     using Facade<Host<Facade, false>, Session<Facade, false>>::Facade;
+    void
+    forget(qb::io::async::quic::event::stream_closed const &ev) {
+        this->__forget_stream__(*this, ev, this->server_role());
+    }
     bool
     feed(qb::io::async::quic::event::stream_data const &ev) {
         return this->__admit_stream_data__(*this, ev, this->server_role());
@@ -21223,6 +21230,41 @@ the_one_place_is_taken_once() {
     });
 }
 
+/// A stream closes whole, and the release of its session, which left some input unread, closes the endpoint and starts it
+/// again on another backend. A stream of the same ids is refused there, and remembered: neither that mark nor a credit is the
+/// first transport's to touch.
+template <template <typename, typename> class Facade>
+void
+the_close_of_a_stream_leaves_the_next_transport_alone() {
+    Rig<Facade, false> rig{place::constructor};
+    rig.data(0, "no end of line");
+    rig.drain();
+    ASSERT_EQ(rig.host.session_count(), 1u);
+    ASSERT_EQ(rig.raw->extended_bytes, 0u);
+    bool released = false;
+    at_release    = [&] {
+        rig.host.close();
+        auto *const next          = new FakeQuicBackend;
+        next->reset_reports_close = false;
+        rig.host.set_backend(std::unique_ptr<qb::io::quic::backend>{next});
+        rig.raw = next;
+        EXPECT_TRUE(rig.starts());
+        rig.host.throws = 1;
+        EXPECT_FALSE(rig.host.feed({peer, rig.stream(0), std::string_view{"refused"}, false}));
+        EXPECT_TRUE(rig.remembers(0));
+        EXPECT_EQ(std::exchange(next->extended_bytes, 0), 7u);
+        released = true;
+    };
+    // Told as a facade of one's own tells it, out of a drain: a server's drain tells the closes of its former peers next, and
+    // one of them has the ids of this one.
+    rig.calls([&] { rig.host.forget({peer, rig.stream(0), qb::io::quic::stream_close_reason::reset}); });
+    at_release = nullptr;
+    ASSERT_TRUE(released);
+    EXPECT_EQ(rig.raw->extended_bytes, 0u) << "what the first transport's session left unread was given back to the next one's peer";
+    EXPECT_TRUE(rig.remembers(0)) << "the next transport's mark was forgotten at the close of the first one's stream";
+    EXPECT_EQ(rig.thrown, "");
+}
+
 /// A clear of the program's closes nothing: the session made under it goes on, its stream still to be served.
 template <template <typename, typename> class Facade>
 void
@@ -21396,6 +21438,14 @@ TEST(QuicAdapterConnector, ASessionTheMakingOfAnotherRegisteredOnTheNextTranspor
 TEST(QuicAdapterServer, ASessionWhoseConstructorRegistersAnotherTakesNoPlacePastTheCap) {
     quic_adapter_unmade_test::the_one_place_is_taken_once<qb::io::async::quic::server>();
     quic_adapter_unmade_test::the_one_place_is_taken_once<qb::io::async::quic::connector>();
+}
+
+/// @test The close of a stream touches nothing of a transport that the release of its session started (Huly QB-1399)
+TEST(QuicAdapterServer, TheCloseOfAStreamLeavesAloneTheTransportItsSessionsReleaseStarted) {
+    quic_adapter_unmade_test::the_close_of_a_stream_leaves_the_next_transport_alone<qb::io::async::quic::server>();
+}
+TEST(QuicAdapterConnector, TheCloseOfAStreamLeavesAloneTheTransportItsSessionsReleaseStarted) {
+    quic_adapter_unmade_test::the_close_of_a_stream_leaves_the_next_transport_alone<qb::io::async::quic::connector>();
 }
 
 /// @test A registry on no endpoint, its sessions made in each form it knows, refuses as a facade does (Huly QB-1382)
