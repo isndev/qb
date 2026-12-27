@@ -2073,7 +2073,7 @@ private:
         // with CRYPTO_ERROR + its alert or INTERNAL_ERROR, RFC 9001 §4.8; a violation of the peer, an idle close: ngtcp2
         // infers it) tells its code; ngtcp2's own error is said in the phrase, never in the code (Huly QB-1284), composed
         // without allocating -- a text built on the heap could fail before the close.
-        const phrase_buffer said{reason, ngtcp2_strerror(liberr)};
+        const phrase_buffer said{reason, ngtcp2_strerror(liberr), alert ? SSL_alert_desc_string_long(alert) : nullptr};
         close_writing(alert ? handshake_failed : transport_error, local_failure_error(liberr, alert, said.view()), said.view());
     }
 
@@ -2711,7 +2711,8 @@ private:
         });
     }
 
-    /// `reason`, ": ", then a library's words, in place: no allocation (a close goes on whatever memory it finds).
+    /// `reason`, ": ", then a library's words and, after ", TLS alert: ", the alert's own (Huly QB-1427), in place: no
+    /// allocation (a close goes on whatever memory it finds).
     class phrase_buffer {
         std::array<char, 192> _text{};
         std::size_t           _size = 0;
@@ -2724,11 +2725,15 @@ private:
         }
 
     public:
-        phrase_buffer(std::string_view reason, char const *words) noexcept {
+        phrase_buffer(std::string_view reason, char const *words, char const *alert = nullptr) noexcept {
             put(reason);
             if (words != nullptr) {
                 put(": ");
                 put(words);
+            }
+            if (alert != nullptr) {
+                put(", TLS alert: ");
+                put(alert);
             }
         }
         [[nodiscard]] std::string_view

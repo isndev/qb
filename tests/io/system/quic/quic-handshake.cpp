@@ -4762,13 +4762,36 @@ TEST(QuicHandshakeCloseCode, APeersTlsAlertIsToldAHandshakeFailureWithTheAlertsC
     ASSERT_TRUE(seen.client_closed) << "the client reported no close";
     EXPECT_EQ(seen.client_closed->connection_reason, qb::io::quic::disconnect_reason::handshake_failed) << t::spelled(seen.client_closed);
     EXPECT_EQ(seen.client_closed->error_code, t::kNoApplicationProtocol) << t::spelled(seen.client_closed);
-    EXPECT_EQ(seen.client_closed->text, std::string("QUIC packet read failed: ") + ngtcp2_strerror(NGTCP2_ERR_CRYPTO))
-        << t::spelled(seen.client_closed); // the server's phrase: its read's words, ngtcp2's error said there
+    EXPECT_EQ(seen.client_closed->text, std::string("QUIC packet read failed: ") + ngtcp2_strerror(NGTCP2_ERR_CRYPTO)
+                                            + ", TLS alert: " + SSL_alert_desc_string_long(SSL_AD_NO_APPLICATION_PROTOCOL))
+        << t::spelled(seen.client_closed); // the server's phrase: its read's words, ngtcp2's error and the alert said there
     // The other end: the library error in the server's read is told with the code its close wrote, the one the client
     // read -- never ngtcp2's number (Huly QB-1284: it was -liberr).
     ASSERT_TRUE(seen.server_closed) << "the server reported no close";
     EXPECT_EQ(seen.server_closed->connection_reason, qb::io::quic::disconnect_reason::handshake_failed) << t::spelled(seen.server_closed);
     EXPECT_EQ(seen.server_closed->error_code, t::kNoApplicationProtocol) << t::spelled(seen.server_closed);
+}
+
+/// @test A client that refuses its server's certificate says which alert it closed with, in words, on both ends (Huly
+///       QB-1427): "ERR_CRYPTO" alone was the text of every refusal.
+TEST(QuicHandshakeCloseCode, ACertificateTheClientDoesNotTrustIsNamedOnBothEnds) {
+    namespace t                        = quic_handshake_close_code_test;
+    constexpr std::uint64_t kUnknownCa = 0x130; // RFC 9001 §4.8: CRYPTO_ERROR + unknown_ca (48)
+    ASSERT_TRUE(require_ssl_files());
+    auto server = qb::io::quic::make_native_backend();
+    auto client = qb::io::quic::make_native_backend();
+    server->start_server(qb::io::endpoint{"127.0.0.1", t::kServerPort}, {"h3"}, t::server_tls());
+    auto tls        = t::client_tls();
+    tls.verify_peer = true; // the certificate is self-signed
+    client->start_client(qb::io::endpoint{"127.0.0.1", t::kClientPort}, qb::io::endpoint{"127.0.0.1", t::kServerPort}, {"h3"}, tls);
+    t::sides seen;
+    static_cast<void>(t::pump_until_close_received(*client, *server, *server, seen));
+    ASSERT_TRUE(seen.client_closed && seen.server_closed) << "a side reported no close";
+    for (auto const *closed : {&seen.client_closed, &seen.server_closed}) {
+        EXPECT_EQ((*closed)->connection_reason, qb::io::quic::disconnect_reason::handshake_failed) << t::spelled(*closed);
+        EXPECT_EQ((*closed)->error_code, kUnknownCa) << t::spelled(*closed);
+        EXPECT_EQ((*closed)->text, "QUIC packet read failed: ERR_CRYPTO, TLS alert: unknown CA") << t::spelled(*closed);
+    }
 }
 
 /// @test A reason phrase is told when it is text -- UTF-8 with no control character --, else the constant: a control

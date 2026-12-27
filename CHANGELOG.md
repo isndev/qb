@@ -1231,6 +1231,11 @@ policy.
   own whose end is a sentinel without a size calls `reset()` when that buffer is emptied. The instructions of a TCP
   message read and dispatched are no more than in 3.3.0 (g++ 14 and clang 19, x86-64).
 
+- **The text of a QUIC close names the TLS alert it was made for (Huly QB-1427).** A connection that refuses its peer in
+  the handshake said `QUIC packet read failed: ERR_CRYPTO`, whatever the refusal. It now adds the alert's name, such as
+  `, TLS alert: unknown CA` for a certificate that is not trusted. The peer reads the same words in the close's reason
+  phrase. The code and the `disconnect_reason` do not change.
+
 - **A TLS client's set-up that OpenSSL refuses tells the reason of the call that failed, whatever the thread's OpenSSL
   error queue held, and leaves no entry there (Huly QB-1395).** `tls_failure()` tells the first error the SSL library
   raised in that call. 3.3.0 recorded no reason and left OpenSSL's entries: a program that read them after a refused
