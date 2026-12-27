@@ -389,7 +389,7 @@ token.on_cancel([] { release_resource(); });   // cleanup callback
 token.cancel();                                 // same thread only
 ```
 
-`cancellation_token` is copyable (copies share one intrusively refcounted `state`; the count is NOT atomic, because every copy lives on the owning thread — a copy is one register increment, which is what lets `qb::ask` take its context by value) and holds no mutex: `cancel()`, `on_cancel()` and `link()` must run on the token's own thread. `with_deadline(task<T>&& operation, std::chrono::steady_clock::time_point deadline, cancellation_token token = cancellation_token{null_token})` -- without a token, the empty one, which allocates nothing -- takes ownership of the moved operation at the call, so the returned task can be stored or passed on before it is awaited. It checks the absolute deadline on resume, then throws `timeout_error` if already past or `cancelled_error` on cancellation; a winning operation result is authoritative and is never reclassified against the clock afterwards. A wrapper coroutine of your own must also take a task operand by value, as `bounded` does above. `check_cancelled(token)` and `yield_or_cancel(token)` throw `cancelled_error` when the token is set; `make_cancellable(task, token)` wraps a task so it surfaces cancellation.
+`cancellation_token` is copyable (copies share one intrusively refcounted `state`; the count is NOT atomic, because every copy lives on the owning thread — a copy is one register increment, which is what lets `qb::ask` take its context by value) and holds no mutex: `cancel()`, `on_cancel()` and `link()` must run on the token's own thread. `with_deadline(task<T>&& operation, std::chrono::steady_clock::time_point deadline, cancellation_token token = cancellation_token{null_token})` -- without a token, the empty one, which allocates nothing -- takes ownership of the moved operation at the call, so the returned task can be stored or passed on before it is awaited. It checks the absolute deadline on resume, then throws `timeout_error` if already past or `cancelled_error` on cancellation; a winning operation result is authoritative and is never reclassified against the clock afterwards. A wrapper coroutine of your own must also take a task operand by value, as `bounded` does above. `co_await check_cancelled(token)` waits for cancellation, then throws `cancelled_error`. `co_await yield_or_cancel(token)` yields and checks on resume. It throws only if cancelled.  `make_cancellable(task, token)` wraps a task so it surfaces cancellation.
 Its `task_runner` constructs a successful value with `result.emplace`, so a movable result does not have to be assignable (`src/qb/io/async/coroutine/cancellation.h:970-974`).
 <!-- src: qb/src/qb/io/async/coroutine/cancellation.h:513 (cancel), :543 (on_cancel), :1451-1453 (with_deadline owns its operation), :1393 (owning frame), :1402-1404 (deadline already past), :768 (check_cancelled), :814 (yield_or_cancel), :1144 (make_cancellable), :1251 (cancellable_sleep) -->
 
@@ -417,7 +417,7 @@ The distinction the vocabulary draws, and which the rest of this section depends
 | `co_await check_cancelled(tok)` | nothing but the token itself | `link()` — `cancellation.h:734` | resumes and throws `cancelled_error` |
 | `co_await sem.acquire(tok)` | the semaphore's `_waiters` deque | `link()` — `sync.h:249` | marks the node cancelled, retracts it from the queue, resumes, and throws `cancelled_error` |
 
-`yield_or_cancel(tok)` is a near miss worth naming: it re-enqueues the coroutine at the back of the ready queue and **checks** the token when it resumes — `yield_or_cancel` (`cancellation.h:779-816`), so it observes cancellation promptly in a loop — but it registers no hook, so it cannot be woken by `cancel()` from a longer sleep.
+`yield_or_cancel(tok)` returns the coroutine to the ready queue and checks the token on resume (`cancellation.h:779-816`). It registers no cancellation hook. Other ready coroutines can run, but a queued `KillEvent` waits for the core to read its mailbox. The scheduler can resume coroutines 65 536 times in one turn. Between compute steps, use `co_await ctx.sleep(d)` with a positive delay to let the core handle events.
 
 ### Not cancellation-aware — `cancel()` does nothing to these
 
@@ -724,10 +724,10 @@ co_await for_each(read_lines("log.txt"), [](std::string line) -> task<void> {
 });
 
 std::vector<std::string> all = co_await collect_to_vector(read_lines("log.txt"));
-auto sizes = co_await map_to_vector   (read_lines("f"), [](auto& s) { return s.size(); });
-auto kept  = co_await filter_to_vector(read_lines("f"), [](auto& s) { return !s.empty(); });
+auto sizes = co_await map_to_vector   (read_lines("f"), [](auto const& s) { return s.size(); });
+auto kept  = co_await filter_to_vector(read_lines("f"), [](auto const& s) { return !s.empty(); });
 auto total = co_await reduce(read_lines("f"), std::size_t{0},
-                                [](auto acc, auto& s) { return acc + s.size(); });
+                                [](auto acc, auto const& s) { return acc + s.size(); });
 ```
 
 `reduce(gen, init, reducer)` takes the seed before the reducer.
@@ -758,22 +758,25 @@ auto s4 = range_stream(1, 101);                           // [1, 100]
 auto s5 = interval(100ms);                                // async_stream<size_t>: 0,1,2,…
 
 // Lazy transforms (chainable)
-auto pipeline = async_stream<int>::from_vector({1,2,3,4,5,6})
-    .map   ([](int v) { return v * v; })
-    .filter([](int v) { return v % 2 == 0; })
-    .take(5)
-    .skip(1);
+auto pipeline = [] {
+    return async_stream<int>::from_vector({1, 2, 3, 4, 5, 6})
+        .map([](int v) { return v * v; })
+        .filter([](int v) { return v % 2 == 0; })
+        .take(5)
+        .skip(1);
+};
 
-// Terminal consumers (each is co_await-ed)
-co_await pipeline.for_each([](int v) { use(v); });        // sync sink
-std::vector<int>   v   = co_await pipeline.collect();
-std::optional<int> hd  = co_await pipeline.first();
-size_t             n   = co_await pipeline.count();
-int                sum = co_await pipeline.reduce(0, [](int a, int b) { return a + b; });
-bool               any = co_await pipeline.any([](int v) { return v > 10; });
-bool               all = co_await pipeline.all([](int v) { return v > 0; });
-std::optional<int> hit = co_await pipeline.find([](int v) { return v == 36; });
-co_await pipeline.drain_to(out_channel);
+// Each terminal consumes its stream. Build a fresh pipeline for each call.
+// Reusing a moved-from stream can throw std::bad_function_call.
+co_await pipeline().for_each([](int v) { use(v); });        // sync sink
+std::vector<int>   v   = co_await pipeline().collect();
+std::optional<int> hd  = co_await pipeline().first();
+size_t             n   = co_await pipeline().count();
+int                sum = co_await pipeline().reduce(0, [](int a, int b) { return a + b; });
+bool               any = co_await pipeline().any([](int v) { return v > 10; });
+bool               all = co_await pipeline().all([](int v) { return v > 0; });
+std::optional<int> hit = co_await pipeline().find([](int v) { return v == 36; });
+co_await pipeline().drain_to(out_channel);
 
 // Combining
 auto merged = merge_streams(std::vector{stream_a, stream_b});      // async_stream<T>
@@ -800,8 +803,8 @@ The supported integration points are `Actor::spawn` and `Actor::spawn_detached`.
 #include <string>
 
 // Event payloads must be trivially RELOCATABLE. The runtime moves an event with raw
-// memcpy — the source pipe relocates what it already holds when it grows, reply/forward
-// byte-recycle it, and a cross-core hop copies it twice — and a short std::string points
+// memcpy — reply/forward byte-recycle it, on the same core too, and a cross-core hop
+// copies it twice — and a short std::string points
 // into its own inline buffer on libstdc++, so a by-value one is invalid on every path.
 // Box dynamic text so only the heap pointer travels (or use qb::string<N> when the
 // length has a known bound). Note `request_id`, not `id`: qb::Event already has an
@@ -869,7 +872,7 @@ public:
 
 One corollary of [the cancellation table](#every-awaitable-and-what-cancellation-does-to-it) applies specifically here, and it is the sharpest thing on this page. `kill()` cancels the actor's coroutine scope, which **signals the token** — by itself that stops nothing.
 
-A coroutine parked on a cancellation-aware operation unwinds promptly, because that awaiter registered a hook. All five of the context's own operations qualify: `ctx.sleep(d)` is `cancellable_sleep` (`src/qb/core/Actor.h:2412`), `ctx.until_cancelled()` is `check_cancelled` (`src/qb/core/Actor.h:2433`), `ctx.cancellable(t)` is `make_cancellable` (`src/qb/core/Actor.h:2445`), `ctx.offload(fn, args...)` is `make_cancellable` over an [`offload`](#offloading-blocking-work) — the kill ends the wait, the call runs on to its end on the pool and its result is discarded on the core (`src/qb/core/Actor.h:2476-2479`), and `qb::ask` links an embedded `cancel_hook` on the same token — no `std::function`, nothing allocated, unlinked in O(1) when the reply lands (`src/qb/core/Actor.h:2101`). `ctx.cancellation_point()` is a near relative rather than a member of that set: it returns a `yield_or_cancel` that hands the loop a turn and throws if the token fired while it was away (`src/qb/core/Actor.h:2423`), so it is prompt inside a loop but cannot be woken out of a long wait.
+A coroutine parked on a cancellation-aware operation unwinds promptly, because that awaiter registered a hook. All five of the context's own operations qualify: `ctx.sleep(d)` is `cancellable_sleep` (`src/qb/core/Actor.h:2412`), `ctx.until_cancelled()` is `check_cancelled` (`src/qb/core/Actor.h:2433`), `ctx.cancellable(t)` is `make_cancellable` (`src/qb/core/Actor.h:2445`), `ctx.offload(fn, args...)` is `make_cancellable` over an [`offload`](#offloading-blocking-work) — the kill ends the wait, the call runs on to its end on the pool and its result is discarded on the core (`src/qb/core/Actor.h:2476-2479`), and `qb::ask` links an embedded `cancel_hook` on the same token — no `std::function`, nothing allocated, unlinked in O(1) when the reply lands (`src/qb/core/Actor.h:2101`). `ctx.cancellation_point()` is a near relative rather than a member of that set: it returns a `yield_or_cancel` that shares the ready queue with other coroutines and checks cancellation on resume (`src/qb/core/Actor.h:2423`). It can resume in the same turn.
 
 A coroutine parked on **anything else** is listening to nothing. It is neither woken nor unwound; it resumes when its own operation finishes, into a world where its actor is gone. The `CoroContext` makes that safe rather than fatal — an event addressed to a dead actor finds no handler and is disposed — but the work is not cancelled, and whatever it holds is not released until it completes. **To be interruptible, an unwrapped await must be wrapped**: `ctx.cancellable(op)`, `with_deadline(op, deadline, ctx.token())`, or a `when_any` against `ctx.until_cancelled()`.
 <!-- src: qb/src/qb/core/Actor.cpp:799; qb/src/qb/io/async/listener.h:2475 (ensure_not_inside_ready_drain) -->
@@ -942,7 +945,7 @@ A parameter taken by value is copied into the coroutine frame, which is what mak
 ```cpp
 // src: derived from qb/src/qb/io/async/coroutine/utils.h:404 (pin_frame_copy), qb/src/qb/core/patterns/resilience.h:560-561 (ask_guarded)
 struct Order  : qb::Event { int amount{0}; };   // every qb::Event is 64-byte aligned
-struct Placed : qb::Event { int amount{0}; };
+struct Placed : qb::Event { int amount{0}; explicit Placed(int a) : amount(a) {} };
 
 qb::io::async::task<void> place(qb::ScopedCoroContext ctx, qb::ActorId book, Order order) {
     qb::io::async::pin_frame_copy(order);          // first statement: the copy stays a frame member at alignof(Order)
