@@ -9,25 +9,37 @@
 
 /**
  * @file system/tcp/connector-alloc.cpp
- * @brief A connect whose start fails for want of memory leaves nothing: each allocation of `connector::run()` fails in
- *        turn (Huly QB-1284).
+ * @brief A connect met by a want of memory: each allocation of `connector::run()` fails in turn (Huly QB-1284), then each
+ *        allocation of what the loop does of the connect after it (Huly QB-1392).
  *
  * A connect over several addresses with a deadline registers three things on the loop, one after the other: the watcher
  * of its descriptor, the deadline's timer, an attempt's. One that cannot be made is thrown out of `run()`, and what was
  * registered before it goes: a program that keeps the connector finds no timer of it on the loop, no completion called
  * then or later, and itself the connector's one owner. A client that cannot make its protocol is not made: its constructor
- * throws. Alone in its binary: it replaces the global allocation functions.
+ * throws.
+ *
+ * Once `run()` has returned nobody is left to throw to: a connect whose next step, or whose failure put to the loop's next
+ * turn, is refused its memory is told to its completion, once -- the failure it met, or the want of memory where that is
+ * what ended it --, and leaves nothing on the loop. 3.3.0 destroyed the connector with the completion never called, a
+ * deadline or not, and the coroutine that awaited it never resumed. Alone in its binary: it replaces the global
+ * allocation functions.
  */
 
-#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
+#include <functional>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <new>
+#include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -36,6 +48,10 @@
 #include <qb/io/async/tcp/connector.h>
 #include <qb/io/protocol/text.h>
 #include <qb/io/tcp/listener.h>
+#include <qb/io/tcp/socket.h>
+#ifdef QB_HAS_SSL
+#include <qb/io/tcp/ssl/socket.h>
+#endif
 
 #include "qb_test_global_allocation.h"
 
@@ -43,16 +59,20 @@ static_assert(qb::test::global_allocation::replaced, "this binary is registered 
 
 namespace connector_alloc_test {
 
-/// The allocations made while armed; the `fail_at`-th of them fails (from 0; -1: none).
-inline std::atomic<bool> armed{false};
-inline std::atomic<int>  made{0}, fail_at{-1};
+/// The allocations this thread made while armed; the `fail_at`-th of them fails (from 0; -1: none), with every one after
+/// it where the want `lasts`.
+inline constinit thread_local bool armed = false, lasts = false;
+inline constinit thread_local int  made = 0, fail_at = -1;
 
 } // namespace connector_alloc_test
 
 bool
 qb::test::global_allocation::admit(std::size_t) noexcept {
     using namespace connector_alloc_test;
-    return !armed.load(std::memory_order_relaxed) || made.fetch_add(1, std::memory_order_relaxed) != fail_at.load(std::memory_order_relaxed);
+    if (!armed)
+        return true;
+    const int rank = made++;
+    return fail_at < 0 || (lasts ? rank < fail_at : rank != fail_at);
 }
 
 namespace connector_alloc_test {
@@ -229,4 +249,540 @@ TEST(ClientAlloc, AClientThatCannotMakeItsProtocolIsNotMade) {
         EXPECT_TRUE(client.protocol()->ok());
     });
     worker.join();
+}
+
+// ---------------------------------------------------------------------------
+// What the loop does of a connect after run() (Huly QB-1392)
+// ---------------------------------------------------------------------------
+
+namespace connector_alloc_test {
+
+using namespace std::chrono_literals;
+using qb::io::endpoint;
+
+/// The answer to each connect of the thread, in order, one letter each:
+///   'l'  refused late: the connect is under way, and its error is read by the loop -- ECONNREFUSED;
+///   'L'  the same, the registration the connect before it gave back taken by a rival: this one's is a new one;
+///   'n'  refused at once;
+///   's'  silent: the connect is under way until its share of the deadline is out;
+///   't'  the step throws, as one of a program's own socket type may;
+///   'c'  the connect reaches its listener.
+inline constinit thread_local std::string_view plan;
+inline constinit thread_local std::size_t      step = 0;
+/// Starts another connect of the case's own kind, which stays under way: what the loop kept to register such a connect
+/// with is its own. The case's `on_the_loop()` sets it.
+inline thread_local std::function<void()> start_a_rival;
+inline constinit thread_local bool        starting_a_rival = false;
+
+void
+let_a_rival_in() {
+    const bool was_armed = std::exchange(armed, false);
+    starting_a_rival     = true;
+    start_a_rival();
+    starting_a_rival = false;
+    armed            = was_armed;
+}
+
+/// A qb socket whose connects are answered by `plan`: its descriptor, its connect and its TLS part are the real ones.
+template <typename Base>
+class planned : public Base {
+public:
+    planned() noexcept // not an aggregate: the connector's `Socket_{}` is a default construction
+        : _rival(starting_a_rival) {}
+
+    int
+    n_connect(qb::io::uri const &remote) { // named by the connector, called by none of these cases: they give the addresses
+        return Base::n_connect(remote);
+    }
+    template <typename... Host>
+    requires requires(Base &base, endpoint const &ep, Host const &...host) { base.n_connect(ep, host...); }
+    int
+    n_connect(endpoint const &ep, Host const &...host) {
+        if (_rival)
+            return Base::n_connect(ep, host...);
+        const char answer = step < plan.size() ? plan[step] : 'l';
+        ++step;
+        _asked  = true;
+        _late   = answer == 'l' || answer == 'L';
+        _silent = answer == 's';
+        if (answer == 't')
+            throw std::runtime_error("a connect step that throws");
+        if (answer == 'n') {
+            qb::io::socket::set_last_errno(ECONNREFUSED);
+            return -1;
+        }
+        return Base::n_connect(ep, host...);
+    }
+
+    [[nodiscard]] auto
+    native_handle() const noexcept { // a listener's never polls writable
+        return _rival || _silent ? pending_socket::watched->native_handle() : Base::native_handle();
+    }
+
+    void
+    disconnect() noexcept { // what the connector does between two attempts, the registration of the first given back
+        if (!_rival && step < plan.size() && plan[step] == 'L')
+            let_a_rival_in();
+        Base::disconnect();
+    }
+
+    template <typename T>
+    int
+    get_optval(int level, int name, T &out) const {
+        if (level == SOL_SOCKET && name == SO_ERROR && refused_late()) {
+            out = T(ECONNREFUSED);
+            return 0;
+        }
+        return Base::template get_optval<T>(level, name, out);
+    }
+
+private:
+    bool _rival, _asked = false, _late = false, _silent = false;
+
+    /// A STARTTLS connect's TCP step is the base's, never this class's: its answer is taken here, as the loop reads it.
+    bool
+    refused_late() const {
+        if (_asked)
+            return _late;
+        const char answer = step < plan.size() ? plan[step] : 'c';
+        ++step;
+        return answer == 'l' || answer == 'L';
+    }
+};
+
+using planned_tcp = planned<qb::io::tcp::socket>;
+#ifdef QB_HAS_SSL
+using planned_tls = planned<qb::io::tcp::ssl::socket>;
+#endif
+
+/// What the completion was told, and how often.
+struct told {
+    int             completions = 0;
+    bool            open        = false;
+    int             slot        = 0; ///< the thread's last error in the completion
+    std::error_code typed;           ///< the code a completion of two arguments, or an awaiter, is given
+};
+
+/// What a program finds of a connect one of whose allocations on the loop failed, or none did.
+struct loop_outcome {
+    bool        under_way   = false; ///< run() left it so
+    bool        escaped     = false; ///< an exception came out of the loop
+    int         allocations = 0;     ///< the loop's, to the completion
+    std::size_t left        = 99;    ///< handlers the loop has, once it is over, that it had not before
+    bool        kept        = true;  ///< the connector outlived its end
+    told        answer;
+};
+
+/// A completion of two arguments.
+template <typename Socket>
+struct tell_the_error {
+    told *at;
+    void
+    operator()(Socket &&socket, std::error_code const &error) const {
+        at->slot  = qb::io::socket::get_last_errno();
+        at->open  = socket.is_open();
+        at->typed = error;
+        ++at->completions;
+    }
+};
+/// A completion of one: the error is the thread's.
+template <typename Socket>
+struct tell_the_socket {
+    told *at;
+    void
+    operator()(Socket &&socket) const {
+        at->slot  = qb::io::socket::get_last_errno();
+        at->open  = socket.is_open();
+        at->typed = socket.is_open() ? std::error_code{} : std::error_code(at->slot, std::system_category());
+#ifdef QB_HAS_SSL
+        if constexpr (std::is_base_of_v<qb::io::tcp::ssl::socket, Socket>)
+            if (socket.tls_failure())
+                at->typed = socket.tls_failure();
+#endif
+        ++at->completions;
+    }
+};
+
+/// What an awaiter answers: its word is `error()` alone.
+void
+answer_of(told &at, bool const open, std::error_code const &error) {
+    at.open  = open;
+    at.typed = error;
+    at.slot  = error.value();
+    ++at.completions;
+}
+
+/// The connect a case starts, by its addresses: what outlives its end if the connector does, and what holds the coroutine.
+struct started {
+    std::weak_ptr<void>                      connector;
+    std::optional<qb::io::async::task<void>> coroutine;
+};
+
+/// A callback connect, by the connector itself: the program that calls `connect()` keeps nothing of it.
+template <typename Socket, typename Completion, typename Negotiator = qb::io::async::tcp::no_negotiation>
+started
+by_callback(Completion completion, std::vector<endpoint> const &addresses, std::string host, double deadline = 0.) {
+    auto const op = std::make_shared<qb::io::async::tcp::connector<Socket, Completion, Negotiator>>(std::move(completion), addresses,
+                                                                                                    std::move(host), deadline);
+    op->run();
+    return {op, std::nullopt};
+}
+
+/// An awaited connect, its coroutine driven by hand to its suspension.
+template <typename Socket>
+started
+by_coroutine(told *at, std::vector<endpoint> const &addresses, std::string host, qb::duration deadline = qb::duration::zero()) {
+    started seen;
+    seen.coroutine.emplace([](told *at, std::vector<endpoint> addresses, std::string host, qb::duration deadline) -> qb::io::async::task<void> {
+        qb::io::async::tcp::connect_awaiter<Socket> op(std::move(addresses), std::move(host), deadline);
+        auto const                                  socket = co_await op;
+        answer_of(*at, socket.has_value(), op.error());
+    }(at, addresses, std::move(host), deadline));
+    seen.coroutine->handle().resume();
+    return seen;
+}
+
+/**
+ * @brief Starts a connect with memory to spare, then runs the loop to its completion with one allocation refused, or every
+ *        one from it on where the want `lasting`.
+ * @param start `(told &, std::vector<endpoint> const &) -> started`.
+ */
+template <typename Start>
+loop_outcome
+on_the_loop(std::string_view const answers, int const failing, bool const lasting, Start const start) {
+    loop_outcome seen;
+    std::thread  worker([&] { // a thread of its own: its pools are empty, its loop holds nothing
+        qb::io::async::init();
+        (void) qb::io::async::coro_scheduler();
+        {
+            qb::io::tcp::listener answering; // its backlog completes a TCP connect: a descriptor that polls writable
+            if (answering.listen_v4(0, "127.0.0.1") != 0)
+                return;
+            pending_socket::watched     = &answering;
+            plan                        = answers;
+            step                        = 0;
+            const std::size_t    before = listener::current.size();
+            const endpoint       server = endpoint().as_in("127.0.0.1", answering.local_endpoint().port());
+            told                 untold;
+            std::vector<started> rivals;
+            std::size_t          theirs = 0; // their handlers
+            start_a_rival               = [&] {
+                const std::size_t held = listener::current.size();
+                rivals.push_back(start(untold, std::vector<endpoint>{server}));
+                theirs += listener::current.size() - held;
+            };
+            started connect  = start(seen.answer, std::vector<endpoint>(answers.size(), server));
+            seen.under_way   = seen.answer.completions == 0 && listener::current.size() > before;
+            made             = 0;
+            fail_at          = failing;
+            lasts            = lasting;
+            armed            = true;
+            const auto until = std::chrono::steady_clock::now() + 6s;
+            for (int idle = 0; seen.answer.completions == 0 && idle < 8 && std::chrono::steady_clock::now() < until;) {
+                try {
+                    qb::io::async::run(EVRUN_NOWAIT);
+                } catch (...) {
+                    seen.escaped = true;
+                }
+                idle = listener::current.size() > before + theirs ? 0 : idle + 1; // a connect that is lost leaves nothing to wait for
+                std::this_thread::sleep_for(100us);
+            }
+            armed            = false;
+            seen.allocations = made;
+            for (int pass = 0; pass < 8; ++pass)
+                qb::io::async::run(EVRUN_NOWAIT); // a second completion, if one is to come
+            seen.left = listener::current.size() - before - theirs;
+            seen.kept = !connect.connector.expired();
+            connect.coroutine.reset();
+            rivals.clear();
+            start_a_rival = nullptr;
+            listener::current.clear();
+        }
+    });
+    worker.join();
+    return seen;
+}
+
+/// Each allocation of the loop's refused in turn, alone and then with every one after it: a connect whose every address is
+/// refused is told once, by the refusal it met or by the want of memory that ended it, and nothing of it is left.
+template <typename Start>
+void
+each_refused_allocation_is_told_once(char const *what, std::string_view const answers, Start const start) {
+    SCOPED_TRACE(std::string(what) + ", the addresses " + std::string(answers));
+    constexpr int most = 6; // refused in turn; the runs are each on a thread of their own, together: a share takes two seconds
+    const auto    run  = [&](int const failing, bool const lasting) {
+        return std::async(std::launch::async, [=] { return on_the_loop(answers, failing, lasting, start); });
+    };
+    auto                                   unrefused = run(-1, false);
+    std::vector<std::future<loop_outcome>> refused;
+    for (const bool lasting : {false, true})
+        for (int failing = 0; failing < most; ++failing)
+            refused.push_back(run(failing, lasting));
+    const loop_outcome whole = unrefused.get();
+    ASSERT_TRUE(whole.under_way) << "the connect ended in run(): the loop has nothing to tell";
+    ASSERT_EQ(whole.answer.completions, 1);
+    ASSERT_EQ(whole.answer.typed, std::error_code(ECONNREFUSED, std::system_category())) << whole.answer.typed.message();
+    ASSERT_LE(whole.allocations, most) << "an allocation is not refused in its turn";
+    int own = 0, memory = 0;
+    for (const bool lasting : {false, true}) {
+        for (int failing = 0; failing < whole.allocations; ++failing) {
+            SCOPED_TRACE("allocation " + std::to_string(failing) + (lasting ? " and every one after it" : ""));
+            const loop_outcome seen = refused[static_cast<std::size_t>(failing + (lasting ? most : 0))].get();
+            ASSERT_TRUE(seen.under_way);
+            EXPECT_EQ(seen.answer.completions, 1) << "the program is told once that its connect failed";
+            EXPECT_FALSE(seen.answer.open);
+            EXPECT_FALSE(seen.escaped);
+            EXPECT_EQ(seen.left, 0u);
+            EXPECT_FALSE(seen.kept) << "the connector outlived its completion";
+            if (seen.answer.completions == 0)
+                continue;
+            EXPECT_EQ(seen.answer.typed.category(), std::system_category());
+            EXPECT_EQ(seen.answer.typed.value(), seen.answer.slot);
+            if (seen.answer.typed.value() == ECONNREFUSED)
+                ++own;
+            else if (seen.answer.typed.value() == qb::io::socket_error_no_memory)
+                ++memory;
+            else
+                ADD_FAILURE() << "told neither the refusal it met nor the want of memory: " << seen.answer.typed.message();
+        }
+    }
+    std::cout << "[  COUNT   ] " << what << ", " << answers << ": " << whole.allocations << " allocations on the loop; refused, " << own
+              << " told the connect's own refusal, " << memory << " the want of memory\n";
+    EXPECT_GE(whole.allocations, 1) << "the failure is put to the loop's next turn: at least one allocation";
+    EXPECT_GE(own, 1);
+    if (answers.find('L') != std::string_view::npos) {
+        EXPECT_GE(memory, 1) << "an address after the first is watched by a new registration: an allocation, refused in its turn";
+    }
+}
+
+/// The three forms, over a plain socket or a TLS one.
+template <typename Socket>
+void
+each_form_is_told_once(std::string const &kind, std::string_view const answers, int const deadline) {
+    each_refused_allocation_is_told_once((kind + ", a callback of the socket and the error").c_str(), answers,
+                                         [deadline](told &at, std::vector<endpoint> const &addresses) {
+                                             return by_callback<Socket>(tell_the_error<Socket>{&at}, addresses, "localhost", deadline);
+                                         });
+    each_refused_allocation_is_told_once((kind + ", a callback of the socket").c_str(), answers,
+                                         [deadline](told &at, std::vector<endpoint> const &addresses) {
+                                             return by_callback<Socket>(tell_the_socket<Socket>{&at}, addresses, "localhost", deadline);
+                                         });
+    each_refused_allocation_is_told_once((kind + ", a coroutine").c_str(), answers,
+                                         [deadline](told &at, std::vector<endpoint> const &addresses) {
+                                             return by_coroutine<Socket>(&at, addresses, "localhost", std::chrono::seconds(deadline));
+                                         });
+}
+
+/// Every way the loop goes on to a connect's next step: the refusal of the last address, or of one before others, each
+/// with a deadline and with none; and an address whose share of the deadline is out.
+template <typename Socket>
+void
+each_way_of_the_loop_is_told_once(std::string const &kind) {
+    for (int const deadline : {60, 0})
+        for (std::string_view const answers : {"l", "ln", "lL", "lLn", "lLL"})
+            each_form_is_told_once<Socket>(kind + (deadline ? ", a deadline" : ", no deadline"), answers, deadline);
+    each_form_is_told_once<Socket>(kind + ", a share of the deadline", "sL", 4); // two seconds each
+}
+
+} // namespace connector_alloc_test
+
+TEST(ConnectorAlloc, AFailureTheLoopMeetsIsToldWhicheverAllocationIsRefused) {
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
+    GTEST_SKIP() << "MSVC's debug standard library allocates in functions it declares noexcept";
+#endif
+    each_way_of_the_loop_is_told_once<planned_tcp>("TCP");
+}
+
+#ifdef QB_HAS_SSL
+TEST(ConnectorAlloc, ATlsConnectsFailureTheLoopMeetsIsToldWhicheverAllocationIsRefused) {
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
+    GTEST_SKIP() << "MSVC's debug standard library allocates in functions it declares noexcept";
+#endif
+    each_way_of_the_loop_is_told_once<planned_tls>("TLS");
+}
+
+namespace connector_alloc_test {
+
+/// The upgrade is agreed before a byte is exchanged: the TLS handshake starts on the turn the TCP connect completes.
+struct upgrade_at_once {
+    static constexpr bool                    enabled = true;
+    static inline constinit thread_local int asked   = 0;
+
+    qb::io::async::tcp::starttls_action
+    advance(qb::io::tcp::socket &, int) noexcept {
+        ++asked;
+        return qb::io::async::tcp::starttls_action::upgrade;
+    }
+};
+
+} // namespace connector_alloc_test
+
+TEST(ConnectorAlloc, AStarttlsConnectsFailureTheLoopMeetsIsToldWhicheverAllocationIsRefused) {
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
+    GTEST_SKIP() << "MSVC's debug standard library allocates in functions it declares noexcept";
+#endif
+    using qb::io::async::tcp::starttls_connect_awaiter;
+    for (std::string_view const answers : {"l", "lL"})
+        each_refused_allocation_is_told_once(
+            "STARTTLS, a callback of the socket and the error", answers, [](told &at, std::vector<endpoint> const &addresses) {
+                return by_callback<planned_tls, tell_the_error<planned_tls>, upgrade_at_once>({&at}, addresses, "localhost", 60.);
+            });
+    each_refused_allocation_is_told_once("STARTTLS, a coroutine", "l", [](told &at, std::vector<endpoint> const &addresses) {
+        started seen;
+        seen.coroutine.emplace([](told *at, qb::io::uri remote) -> qb::io::async::task<void> {
+            starttls_connect_awaiter<planned_tls, upgrade_at_once> op(std::move(remote), 60s);
+            auto const                                             socket = co_await op;
+            answer_of(*at, socket.has_value(), op.error());
+        }(&at, qb::io::uri{"tcp://127.0.0.1:" + std::to_string(addresses.front().port())}));
+        seen.coroutine->handle().resume();
+        return seen;
+    });
+}
+
+// The upgrade of a STARTTLS connect is agreed once, and what its TLS set-up is refused is told: 3.3.0 copied the host's name
+// before the set-up, and a copy refused left the connect where it was, its negotiator asked again at each pass.
+TEST(ConnectorAlloc, AStarttlsUpgradeIsAgreedOnceWhicheverAllocationIsRefused) {
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
+    GTEST_SKIP() << "MSVC's debug standard library allocates in functions it declares noexcept";
+#endif
+    std::thread worker([] {
+        qb::io::async::init();
+        for (int failing = -1; failing < 2; ++failing) {
+            SCOPED_TRACE("allocation " + std::to_string(failing));
+            qb::io::tcp::listener silent; // completes the TCP connect and never answers the handshake
+            ASSERT_EQ(silent.listen_v4(0, "127.0.0.1"), 0);
+            upgrade_at_once::asked = 0;
+            plan                   = "c";
+            step                   = 0;
+            told at;
+            (void) by_callback<planned_tls, tell_the_error<planned_tls>, upgrade_at_once>(
+                {&at}, {endpoint().as_in("127.0.0.1", silent.local_endpoint().port())}, "a-name-no-short-string-holds.example.org", 60.);
+            made    = 0;
+            fail_at = failing;
+            lasts   = false;
+            armed   = true;
+            for (int pass = 0; pass < 200 && upgrade_at_once::asked < 2; ++pass) {
+                qb::io::async::run(EVRUN_NOWAIT);
+                std::this_thread::sleep_for(100us);
+            }
+            armed              = false;
+            const bool refused = failing >= 0 && made > failing;
+            EXPECT_EQ(upgrade_at_once::asked, 1);
+            EXPECT_EQ(at.completions, refused ? 1 : 0) << "the server never answers: a connect ends here by its set-up alone";
+            EXPECT_EQ(static_cast<bool>(at.typed), refused) << "its record says why";
+            listener::current.clear();
+        }
+    });
+    worker.join();
+}
+#endif
+
+// ---------------------------------------------------------------------------
+// The completion called in place keeps what a completion may do
+// ---------------------------------------------------------------------------
+
+namespace connector_alloc_test {
+
+/// What a completion does besides counting itself.
+enum class then { lets_its_connector_go, connects_again, throws };
+
+/// A client that keeps its connector, as a program may, and lets it go when it is told: the connector's completion runs on.
+struct client {
+    std::shared_ptr<void> connector;
+    std::string           name = "read by the completion after it let its connector go";
+};
+
+template <typename Socket>
+struct do_it {
+    told                    *at, *again;
+    then                     what;
+    std::unique_ptr<client> *owner;
+    std::uint16_t            port;
+    std::string              kept = "the completion's own, which goes with the connector";
+
+    void
+    operator()(Socket &&socket, std::error_code const &error) {
+        armed = false; // memory is back: what follows is the program's
+        tell_the_error<Socket>{at}(std::move(socket), error);
+        switch (what) {
+            case then::lets_its_connector_go:
+                owner->reset();
+                EXPECT_EQ(kept, "the completion's own, which goes with the connector");
+                break;
+            case then::connects_again:
+                plan = "c";
+                step = 0;
+                qb::io::async::tcp::connect<qb::io::tcp::socket>(std::vector<endpoint>{endpoint().as_in("127.0.0.1", port)}, "",
+                                                                 tell_the_error<qb::io::tcp::socket>{again}, 60s);
+                break;
+            case then::throws:
+                throw std::runtime_error("a completion that throws");
+        }
+    }
+};
+
+/// Each completion, told in place of the loop's next turn for want of memory -- and with memory to spare, on that turn.
+template <typename Socket>
+void
+a_completion_told_in_place_does_what_it_may() {
+    for (then const what : {then::lets_its_connector_go, then::connects_again, then::throws}) {
+        for (std::string_view const answers : {"l", "lL"}) {
+            for (int failing = -1; failing < 2; ++failing) {
+                SCOPED_TRACE("completion " + std::to_string(static_cast<int>(what)) + ", the addresses " + std::string(answers)
+                             + ", allocation " + std::to_string(failing) + " and every one after it");
+                std::unique_ptr<client> owner;
+                told                    again;
+                const loop_outcome      seen = on_the_loop(answers, failing, true, [&](told &at, std::vector<endpoint> const &addresses) {
+                    using connector_type = qb::io::async::tcp::connector<Socket, do_it<Socket>>;
+                    if (starting_a_rival)
+                        return by_callback<Socket>(do_it<Socket>{&at, nullptr, what, nullptr, 0}, addresses, "localhost");
+                    owner         = std::make_unique<client>();
+                    auto const op = std::make_shared<connector_type>(do_it<Socket>{&at, &again, what, &owner, addresses.front().port()},
+                                                                     addresses, std::string("localhost"), 60.);
+                    if (what == then::lets_its_connector_go)
+                        owner->connector = op;
+                    op->run();
+                    return started{op, std::nullopt};
+                });
+                ASSERT_TRUE(seen.under_way);
+                EXPECT_EQ(seen.answer.completions, 1);
+                EXPECT_FALSE(seen.answer.open);
+                EXPECT_FALSE(seen.escaped) << "a completion's exception came out of the loop";
+                EXPECT_EQ(seen.left, 0u);
+                EXPECT_FALSE(seen.kept);
+                EXPECT_EQ(again.completions, what == then::connects_again ? 1 : 0);
+                EXPECT_EQ(again.open, what == then::connects_again) << again.typed.message();
+            }
+        }
+    }
+}
+
+} // namespace connector_alloc_test
+
+TEST(ConnectorAlloc, ACompletionToldInPlaceMayLetItsConnectorGoConnectAgainOrThrow) {
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
+    GTEST_SKIP() << "MSVC's debug standard library allocates in functions it declares noexcept";
+#endif
+    a_completion_told_in_place_does_what_it_may<planned_tcp>();
+#ifdef QB_HAS_SSL
+    a_completion_told_in_place_does_what_it_may<planned_tls>();
+#endif
+}
+
+// A step of a program's own socket type may throw what it likes: from run() to the program, from the loop to its
+// completion, as a connect the connector ended with no error of a call.
+TEST(ConnectorAlloc, AStepThatThrowsOnTheLoopFailsItsConnectOnce) {
+    for (std::string_view const answers : {"lt", "ltl"}) {
+        SCOPED_TRACE(std::string(answers));
+        const loop_outcome seen = on_the_loop(answers, -1, false, [](told &at, std::vector<endpoint> const &addresses) {
+            return by_callback<planned_tcp>(tell_the_error<planned_tcp>{&at}, addresses, "", 60.);
+        });
+        ASSERT_TRUE(seen.under_way);
+        EXPECT_EQ(seen.answer.completions, 1);
+        EXPECT_FALSE(seen.answer.open);
+        EXPECT_EQ(seen.answer.typed, std::error_code(ECONNABORTED, std::system_category())) << seen.answer.typed.message();
+        EXPECT_FALSE(seen.escaped);
+        EXPECT_EQ(seen.left, 0u);
+        EXPECT_FALSE(seen.kept);
+    }
 }

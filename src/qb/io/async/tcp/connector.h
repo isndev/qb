@@ -58,6 +58,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <new>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -200,6 +201,13 @@ concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) 
  * the run. It reads no slot another call can write. The one-argument form and the thread's error stay as they were; a
  * callable of neither shape is refused at compile time.
  *
+ * **A connect the system refuses memory (3.4, Huly QB-1392).** An allocation refused while the connect starts is thrown
+ * out of `run()` -- of `connect()`, of the `co_await` --, and no completion is called. Once `run()` has returned nobody is
+ * there to throw to, and the completion is told, once: a failure that cannot be put to the loop's next turn is told on
+ * this one, with its own error, and a next address that cannot be tried for want of memory -- the watcher of its
+ * descriptor, a timer -- ends the connect, `qb::io::socket_error_no_memory`. 3.3.0 let the connector go with its
+ * completion never called, whatever its deadline, and a coroutine that awaited it never resumed.
+ *
  * @note **Completion ordering:** `on(event::io const &)` always unregisters the I/O
  *       watcher using `event._interface` *before* checking whether another path
  *       (e.g. deadline) already completed. Returning early *without* unregistering
@@ -257,6 +265,7 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
 
     bool                       completed_{false};
     bool                       deadline_armed_{false};
+    bool                       failed_{false}; ///< no address is left to try: `error_` is the connect's, to be told
     IRegisteredKernelEvent    *io_iface_{nullptr};
     std::shared_ptr<connector> self_hold_;
 
@@ -428,9 +437,11 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
     // from inside its own disconnect/failure handler, which then re-enters that handler and drops work queued during the
     // current pass). `async::defer()` posts it to the tail of the current loop turn, so the completion callback is never
     // invoked re-entrantly from run(), exactly matching the POSIX path where a non-blocking connect goes EINPROGRESS and
-    // the result is reported from the loop (EV_WRITE / deadline).
+    // the result is reported from the loop (EV_WRITE / deadline). A deferral refused its memory throws: out of run() to the
+    // program, on the loop to `go_on()`, which tells the failure there and then.
     void
     deliver_failure_deferred() {
+        failed_ = true;
         // Bind the connector's lifetime to the deferred callback via a STRONG capture — NOT
         // self_hold_ + a weak capture. This path arms no io watcher, so it installs no
         // on_listener_teardown reclaim hook (that lives in arm_io). A self_hold_ self-cycle + weak
@@ -663,6 +674,36 @@ class connector : public std::enable_shared_from_this<connector<Socket_, Func_, 
         deliver_failure_deferred();
     }
 
+    /**
+     * @brief `start_next()` from the loop, where nobody is left to throw to: what it throws ends the connect, told once
+     *        (Huly QB-1392).
+     * @details A failure whose deferral was refused is told here and now, with its own error: the caller is the loop's
+     *          dispatch, not `run()`, and the completion re-enters nothing. Anything else -- the watcher of the next
+     *          address's descriptor or its timer refused, a step of a socket type of the program's own that throws -- is
+     *          the connect's failure: the want of memory, else ECONNABORTED. The completion is called past the `catch`, as
+     *          every completion is, with no exception being handled; the connector is held until it has returned.
+     */
+    void
+    go_on() {
+        auto const hold  = this->shared_from_this();
+        int        error = qb::io::socket_error_no_memory;
+        try {
+            return start_next();
+        } catch (std::bad_alloc const &) {
+            if (completed_)
+                throw; // the completion's own, of a connect made at once: the loop contains it, as any handler's
+        } catch (...) {
+            if (completed_)
+                throw;
+            ::qb::io::async::detail::log_handler_exception("a connect's next step", "the connect fails");
+            error = ECONNABORTED;
+        }
+        listener::release(std::exchange(io_iface_, nullptr));
+        if (!failed_)
+            error_ = error;
+        deliver_failure();
+    }
+
 public:
     /**
      * @brief Constructs a connector and stores parameters (does not connect yet).
@@ -849,7 +890,7 @@ public:
         if (itself)
             close_what_reached_itself();
         QB_LOG_DEBUG("Async connect to " << host_ << " (address " << next_ << "/" << endpoints_.size() << ") failed err=" << err);
-        start_next();
+        go_on();
     }
 
     /**
@@ -888,7 +929,7 @@ public:
         QB_LOG_DEBUG("Async connect to " << host_ << " (address " << next_ << "/" << endpoints_.size()
                                          << ") did not answer within its share of the deadline");
         error_ = ETIMEDOUT; // its attempt's, told if no address after it answers otherwise
-        start_next();
+        go_on();
     }
 
     // =========================================================================
@@ -903,9 +944,10 @@ public:
     //     -> on "fail": abort.
     // =========================================================================
 
-    /// SNI / verification hostname for the TLS upgrade (the remote URI host, or the endpoint list's name).
-    std::string
-    starttls_host() const {
+    /// SNI / verification hostname for the TLS upgrade (the remote URI host, or the endpoint list's name): the
+    /// connector's own, not a copy, which the upgrade would be refused where memory is short (Huly QB-1392).
+    std::string const &
+    starttls_host() const noexcept {
         return host_;
     }
 
@@ -942,7 +984,7 @@ public:
                 if (itself)
                     close_what_reached_itself();
                 QB_LOG_DEBUG("STARTTLS connect to " << host_ << " failed err=" << err);
-                start_next();
+                go_on();
                 return;
             }
             finish_starttls(event, false);

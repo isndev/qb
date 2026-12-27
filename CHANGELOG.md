@@ -1225,6 +1225,12 @@ policy.
   own whose end is a sentinel without a size calls `reset()` when that buffer is emptied. The instructions of a TCP
   message read and dispatched are no more than in 3.3.0 (g++ 14 and clang 19, x86-64).
 
+- **A TCP connect that fails while memory is short tells its failure (Huly QB-1392).** When the loop had no memory to put
+  the failure to its next turn, the connector was destroyed: its callback was never called, whatever the deadline, and a
+  coroutine that awaited it never resumed. 3.3.0 does the same. The completion is now told once, on the same turn. A next
+  address refused its watcher or its timer ends the connect with `ENOMEM` (`WSAENOBUFS` on Windows). A `connect()` whose
+  start is refused its memory still throws.
+
 - **A core no longer waits for a core that has stopped, nor for seconds for a full mailbox (Huly QB-1370).** What is
   queued for a stopped core whose mailbox is full is now discarded, as `peer_stopped` dead letters. It stayed queued
   until the sender's core shut down: its memory grew with each event sent there, and each pass spent its whole wait on
