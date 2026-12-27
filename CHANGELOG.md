@@ -9,6 +9,12 @@ policy.
 
 ### Added
 
+- **A QUIC endpoint tells the address of a connection's peer (Huly QB-1379).** `peer_endpoint(connection_id)` on
+  `qb::io::async::quic::endpoint` returns a `std::optional<qb::io::endpoint>`. It is an address the peer has proven it
+  receives at: the one its handshake completed from, then the new one once QUIC has validated the path to it. A
+  datagram with a forged source does not change it. Id 0 names a client's connection, or a server's only one. A backend
+  of your own answers through the protected `do_peer_endpoint()`; without it, there is no value.
+
 - **A coroutine's wait for a socket tells what ended it (Huly QB-1326).** `co_await wait_for_io(fd, EV_READ | EV_WRITE)`
   resumed on either event and did not say which, nor that the loop had given the descriptor up. The wait keeps them in
   `revents_`, with `EV_ERROR` for a descriptor given up; it is read on a wait kept in a local, and it is 0 when the
