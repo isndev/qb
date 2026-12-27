@@ -778,6 +778,14 @@ policy.
   reads of `std::uncaught_exceptions()` that tell how the expression ends; in two statements, 1 322 against 1 197, for
   two datagrams. `publish_to()` then `ready_to_write()` reads none of it and costs 823 (Huly QB-1345).
 
+- **On a raw `transport::udp`, a refused `out() << x` drops the whole datagram being built, and the next `write()`
+  says so (Huly QB-1284).** An append past `MaxDatagramSize` or `max_write_buffer_size()` is refused with `EMSGSIZE`.
+  In 3.3.0 what had been appended before it stayed queued and left without it. Now nothing of that datagram leaves,
+  and every later append to it is refused. A mark holds its place in the queue: `pendingWrite()` counts it, and is not
+  0 even when nothing else is queued. The next `write()` that reaches it removes it, counts it in `dropped_writes()`
+  and answers `qb::io::ErrDatagramDropped` (-3), where 3.3.0 sent what was left, or answered 0. That answer is one
+  datagram lost, not a failed socket: go on writing. The datagrams queued before it leave as usual.
+
 - **An operand that an async UDP object's class has an `operator<<` of its own for is refused past the first of a
   datagram (Huly QB-1284).** In 3.3.0 `*this << a` gave the object back, so the `b` of `*this << a << b` went to the
   operator of the class, which takes the object. `*this << a` is the datagram now, and `b` would go into it without a
@@ -1866,12 +1874,13 @@ policy.
   The endpoint's own `reset_stream()` and `stop_stream()` then write and run your handlers: an exception from there
   comes out with the stream already reset or stopped.
 
-- **A QUIC server's stream open names its connection: an id it holds no connection for throws, and the stream is opened
-  on no other connection (Huly QB-1284).** On a server, `open_bidirectional_stream(id)` and
+- **A QUIC server's stream open names its connection: an id it holds no connection for throws, and the stream is
+  opened on no other connection (Huly QB-1284).** On a server, `open_bidirectional_stream(id)` and
   `open_unidirectional_stream(id)` open on the peer `id` names, and id 0 names the sole connected peer. Any other id
   throws `std::runtime_error`, "Cannot open a QUIC stream on an unknown connection", whatever the number of peers. The
   native backend's `open_stream(id, direction)` throws the same. In 3.3.0 that backend, holding one connection, opened
-  the stream on it and spent one of its stream credits. A peer told `connected` and not yet told closed takes the open,
+  the stream on it and spent one of its stream credits. The native backend's `smoothed_rtt(0)` on a listener now names
+  that sole connection too, where it gave no value. A peer told `connected` and not yet told closed takes the open,
   inert once that connection is closing or draining: nothing of the stream is written.
 
 - **On a QUIC client, an id that is neither 0 nor its connection's own names nothing (Huly QB-1284).** A client has one
