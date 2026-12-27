@@ -953,20 +953,13 @@ policy.
   `scripts/check-sanitizer-selftest.py`.
 
 - **A QUIC send costs about what it did in 3.3.0, and a `poll()` that tells one event costs more (Huly QB-1283,
-  QB-1310).** A `send_stream_data()` made outside every handler costs 217 instructions against 247 (g++ 14, x86-64), and
-  266 against 259 with Apple clang 21 on arm64; one made under a handler, 162 against 189 there. A `poll()` that tells
-  one event costs 654 against 535, and 768 against 595 on arm64; told by eight, an event costs 228 against 287 on
-  x86-64. Through the sessions of `quic::server`, on arm64, a stream's data costs 843 against 770, a publish and its
-  flush 358 against 309. That pays for what a handler may do: throw, close the endpoint or restart it. Destroying the
-  endpoint there stops the process: hand it to `qb::io::async::defer()`. `after_dispatch_events()` is still called as
-  the outermost drain ends. `sizeof(endpoint)` is 736 bytes against 520. A `reset_stream()` costs 648 instructions
-  against 600 on a client and 711 against 641 on a server, a `stop_stream()` 507 against 500 and 585 against 536 (g++
-  14, x86-64): the library is asked whether the stream is still open before its close is told, a stream reset here is
-  marked so that its close is told once, and a server keeps the connection's work and its deadline right. A client's
-  first drain of its packets costs 1 367 against 1 360: a write that throws leaves its attempt due through a handler,
-  which costs nothing when nothing is thrown. `open_bidirectional_stream_session()` costs 1 880 against 1 710 over a
-  backend that does nothing: a session is refused past the cap, for a stream that ended and while the registry ends, and
-  it is looked for again after its creation hook, which may have removed it (Huly QB-1322).
+  QB-1310).** A `send_stream_data()` made outside handlers costs 217 instructions against 247 (g++ 14, x86-64), and 266
+  against 259 with Apple clang 21 on arm64; under a handler, 162 against 189 there. A `poll()` that tells one event
+  costs 654 against 535, and 768 against 595 on arm64: a packet drain follows the batch (next entry), then one more
+  pass. Told by eight, an event costs 228 against 287 on x86-64. Through `quic::server`, on arm64, a stream's data costs
+  843 against 770, a publish and its flush 358 against 309: a handler may now throw, close the endpoint, restart it or
+  end its session. Destroying the endpoint there stops the process: hand it to `qb::io::async::defer()`.
+  `after_dispatch_events()` is still called as the outermost drain ends. `sizeof(endpoint)` is 736 bytes, was 520.
 
 - **A QUIC read tells its events before it writes, and one packet drain follows each batch (Huly QB-1284).** A handler
   of a read's events now normally runs before that read's own packets are written, its acknowledgements and the
@@ -974,8 +967,17 @@ policy.
   handlers at the latest; a close, `fail_transport()`, a start or `set_backend()` there writes them first. `connected`
   still follows the handshake's last packets, unless the pacer holds them. An event a client read before the write that
   fails its transport is told, then that close: 3.3.0 dropped it. Under a write budget (`udp_tx_batch_size`) a turn that
-  tells events flushes twice. A backend of yours whose `drain_events()` never comes back empty is told one batch more a
-  call, two in a read. A `poll()` that tells one event costs 119 instructions more (g++ 14).
+  tells events flushes twice. A backend whose `drain_events()` never comes back empty is told one batch more a call, two
+  in a read. The drain is why a `poll()` that tells one event costs more (the entry above).
+
+- **Ending or opening a QUIC stream costs more than in 3.3.0 (Huly QB-1283, QB-1310, QB-1322).** Instructions, g++ 14,
+  x86-64: `reset_stream()` costs 648 against 600 on a client and 711 against 641 on a server, `stop_stream()` 507
+  against 500 and 585 against 536. The library is asked whether the stream is still open before its close is told, a
+  stream reset here is marked so that its close is told once, and a server keeps the connection's work and deadline
+  right. A client's first packet drain costs 1 367 against 1 360: a write that throws leaves its attempt due through a
+  handler. `open_bidirectional_stream_session()` costs 1 880 against 1 710 over a backend that does nothing: a session
+  is refused past the cap, for a stream that ended and while the registry ends, and is looked for again after its
+  creation hook, which may have removed it.
 
 - **A read or a write on a TLS socket no longer empties an OpenSSL error queue that holds nothing (Huly QB-1284).**
   `SSL_get_error()` needs that queue empty before the call it judges. `ssl::socket` now asks first, and empties it only
