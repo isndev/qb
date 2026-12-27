@@ -480,9 +480,9 @@ policy.
   read 128 KiB at a time: a part that OpenSSL refuses gives the empty string too, where 3.3.0 returned the digest of
   the other parts. `md5()` of a string follows the same rule, though nothing refuses it today.
 
-- **`qb::io::socket::is_open()` and `native_handle()` are compiled where they are called.** Each is one read, and was a
-  call into the library: with g++ a TCP connect, its accept and the two closes make 24 fewer instructions. The
-  signatures are the same.
+- **`qb::io::socket::is_open()` and `native_handle()` are compiled where they are called (Huly QB-1284).** Each is one
+  read, and was a call into the library: with g++ a TCP connect, its accept and the two closes make 24 fewer
+  instructions. The signatures are the same.
 
 - **A program this process launches is not given the sockets qb opened, nor the files of `sys::file` (Huly QB-1284).**
   In 3.3.0 a child process was given them: on Linux and macOS each of them, on Windows each socket when it was launched
@@ -2855,18 +2855,18 @@ policy.
   `event_system.md` said that every heap-backed member is valid. Hold these behind a `std::shared_ptr` or a
   `std::unique_ptr`. The table is in `readme/4_qb_core/messaging.md`.
 
-- **A protocol's constructor keeps its component and touches nothing of it: `AProtocol` and the protocols page say
-  so.** A component that names its protocol `Protocol` has it constructed by its own base class while the component is
-  under construction, before the derived constructor has run -- which is why `protocol()` is set in that constructor's
-  body. The rule a protocol's author follows was written nowhere: `AProtocol`'s class comment and its constructor's
-  now state it, and `readme/3_qb_io/protocols.md` opens its pitfalls with it, with what to do instead (the protocol's
-  own state in its constructor, the component's from the first `getMessageSize()`; a protocol whose constructor must
-  use its component is installed with `switch_protocol<P>(*this, ...)` from the constructed component, never named
-  `Protocol`). No code changes.
+- **A protocol's constructor keeps its component and touches nothing of it: `AProtocol` and the protocols page say so
+  (Huly QB-1284).** A component that names its protocol `Protocol` has it constructed by its own base class while the
+  component is under construction, before the derived constructor has run -- which is why `protocol()` is set in that
+  constructor's body. The rule a protocol's author follows was written nowhere: `AProtocol`'s class comment and its
+  constructor's now state it, and `readme/3_qb_io/protocols.md` opens its pitfalls with it, with what to do instead (the
+  protocol's own state in its constructor, the component's from the first `getMessageSize()`; a protocol whose
+  constructor must use its component is installed with `switch_protocol<P>(*this, ...)` from the constructed component,
+  never named `Protocol`). No code changes.
 
-- **`qb::io::transport::udp::read()` documented `0` as "the read would block".** `0` is, as in 3.3.0, a datagram of
-  no octets, whose sender still becomes the reply target; a read that would block answers a negative value, told
-  apart by the system error as for any socket. The comment now says so.
+- **`qb::io::transport::udp::read()` documented `0` as "the read would block" (Huly QB-1270).** `0` is, as in 3.3.0, a
+  datagram of no octets, whose sender still becomes the reply target; a read that would block answers a negative value,
+  told apart by the system error as for any socket. The comment now says so.
 
 - **`scripts/check-changelog.py`: every paragraph of `[Unreleased]` ends its sentence, and no headline is cut off or
   written twice (Huly QB-1221).** `scripts/doc-lint.sh` runs it. Each paragraph must end on a stop, on a `:` before
