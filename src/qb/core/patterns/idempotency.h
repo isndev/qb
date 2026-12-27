@@ -197,10 +197,10 @@ public:
         return _index.find(key) != _index.end();
     }
 
-    /** @brief Number of cached entries. */
+    /** @brief Number of cached entries: those a lookup finds, to a value that dies in `clear()` too. */
     [[nodiscard]] std::size_t
     size() const noexcept {
-        return _order.size();
+        return _index.size(); // not the list's: where `clear()` lets the entries leave one at a time, it holds unnamed ones
     }
 
     /** @brief Capacity (max entries before eviction). */
@@ -230,7 +230,7 @@ public:
             _index.clear();
             while (!_order.empty()) {
                 if (!_index.empty())
-                    _index.erase(_order.front().first);
+                    std::erase_if(_index, [dying = _order.begin()](auto const &named) { return named.second == dying; });
                 _order.pop_front();
             }
         }
@@ -251,10 +251,12 @@ private:
         list_t aside; // the new entry until it has a name, then the LRU one: what is here at the return dies, the map whole
         aside.emplace_back(key, std::move(value));
         auto node = _index.extract(_order.front().first);
+        if (node.empty()) // its key is equal to no key, itself included (a NaN): its name is found by the entry (Huly QB-1390)
+            std::erase_if(_index, [oldest = _order.begin()](auto const &named) { return named.second == oldest; });
         try {
             bool named = false;
             if constexpr (std::is_copy_assignable_v<Key>)
-                if (!node.empty()) [[likely]] { // it is for a key equal to no key, itself included: a NaN
+                if (!node.empty()) [[likely]] {
                     node.key()    = key;
                     node.mapped() = aside.begin();
                     _index.insert(std::move(node));

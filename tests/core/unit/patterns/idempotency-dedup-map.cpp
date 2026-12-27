@@ -33,8 +33,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <gtest/gtest.h>
@@ -357,11 +359,63 @@ TEST(DedupMap, AValueDyingInClearMeetsAConsistentMapAndWhatItPutsGoesToo) {
     EXPECT_FALSE(g_seen[0].found) << "an entry being cleared is found by no lookup";
     EXPECT_TRUE(g_seen[1].found) << "what a dying value put is in the map, whole";
     EXPECT_TRUE(g_seen[2].found);
+    // What size() counts is what a lookup finds, at each death: not an entry that no lookup names any more (Huly QB-1390).
+    EXPECT_EQ(g_seen[0].size, 0u) << "no entry being cleared is counted";
+    EXPECT_EQ(g_seen[1].size, 1u) << "101";
+    EXPECT_EQ(g_seen[2].size, 2u) << "101 and 102";
     EXPECT_EQ(m.size(), 0u) << "what the dying values put goes too";
     for (int const key : {1, 2, 3, 101, 102})
         EXPECT_FALSE(m.contains(key)) << key;
     m.put(4, Tattler{});
     EXPECT_TRUE(m.contains(4)) << "the map works on";
+}
+
+// A key equal to no key, itself included: no lookup finds its entry, and an eviction has to find its name all the same.
+TEST(DedupMap, AKeyEqualToNoneLeavesWithItsEntry) {
+    qb::dedup_map<double, int> m(2);
+    double const               none = std::numeric_limits<double>::quiet_NaN();
+    for (int i = 0; i < 10; ++i) {
+        m.put(none, i);
+        EXPECT_LE(m.size(), 2u) << "the map holds no more than its capacity, after " << i + 1;
+    }
+    m.put(1., 1);
+    m.put(2., 2);
+    EXPECT_EQ(m.size(), 2u);
+    EXPECT_FALSE(m.contains(none));
+    ASSERT_NE(m.find(1.), nullptr);
+    ASSERT_NE(m.find(2.), nullptr);
+    EXPECT_EQ(*m.find(1.), 1);
+    EXPECT_EQ(*m.find(2.), 2);
+}
+
+TEST(DedupMap, WhatADyingValuePutsUnderAnyKeyGoesInClearToo) {
+    struct Putter {
+        qb::dedup_map<double, Putter> *map = nullptr; ///< armed while set: it puts an entry under @c key as it dies
+        double                         key = 0.;
+        Putter()                           = default;
+        Putter(qb::dedup_map<double, Putter> &m, double const k)
+            : map(&m)
+            , key(k) {}
+        Putter(Putter &&other) noexcept
+            : map(std::exchange(other.map, nullptr))
+            , key(other.key) {}
+        Putter &operator=(Putter &&) = delete;
+        ~Putter() {
+            if (auto *const m = std::exchange(map, nullptr)) {
+                m->put(key, Putter{});
+                EXPECT_EQ(m->contains(key), !std::isnan(key)) << "what a dying value put is in the map";
+            }
+        }
+    };
+    qb::dedup_map<double, Putter> m(8);
+    m.put(1., Putter{m, std::numeric_limits<double>::quiet_NaN()}); // equal to no key, itself included
+    m.put(2., Putter{m, 3.});                                       // the key of an entry that is being cleared too
+    m.put(3., Putter{});
+    m.clear();
+    EXPECT_EQ(m.size(), 0u);
+    EXPECT_FALSE(m.contains(3.));
+    m.put(4., Putter{});
+    EXPECT_EQ(m.size(), 1u);
 }
 
 TEST(DedupMap, AnEvictedValueDiesOnceTheNewEntryIsIn) {

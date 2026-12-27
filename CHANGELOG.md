@@ -2518,6 +2518,9 @@ policy.
   in 3.3.0 it could leave a moved-from value for `find()` to answer. A type that `qb::dedup_reply_dies_quietly` (under
   Added) names still dies where it stands.
 
+- **An evicted `qb::dedup_map` entry whose key is equal to no key, a NaN, leaves the map's index too (Huly QB-1390).** In
+  3.3.0 the index kept its name, and grew with each such eviction.
+
 - **The async TCP connector delivers a deadline already past when an attempt arms it from the loop, not inside
   `connect()` (Huly QB-1200).** An attempt arms the connect's deadline once its TCP connect is in progress. In 3.3.0,
   when the deadline had passed by then (a name resolution, which `run()` makes synchronously, longer than the timeout),
