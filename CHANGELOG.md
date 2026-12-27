@@ -2880,6 +2880,11 @@ policy.
 
 ### Documentation
 
+- **The networking pages await a connection inside the actor (Huly QB-1385).** Three gave `tcp::connect` a
+  callback that captures `this`, in 3.3.0 too. The connector belongs to the event loop: if the actor is killed during
+  the attempt, the callback runs on a destroyed actor. Correct code copied from them: await `tcp::connect` in `spawn`
+  and take the socket in an event.
+
 - **The pages name the compilers the CI builds with, and say how Windows is tested (Huly QB-1326).** The table listed
   GCC and Clang without a version nor the ARM64 row, and presented Windows as untested: it is built and tested with MSVC
   and clang-cl, outside the public CI, before a release.

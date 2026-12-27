@@ -62,8 +62,8 @@ engine.core(0).builder()
     .addActor<AcceptActor>(qb::io::uri{"tcp://0.0.0.0:3002"}, server_ids);
 
 engine.start(true);   // asynchronous start; the calling thread continues
-std::cin.get();        // Simplified. Enter or EOF ends this wait.
-                       // To keep serving after EOF, use LineSource and stop only on an empty line.
+std::cin.get();       // simplified: Enter or EOF ends this wait. The example reads its console through
+                      // examples/common/CancelableLineSource.h, and goes on serving after EOF.
 engine.stop();
 engine.join();
 ```
@@ -446,32 +446,41 @@ capacity is rejected before assignment instead of silently truncated. The reader
 
 `ClientActor` mixes `qb::Actor` with `qb::io::use<ClientActor>::tcp::client<>`. The empty `<>` (owner type `void`) is the standalone client form: there is no owning `io_handler`, so `server()` is not available — unlike `ChatSession`, which names `ServerActor` as its owner.
 
-`onInit()` registers the input event and kicks off the first connect. Connection is asynchronous via `qb::io::async::tcp::connect`. The timeout argument is a `qb::duration` (a `std::chrono::nanoseconds` span), so pass a chrono value, not a bare `double`:
+`onInit()` registers the events the client handles and starts the first connect. The connection is awaited in a coroutine, and its outcome comes back as an event. The timeout argument is a `qb::duration` (a `std::chrono::nanoseconds` span), so pass a chrono value, not a bare `double`:
 
 ```cpp
-// Adapted client. Await the socket and deliver the result as an event.
-// src: qb/src/qb/io/async/tcp/connector.h:1336-1343,1367,1406-1410
-struct ConnectedEvent : qb::Event { qb::io::tcp::socket socket; };
+// src: examples/05-services/01-tcp-chat/client/ClientActor.h
+struct ConnectedEvent : public qb::Event {            // the outcome: the connected socket, or none
+    std::shared_ptr<qb::io::tcp::socket> socket;
 
+    explicit ConnectedEvent(std::shared_ptr<qb::io::tcp::socket> connected)
+        : socket(std::move(connected)) {}
+};
+```
+
+```cpp
+// src: examples/05-services/01-tcp-chat/client/ClientActor.cpp
 void ClientActor::connect() {
-    // Keep only values across the wait. The actor can die before the connection completes.
-    spawn([uri = _server_uri, timeout = qb::duration{std::chrono::seconds(5)}](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
-        auto  socket = co_await qb::io::async::tcp::connect<qb::io::transport::tcp>(uri, timeout);
-        auto &event  = ctx.template push<ConnectedEvent>();
-        if (socket)
-            event.socket = std::move(*socket);        // an empty result leaves the event socket closed
+    const auto timeout = std::chrono::duration_cast<qb::duration>(CONNECT_TIMEOUT);
+    spawn([uri = _server_uri, timeout](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
+        auto socket = co_await qb::io::async::tcp::connect<qb::io::transport::tcp>(uri, timeout);
+        if (ctx.cancelled())
+            co_return;                                // the actor is gone; the socket, if any, closes here
+        ctx.push<ConnectedEvent>(socket ? std::make_shared<qb::io::tcp::socket>(std::move(*socket)) : nullptr);
     });
 }
 
-void ClientActor::on(ConnectedEvent &event) {
-    if (event.socket.is_open()) onConnected(std::move(event.socket));
-    else                        onConnectionFailed();
+void ClientActor::on(const ConnectedEvent &event) {   // runs only on a live actor
+    if (event.socket)
+        onConnected(std::move(*event.socket));
+    else
+        onConnectionFailed();
 }
 ```
 
-Declare `void on(ConnectedEvent &);` in `ClientActor` and call `registerEvent<ConnectedEvent>(*this);` in `onInit()` before connecting. The connector can outlive the actor. Never capture the actor’s `this` in the callback. A closed socket means the attempt failed.
+Do not give `connect` a callback that captures `this`: the connector that runs it belongs to the event loop, so when the actor is killed during the attempt, the callback runs on a destroyed actor.
 
-> **Framework contract vs. the example.** `qb::io::async::tcp::connect()` takes its timeout as a `qb::duration` (`std::chrono::nanoseconds`, per [the canonical time model](../../7_reference/glossary.md)), and both `qb::io::async::callback()` and `ScopedCoroContext::sleep()` accept a `std::chrono::duration`. The checked-in example stores both deadlines as chrono values (`static constexpr auto CONNECT_TIMEOUT = std::chrono::seconds(5);` / `RECONNECT_DELAY = std::chrono::seconds(5);`), passing `std::chrono::duration_cast<qb::duration>(CONNECT_TIMEOUT)` to `connect()` and a `duration_cast<qb::duration>(RECONNECT_DELAY)` into the reconnect coroutine. New code should likewise pass a chrono literal such as `std::chrono::seconds(5)`, as shown above; a bare `double` does not convert to `qb::duration`.
+> **Framework contract vs. the example.** `qb::io::async::tcp::connect()` takes its timeout as a `qb::duration` (`std::chrono::nanoseconds`, per [the canonical time model](../../7_reference/glossary.md)), and both `qb::io::async::callback()` and `ScopedCoroContext::sleep()` accept a `std::chrono::duration`. The checked-in example stores both deadlines as chrono values (`static constexpr auto CONNECT_TIMEOUT = std::chrono::seconds(5);` / `RECONNECT_DELAY = std::chrono::seconds(5);`), passing `std::chrono::duration_cast<qb::duration>(CONNECT_TIMEOUT)` to `connect()` and a `duration_cast<qb::duration>(RECONNECT_DELAY)` into the reconnect coroutine. A chrono literal such as `std::chrono::seconds(5)` can be passed as it is; a bare `double` does not convert to `qb::duration`.
 
 `onConnected` adopts the socket into the client transport, switches on the protocol, and starts the I/O before authenticating:
 
