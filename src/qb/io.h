@@ -249,7 +249,7 @@ public:
     } while (false)
 #else
 /**
- * @brief Debug-level log macro (qb's own spelling; `QB_LOG_DEBUG` aliases it) (no-op if QB_STDOUT_LOGGING is not defined)
+ * @brief Debug-level log macro. With both logging modes off, this macro does nothing.
  * @param X Message to log
  */
 #define QB_LOG_DEBUG(X) \
@@ -289,22 +289,22 @@ public:
 /*
  * Legacy unprefixed spellings.
  *
- * qb's public macros are QB_LOG_DEBUG / QB_LOG_VERB / QB_LOG_INFO / QB_LOG_WARN / QB_LOG_CRIT.
- * The unprefixed names are kept, because they are what every qb program written before 3.0.0
- * calls -- but they are now *aliases*, and each one is guarded by its own `#ifndef`.
+ * Use the prefixed names in new code.
  *
- * That guard is the fix. `QB_LOG_INFO`, `QB_LOG_DEBUG` and `QB_LOG_CRIT` are also POSIX <syslog.h> names,
- * and this header is reached by every consumer of <qb/io.h>, <qb/main.h>, <qb/actor.h> and every
- * qbm umbrella. Before 3.0.0 qb defined them unconditionally, so a consumer with its own
- * `QB_LOG_INFO` had it silently REPLACED -- measured with the exact `-isystem` line qb's CMake
- * package exports, at -Wall -Wextra: **zero warnings**, and the consumer's log line simply
- * stopped appearing. (With `-I` instead of `-isystem` the same build reports
- * `warning: 'QB_LOG_INFO' macro redefined`, which is why the real integration never saw it.)
- * With the guard, a consumer who defined the name first keeps their own definition, and a
- * consumer who defines it afterwards gets the ordinary -Wmacro-redefined diagnostic.
+ * - `QB_LOG_DEBUG` writes debug messages.
+ * - `QB_LOG_VERB` writes verbose messages.
+ * - `QB_LOG_INFO` writes informational messages.
+ * - `QB_LOG_WARN` writes warnings.
+ * - `QB_LOG_CRIT` writes critical messages.
  *
- * Define QB_NO_LEGACY_LOG_MACROS to suppress the aliases entirely and take the five names back.
- * qb's own headers never use them.
+ * The short `LOG_*` names below are optional aliases. Each has its own guard.
+ * `LOG_INFO`, `LOG_DEBUG` and `LOG_CRIT` are also POSIX <syslog.h> names.
+ * If another header defines one first, qb leaves that definition alone.
+ * The other aliases remain available.
+ *
+ * Define `QB_NO_LEGACY_LOG_MACROS` before including qb headers to suppress
+ * all five aliases. The prefixed names remain available regardless of
+ * include order.
  */
 #ifndef QB_NO_LEGACY_LOG_MACROS
 #ifndef LOG_DEBUG

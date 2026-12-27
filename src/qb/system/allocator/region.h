@@ -298,7 +298,7 @@ region_resize(region_vector<T> &v, std::size_t const n, std::size_t const max_el
  * @class region_stack
  * @brief A `region_vector` whose `push_back` grows through `region_reserve`, for the containers
  *        that only ever grow one element at a time (a kill queue, a broadcast snapshot). Its
- *        ceiling is one core's id space (65 536 elements) or four times its capacity, whichever is
+ *        ceiling is 65 536 elements or four times its capacity, whichever is
  *        larger. Everything else is the vector's.
  */
 template <typename T>

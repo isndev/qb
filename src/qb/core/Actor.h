@@ -503,8 +503,8 @@ public:
      * @brief Terminate this actor and mark it for removal from the system.
      *
      * Marks the actor for removal from the system. After calling this method,
-     * the actor will no longer receive new events (though it may process events already in its queue)
-     * and will be cleaned up by the framework during the next appropriate cycle.
+     * the current handler can finish. The core disposes of queued events for this actor without
+     * invoking its handlers. The core destroys the actor later.
      *
      * This method is typically called from within an event handler (e.g., `on(qb::KillEvent&)`)
      * when the actor decides to terminate itself, or it can be triggered by sending a `KillEvent`
@@ -1335,12 +1335,12 @@ public:
      * @brief Reply to the source of a received event with `push`'s ordering, reusing the event object.
      * @param event The received event: `dest` and `source` are swapped and it is consumed, exactly as `reply()`.
      * @details
-     * `reply()` is eager: across cores it is published straight into the peer's mailbox, ahead of whatever
-     * this actor pushed to that peer earlier in the handler -- it is `send`-family, unordered. This spelling
-     * takes the pipe instead: the answer keeps its place behind everything this actor `push`ed to the same
-     * destination, the FIFO `push` promises, and travels with them at the end of the pass; on the same core
-     * the two behave alike. Use it when an answer must follow what you pushed; keep `reply()` when the answer
-     * is the only thing the peer is waiting for. It costs the pipe copy a `push` costs, nothing else changes.
+     * Across cores, `reply()` tries the peer's mailbox immediately. It can overtake earlier pushes.
+     * If the mailbox is full, the reply joins the pipe. On the same core both calls use the local pipe.
+     * Use `push_reply()` to queue the answer behind everything this actor pushed to that destination.
+     * For a cross-core reply queued during the drain, the first flush attempt comes on the next pass.
+     * A full ring can delay delivery. The answer costs the same pipe copy as a `push`.
+     * Use `reply()` when the peer only needs the answer.
      * @code
      * // void on(Request &request) {                   // non-const reference
      * //   push<Prepare>(request.getSource(), ...);    // first...
@@ -1356,7 +1356,7 @@ public:
      * @param dest The new destination; the original `source` is preserved, exactly as `forward()`.
      * @param event The received event, consumed.
      * @details The ordered sibling of `forward()`: the event keeps its place behind everything this actor
-     * `push`ed to `dest` and travels with them at the end of the pass. See `push_reply()`.
+     * pushed to `dest`. The next flush tries to send them in order. See `push_reply()`.
      * @attention After `push_forward(dest, event)` the `event` object is consumed: no further use or modification.
      */
     void push_forward(ActorId dest, Event &event) const noexcept;
@@ -2415,8 +2415,8 @@ public:
     /**
      * @brief Cooperative cancellation point: yields to the scheduler, then throws
      *        `cancelled_error` if the actor scope was cancelled meanwhile.
-     * @return A yield awaiter; sprinkle `co_await ctx.cancellation_point();` inside a
-     *         compute loop so a killed actor's coroutine bails between iterations.
+     * @return An awaiter that yields to other ready coroutines. A queued KillEvent can still wait.
+     *         Between compute steps use `co_await ctx.sleep(d)` with `d > 0` to let the core handle events.
      */
     [[nodiscard]] qb::io::async::yield_awaiter
     cancellation_point() const {

@@ -11,9 +11,9 @@
  * - Sending **multiple events** to the same destination in one logical operation:
  *   the pipe lookup (hash-map access) is done once, then all events are pushed
  *   through the same channel.
- * - Sending **large events** whose dynamic payload size is known ahead of time:
- *   `allocated_push()` reserves the exact amount of pipe buffer space to avoid
- *   internal reallocations.
+ * - Sending events with a variable-length tail.
+ *   `allocated_push()` reserves the requested number of raw bytes immediately
+ *   after the event object.
  * - Low-level integration where the caller needs direct buffer access.
  *
  * For the common case of sending a single event, prefer `Actor::push<E>(dest, ...)`
@@ -142,8 +142,8 @@ public:
      * other `push()` calls from the same source to the same destination. This mirrors
      * the ordering guarantees of `Actor::push()`.
      *
-     * @note Use `allocated_push()` instead when the event carries a large, dynamically
-     *       sized payload and you want to avoid internal buffer reallocation.
+     * @note Use `allocated_push()` instead when the event carries raw bytes after the object:
+     *       it reserves them with the event, in one contiguous range.
      *
      * @warning **noexcept + allocation.** This method is `noexcept`, yet it grows the
      *          pipe buffer (which may `throw std::bad_alloc` on memory exhaustion) and
@@ -163,7 +163,7 @@ public:
     _Event &push(_Args &&...args) const noexcept;
 
     /*!
-     * @brief Construct and enqueue an event with a caller-supplied buffer size hint.
+     * @brief Construct and enqueue an event with raw bytes reserved right after it.
      *
      * @tparam _Event  Event type to construct and send (must derive from `qb::Event`).
      * @tparam _Args   Types of constructor arguments forwarded to `_Event`.
@@ -173,9 +173,9 @@ public:
      *                 `QB_LOCKFREE_EVENT_BUCKET_BYTES` buckets. So pass only the trailing
      *                 payload bytes: `allocated_push<E>(0)` reserves exactly one event, and
      *                 `allocated_push<E>(n)` reserves `ceil((sizeof(E) + n) / bucket)` buckets.
-     *                 Passing `sizeof(_Event) + n` — as an earlier revision of this comment
-     *                 wrongly advised — over-reserves by a whole event and **halves the usable
-     *                 cross-core size ceiling** documented in the @warning below.
+     *                 Passing `sizeof(_Event) + n` counts the event twice and leaves less
+     *                 room for the tail in the destination ring. For a payload owned by a
+     *                 smart pointer with no inline tail, pass zero.
      * @param  args    Arguments forwarded to the `_Event` constructor.
      * @return Mutable reference to the newly constructed event in the pre-allocated slot.
      *         Valid until the handler or callback that obtained it returns — same contract as `push()`.
@@ -215,7 +215,7 @@ public:
      *       (`allocated_push<TestEvent>(32)` + a 32-byte tail).
      *       The exact bucket arithmetic is pinned by
      *       `EventHeader.AllocatedPushRoundingMatchesCeilDivide` in
-     *       `source/core/tests/unit/core/event-header.cpp`.
+     *       `tests/core/unit/core/event-header.cpp`.
      *
      * @warning **Maximum event size.** An event's total in-pipe footprint must not
      *          exceed the per-core mailbox ring capacity, which is
