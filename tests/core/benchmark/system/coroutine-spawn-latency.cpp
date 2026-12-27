@@ -11,12 +11,16 @@
  * @file benchmark/system/coroutine-spawn-latency.cpp
  * @brief Actor coroutine spawn/resume throughput and complete child-token lifecycle cost.
  *
- * Three actor-level benchmark families; the first two use the `spawn_detached(lambda → task<void>)`
+ * Four actor-level benchmark families; the first three use the `spawn_detached(lambda → task<void>)`
  * round-trip the system suite pins (`coroutine-basics.cpp`):
  *   - `BM_Coroutine_SpawnThroughput` — an actor spawns `coroutines` detached coroutines that complete
  *     IMMEDIATELY (`co_await std::suspend_never` via a plain `co_return` after one `ctx.push`), so the
  *     measured cost is spawn + first-frame run + completion-frame destroy + the `ctx.push` delivery,
  *     with no timer in the path. Isolates raw spawn/dispatch throughput.
+ *   - `BM_Coroutine_SpawnYieldThroughput` — the same burst, each coroutine giving the loop one turn
+ *     (`co_await yield_or_cancel()`) before its `ctx.push`: every frame of the burst is owned, suspended and queued at once,
+ *     which is what the scheduler's tables cost. Compare one size per process (`--benchmark_filter`): the tables keep
+ *     the size of the largest burst their thread has run, and a smaller one that follows it meets fewer collisions.
  *   - `BM_Coroutine_SuspendResumeLatency` — each of `coroutines` coroutines `co_await sleep(delay)`
  *     then `ctx.push`es a completion, so every coroutine parks on a timer and is resumed: this
  *     measures the suspend → register → timer-fire → resume → deliver latency at fan-out. The spawning
@@ -80,6 +84,8 @@ reset_run() {
     g_watchdog_fired.store(false, std::memory_order_relaxed);
 }
 
+qb::io::async::cancellation_token g_never_cancelled; // what a turn given to the loop takes
+
 struct CoroDoneEvent : public qb::Event {};
 
 // Bounded backstop: stops the engine after `deadline` and records that it had to.
@@ -116,10 +122,13 @@ mix_frame_pool(std::uint64_t const count) {
         pool::deallocate(block, frame);
 }
 
-// Spawns `count` detached coroutines; each delivers one CoroDoneEvent. When `WithSleep`, each parks on
-// a timer first (suspend/resume path); otherwise it completes immediately (raw spawn path). Stops the
-// engine once all completions have landed.
-template <bool WithSleep>
+// What a coroutine waits for before it completes: nothing (raw spawn path), one turn of the loop, or a timer
+// (suspend/resume path).
+enum class Wait { None, Turn, Timer };
+
+// Spawns `count` detached coroutines; each delivers one CoroDoneEvent once its wait is over. Stops the engine once all
+// completions have landed.
+template <Wait How>
 class SpawnActor final : public qb::Actor {
     const std::uint64_t _count;
     const qb::duration  _delay;
@@ -134,9 +143,14 @@ public:
     onInit() final {
         registerEvent<CoroDoneEvent>(*this);
         for (std::uint64_t i = 0; i < _count; ++i) {
-            if constexpr (WithSleep) {
+            if constexpr (How == Wait::Timer) {
                 spawn_detached([delay = _delay](auto ctx) -> qb::io::async::task<void> {
                     co_await qb::io::async::sleep(delay);
+                    ctx.template push<CoroDoneEvent>();
+                });
+            } else if constexpr (How == Wait::Turn) {
+                spawn_detached([](auto ctx) -> qb::io::async::task<void> {
+                    co_await qb::io::async::yield_or_cancel(g_never_cancelled);
                     ctx.template push<CoroDoneEvent>();
                 });
             } else {
@@ -162,17 +176,17 @@ public:
 };
 
 // Run one full fan-out engine to completion (blocks until stop()).
-template <bool WithSleep>
+template <Wait How>
 void
 run_engine(std::uint64_t const count, qb::duration const delay, qb::duration const watchdog) {
     qb::Main main;
-    main.addActor<SpawnActor<WithSleep>>(0, count, delay);
+    main.addActor<SpawnActor<How>>(0, count, delay);
     main.addActor<WatchdogActor>(0, watchdog);
     main.start(false); // this thread becomes core 0's worker; returns when stop() is called
     main.join();
 }
 
-template <bool WithSleep>
+template <Wait How>
 void
 run_bench(benchmark::State &state, qb::duration const delay) {
     const auto count = static_cast<std::uint64_t>(state.range(0));
@@ -184,7 +198,7 @@ run_bench(benchmark::State &state, qb::duration const delay) {
     // fire — a coroutine that never resumes is caught here, before timing.
     {
         reset_run();
-        run_engine<WithSleep>(count, delay, watchdog);
+        run_engine<How>(count, delay, watchdog);
         auto delivered = g_delivered.load(std::memory_order_relaxed);
         benchmark::DoNotOptimize(delivered);
         if (g_watchdog_fired.load(std::memory_order_relaxed) || delivered != count) {
@@ -198,7 +212,7 @@ run_bench(benchmark::State &state, qb::duration const delay) {
         reset_run();
         mix_frame_pool(count);
         state.ResumeTiming();
-        run_engine<WithSleep>(count, delay, watchdog);
+        run_engine<How>(count, delay, watchdog);
         state.PauseTiming();
         if (g_watchdog_fired.load(std::memory_order_relaxed) || g_delivered.load(std::memory_order_relaxed) != count) {
             state.SkipWithError("not all coroutines delivered (watchdog fired or count mismatch)");
@@ -216,13 +230,18 @@ run_bench(benchmark::State &state, qb::duration const delay) {
 
 void
 BM_Coroutine_SpawnThroughput(benchmark::State &state) {
-    run_bench<false>(state, qb::duration::zero());
+    run_bench<Wait::None>(state, qb::duration::zero());
+}
+
+void
+BM_Coroutine_SpawnYieldThroughput(benchmark::State &state) {
+    run_bench<Wait::Turn>(state, qb::duration::zero());
 }
 
 void
 BM_Coroutine_SuspendResumeLatency(benchmark::State &state) {
     // A small uniform delay so every coroutine genuinely suspends on a timer and is resumed.
-    run_bench<true>(state, std::chrono::duration_cast<qb::duration>(2ms));
+    run_bench<Wait::Timer>(state, std::chrono::duration_cast<qb::duration>(2ms));
 }
 
 } // namespace
@@ -355,6 +374,13 @@ BM_ChildTokenChurn(benchmark::State &state) {
 } // namespace child_token_churn_bench
 
 BENCHMARK(BM_Coroutine_SpawnThroughput)->Arg(100)->Arg(1000)->Arg(5000)->ArgName("coroutines")->Unit(benchmark::kMicrosecond)->UseRealTime();
+BENCHMARK(BM_Coroutine_SpawnYieldThroughput)
+    ->Arg(100)
+    ->Arg(1000)
+    ->Arg(5000)
+    ->ArgName("coroutines")
+    ->Unit(benchmark::kMicrosecond)
+    ->UseRealTime();
 BENCHMARK(BM_Coroutine_SuspendResumeLatency)
     ->Arg(100)
     ->Arg(500)
