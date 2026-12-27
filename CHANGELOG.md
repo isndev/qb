@@ -1779,6 +1779,12 @@ policy.
   was never opened. A stop of an open stream is told at the call and the whole close after it, as before: a
   `reset_stream()` made after a `stop_stream()` still tells its own event, the whole close with the reason `reset`.
 
+- **The close of a QUIC stream is told once, and the registry forgets the stream, whatever the backend refuses there
+  (Huly QB-1399).** A stream's close gives back the credit of what its session left unread, and may reset or stop the
+  stream. What the backend throws there is now held as what a handler throws is: `on(event::stream_closed)` runs, the
+  rest of the batch is told, and the exception goes on from the endpoint's outermost call. Over an endpoint of your own
+  it goes on from `__forget_stream__()`, the stream forgotten.
+
 - **A QUIC start whose TLS session OpenSSL could not set up is refused (Huly QB-1284).** In 3.3.0, when an allocation
   of the set-up failed, the start could go on with a session set up in part: a client that sent no server name, or was
   told a wrong failure; a server that closed on the client, or held the connection until both sides' handshake timeout,

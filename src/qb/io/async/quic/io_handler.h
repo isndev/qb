@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <new>
@@ -997,12 +998,46 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
         return end == detail::stream_end::open && same();
     }
 
+    /// What a stream's close may throw as it settles the stream -- a credit, a reset or a stop that the backend refuses --,
+    /// kept while the close goes on: its mark leaves, and the facade's handler is told (Huly QB-1399). qb's endpoint holds
+    /// it as it holds what a handler throws (`endpoint::hold()`): it goes on from the outermost call. An endpoint of one's
+    /// own holds nothing: the first goes on once the registry's work is done (`go_on()`), a later one is logged.
+    template <typename Endpoint>
+    struct refused_at_a_close {
+        struct nothing {};
+
+        Endpoint                                                                          &endpoint;
+        std::conditional_t<detail::on_qbs_endpoint<Endpoint>, nothing, std::exception_ptr> first = {};
+
+        template <typename Step>
+        void
+        keep(Step &&step) {
+            try {
+                step();
+            } catch (...) {
+                if constexpr (detail::on_qbs_endpoint<Endpoint>)
+                    static_cast<detail::endpoint_of<Endpoint> &>(endpoint).hold("a QUIC stream's settlement at its close");
+                else if (!first)
+                    first = std::current_exception();
+                else
+                    qb::io::async::detail::log_handler_exception("a QUIC stream's settlement at its close", "the first failure goes on");
+            }
+        }
+        void
+        go_on() {
+            if constexpr (!detail::on_qbs_endpoint<Endpoint>)
+                if (first) [[unlikely]]
+                    std::rethrow_exception(std::move(first));
+        }
+    };
+
     template <typename Endpoint>
     static void
     forget_in_call(io_handler &self, Endpoint &ep, event::stream_closed const &ev, bool server_role) {
-        const stream_key key{ev.connection_id, ev.id};
-        const bool       marked_before = self.__is_ended_stream__(ev.connection_id, ev.id); // a mark this close makes is not stopped
-        const auto       epoch         = epoch_of(ep); // its credit, made outside a dispatch, may deliver a close
+        const stream_key             key{ev.connection_id, ev.id};
+        refused_at_a_close<Endpoint> refused{ep};
+        const bool marked_before = self.__is_ended_stream__(ev.connection_id, ev.id); // a mark this close makes is not stopped
+        const auto epoch         = epoch_of(ep); // its credit, made outside a dispatch, may deliver a close
         // Nothing of the stream is ours any more once it closed whole. A close of one half -- the peer's reset of its
         // own, a stop of our read: the backend says so (`one_half`), its reason cannot (a whole close after
         // any reset or stop reports `reset` too) -- leaves our sending half to whoever still holds its session, which
@@ -1036,12 +1071,14 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
                     remember_taken_out(self, key, at->second, false);
             }
             let_go(self, at); // under a frame of its own: its destructor is the program's (Huly QB-1284)
-            give_back(ep, ev.connection_id, ev.id, unread, server_role);
+            refused.keep([&] { give_back(ep, ev.connection_id, ev.id, unread, server_role); });
         } else if (!self.qb_registry_._taken_out.empty()) [[unlikely]] {
-            if (whole)
-                taken_out_stream_closed(self, ep, key, server_role);
-            else
-                taken_out_half_closed(self, ep, key, server_role); // a live one keeps our sending half
+            refused.keep([&] {
+                if (whole)
+                    taken_out_stream_closed(self, ep, key, server_role);
+                else
+                    taken_out_half_closed(self, ep, key, server_role); // a live one keeps our sending half
+            });
         }
         if (!self.qb_registry_._ended_streams.empty()) [[unlikely]] {
             if (const auto it = self.qb_registry_._ended_streams.find({ev.connection_id, ev.id});
@@ -1049,11 +1086,12 @@ struct io_handler<Derived, StreamSession>::qb_registry_ {
                 if (it->second == ended_stream::finished && ev.reason == qb::io::quic::stream_close_reason::stop_sending && marked_before
                     && epoch_of(ep) == epoch) {
                     it->second = ended_stream::stopped; // before the call: it may deliver the stop's own close
-                    ep.stop_stream(ev.connection_id, ev.id, 0);
+                    refused.keep([&] { ep.stop_stream(ev.connection_id, ev.id, 0); });
                 } else
                     self.qb_registry_._ended_streams.erase(it);
             }
         }
+        refused.go_on();
     }
     /// The transport an admission began on: whether it is still the endpoint's, and whether a refused stream of a
     /// connection is still to close there. Not when the connection's sessions were cleared under the stream's creation

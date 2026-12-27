@@ -3477,6 +3477,173 @@ TEST(QuicAdapterServer, AStreamThatClosesUnderASessionStillGoingOnGivesBackWhatI
     EXPECT_EQ(raw->extended_bytes, 12u) << "the close gave back again what the ended session's input held";
 }
 
+namespace quic_adapter_test {
+
+/// The facades that write down the closes of the streams they are told: their ids, in order.
+class ClosesToldServer : public qb::io::async::quic::server<ClosesToldServer, qb::io::test::DummyQuicStreamSession> {
+public:
+    using server::server;
+    std::vector<std::uint64_t> told;
+    void
+    on(qb::io::async::quic::event::stream_closed const &ev) {
+        told.push_back(ev.id);
+    }
+};
+class ClosesToldConnector : public qb::io::async::quic::connector<ClosesToldConnector, qb::io::test::DummyQuicStreamSession> {
+public:
+    using connector::connector;
+    std::vector<std::uint64_t> told;
+    void
+    on(qb::io::async::quic::event::stream_closed const &ev) {
+        told.push_back(ev.id);
+    }
+};
+
+/// The same over sessions that end at the word "bye!", their stream finished.
+class ClosesToldAfterAFinish : public qb::io::async::quic::server<ClosesToldAfterAFinish, ThrowingQuicStreamSession> {
+public:
+    using server::server;
+    std::vector<std::uint64_t> told;
+    void
+    on(ThrowingQuicStreamSession &session) {
+        session.switch_protocol<ThrowingQuicProtocol>(session);
+    }
+    void
+    on(qb::io::async::quic::event::stream_closed const &ev) {
+        told.push_back(ev.id);
+    }
+};
+
+/// What settles the stream as it closes, made of what the program did of its session before.
+enum class settled_by {
+    the_registry,     ///< the registry holds it: its input given back
+    a_held_session,   ///< the program took it out, and holds it: its input given back
+    a_dropped_session ///< the program took it out, and dropped it: reset at the close of the peer's half, its input given back
+};
+
+/// A stream of the peer's closes while its session holds six octets no one read. The backend refuses what `refuses` sets,
+/// or nothing: its close is told once either way, the next event of the batch too, its mark leaves, and what the backend
+/// threw goes on from the call.
+template <typename Facade>
+void
+a_close_is_told_once(settled_by const what, std::function<void(FakeQuicBackend &)> const &refuses, std::string const &calls) {
+    constexpr bool          server = std::is_same_v<Facade, ClosesToldServer>;
+    constexpr std::uint64_t peer = server ? 5 : 0, stream = server ? 0 : 1, next = stream + 4;
+    FakeQuicBackend        *raw = nullptr;
+    Facade                  facade{make_fake(raw)};
+    if constexpr (server)
+        ASSERT_TRUE(facade.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+    else
+        ASSERT_TRUE(facade.connect(qb::io::uri{"quic://127.0.0.1:4433"}));
+    raw->reset_reports_close = false; // a mark left behind stays
+    queue_stream_data(*raw, peer, stream, "unread");
+    queue_stream_data(*raw, peer, next, "other");
+    facade.poll();
+    auto held = facade.session_handle(peer, stream);
+    ASSERT_NE(held, nullptr);
+    ASSERT_EQ(raw->extended_bytes, 0u);
+    if (what != settled_by::the_registry)
+        facade.unregisterSession(peer, stream);
+    if (what != settled_by::a_held_session)
+        held.reset();
+
+    if (refuses)
+        refuses(*raw);
+    queue_stream_closed(*raw, peer, stream, qb::io::quic::stream_close_reason::reset, what == settled_by::a_dropped_session);
+    queue_stream_closed(*raw, peer, next, qb::io::quic::stream_close_reason::reset);
+    if (refuses)
+        EXPECT_THROW(facade.poll(), std::runtime_error) << "what the backend threw was lost";
+    else
+        EXPECT_NO_THROW(facade.poll());
+    facade.poll();
+    EXPECT_EQ(facade.told, (std::vector<std::uint64_t>{stream, next}));
+    EXPECT_EQ(raw->call_log, calls);
+    EXPECT_FALSE(facade.__is_ended_stream__(peer, stream)) << "the mark of the stream that closed stayed";
+    EXPECT_EQ(facade.stream_session(peer, stream), nullptr);
+    EXPECT_EQ(facade.__taken_out_count__(), 0u);
+}
+
+void
+refuses_the_credit(FakeQuicBackend &backend) {
+    backend.throw_on_next_credit = true;
+}
+void
+refuses_the_reset(FakeQuicBackend &backend) {
+    backend.throw_on_next_reset = true;
+}
+
+} // namespace quic_adapter_test
+
+/**
+ * @test A stream's close is told once, whether the backend takes the credit it gives back or refuses it
+ * @brief The close gives back what the stream's session left unread. A credit that threw there went on from the middle
+ *        of the close: the facade's handler was never told of it, and the mark of a stream that ended stayed. It is kept
+ *        as what a handler throws is, and goes on from the call once the whole batch is told (Huly QB-1399).
+ */
+TEST(QuicAdapterServer, AStreamsCloseIsToldOnceWhateverItsCreditDoes) {
+    using namespace quic_adapter_test;
+    a_close_is_told_once<ClosesToldServer>(settled_by::the_registry, nullptr, "cc");
+    a_close_is_told_once<ClosesToldServer>(settled_by::the_registry, refuses_the_credit, "cc");
+}
+TEST(QuicAdapterConnector, AStreamsCloseIsToldOnceWhateverItsCreditDoes) {
+    using namespace quic_adapter_test;
+    a_close_is_told_once<ClosesToldConnector>(settled_by::the_registry, nullptr, "cc");
+    a_close_is_told_once<ClosesToldConnector>(settled_by::the_registry, refuses_the_credit, "cc");
+}
+
+/**
+ * @test The same close, its session taken out by the program: held, or dropped
+ * @brief One held owes its input at the whole close. One dropped has its stream reset at the close of the peer's half,
+ *        remembered as ended until that close is done, then its input given back: the reset or the credit refused, the
+ *        mark leaves and the close is told all the same (Huly QB-1399).
+ */
+TEST(QuicAdapterServer, TheCloseOfATakenOutSessionsStreamIsToldOnceWhateverItsCreditDoes) {
+    using namespace quic_adapter_test;
+    a_close_is_told_once<ClosesToldServer>(settled_by::a_held_session, nullptr, "cc");
+    a_close_is_told_once<ClosesToldServer>(settled_by::a_held_session, refuses_the_credit, "cc");
+    a_close_is_told_once<ClosesToldServer>(settled_by::a_dropped_session, nullptr, "rcc");
+    a_close_is_told_once<ClosesToldServer>(settled_by::a_dropped_session, refuses_the_credit, "rcc");
+    a_close_is_told_once<ClosesToldServer>(settled_by::a_dropped_session, refuses_the_reset, "rcc");
+}
+
+/**
+ * @test The close of the peer's half of a finished stream is told once, whether the backend takes our stop or refuses it
+ * @brief Our side finished the stream, and the peer reset its own half before we stopped it: the stop that answers it may
+ *        be refused. The close is told, then the whole one, which takes the mark (Huly QB-1399).
+ */
+TEST(QuicAdapterServer, AHalfCloseOfAFinishedStreamIsToldOnceWhateverItsStopDoes) {
+    using namespace quic_adapter_test;
+    for (const bool refused : {false, true}) {
+        SCOPED_TRACE(refused ? "the stop refused" : "the stop taken");
+        reset_quic_witnesses();
+        FakeQuicBackend       *raw = nullptr;
+        ClosesToldAfterAFinish server{make_fake(raw)};
+        ASSERT_TRUE(server.listen(qb::io::uri{"quic://127.0.0.1:0"}, "", ""));
+        queue_stream_data(*raw, 5, 0, "bye!");
+        server.poll();
+        ASSERT_TRUE(raw->sent_stream_fin);
+        ASSERT_TRUE(server.__is_ended_stream__(5, 0));
+        ASSERT_EQ(raw->reset_stream_calls, 0);
+
+        if (refused)
+            raw->stop_step = [] {
+                throw std::runtime_error("the fake backend refused the stop");
+            };
+        queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::stop_sending, true);
+        if (refused)
+            EXPECT_THROW(server.poll(), std::runtime_error);
+        else
+            EXPECT_NO_THROW(server.poll());
+        EXPECT_EQ(raw->stop_stream_calls, 1);
+        const auto before = server.told.size(); // the half's, and the one the fake reports at a stop it takes
+        EXPECT_EQ(before, refused ? 1u : 2u) << "the close of the half was told to nobody, or twice";
+        queue_stream_closed(*raw, 5, 0, qb::io::quic::stream_close_reason::finished);
+        server.poll();
+        EXPECT_EQ(server.told.size(), before + 1);
+        EXPECT_FALSE(server.__is_ended_stream__(5, 0));
+    }
+}
+
 /**
  * @test A stream that closes in the middle of its session's read is given back whole, once
  * @brief The same in the read's form: a facade of one's own feeds outside a drain, and a frame's handler sends -- the
