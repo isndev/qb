@@ -7,10 +7,10 @@
 > of it); qb-io is usable standalone. Optional **qbm** modules add HTTP/1.1·2·3 + WebSocket,
 > PostgreSQL and Redis. Apache-2.0, CMake ≥ 3.24, Linux · macOS · Windows, x86-64 · ARM64.
 
-Five rules decide whether generated qb code is correct; everything else is detail.
+Six rules decide whether generated qb code is correct; everything else is detail.
 
 1. **Time is `std::chrono`.** Every timeout / TTL / interval / delay / latency is a
-   `qb::duration` (= `std::chrono::nanoseconds`); it accepts finer-or-equal chrono literals
+   `qb::duration` (= `std::chrono::nanoseconds`). It accepts integer durations with whole nanoseconds per tick
    and rejects bare integers at compile time. `qb::mono_time` is the steady clock,
    `qb::wall_time` the system clock, and subtracting one from the other does not compile.
    Never emit `qb::Timestamp`, `qb::Duration`, `qb::TimePoint`, `to_timestamp(`,
@@ -22,8 +22,8 @@ Five rules decide whether generated qb code is correct; everything else is detai
 3. **`push` / `send` / `broadcast` are `noexcept`.** A throwing event constructor, or an OOM
    growing the pipe, calls `std::terminate()`. Events are relocated with raw `memcpy`, so no
    member may point into its own storage: a by-value `std::string` is never a valid event
-   member — use `qb::string<N>` or box it behind a smart pointer. `send<T>()` additionally
-   requires a trivially destructible event and is unordered; `push<T>()` is ordered. `reply()` and
+   member — use `qb::string<N>` or box it behind a smart pointer. `send<T>()` is unordered.
+   Only `qb::EventQOS0` events must be trivially destructible. `push<T>()` is ordered. `reply()` and
    `forward()` are eager and unordered like `send`; `push_reply()` / `push_forward()` are the
    same answers with `push`'s FIFO.
 4. **A coroutine captures by value before its first `co_await`.** The actor can be destroyed
