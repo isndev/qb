@@ -758,13 +758,17 @@ Then read the two tables. The first holds what stops your build, with the edit t
 | `static_assert(noexcept(...))`, or a `noexcept` function pointer, on a function listed in [6.2](#62-functions-that-may-now-throw) | they ask for memory, and throw when it is refused | drop the `noexcept` |
 | `void (qb::PubSub<E>::*p)(qb::ActorId) = &qb::PubSub<E>::subscribe` | `subscribe()` returns `bool`: whether the subscriber will hear what is published | `bool (qb::PubSub<E>::*p)(qb::ActorId)` |
 | `auto &r = *this << x;` on an async UDP object | the expression is the datagram, sent when it ends | `auto &&r = *this << x;`, or no name at all |
+| `publish(text, n)` on an async UDP object, `text` a pointer to `char` and `n` a count | it reads as two operands, or as `n` octets of `text` | `publish() << text << n` for the two, `qb::io::transport::udp::publish(text, n)` for the octets |
+| `*this << a << b` on an async UDP object, `b` of a type that the object's class has an `operator<<` of its own for | the datagram takes `b`, where 3.3 handed it to that operator | the text that operator writes; or, for a type of yours, the operator beside the type, as a template over its stream |
 | a session with a public `inactivity_timer_t` that names a timer none of its public bases is, given to `extractSession()` | `extractSession()` stops the session's timer, and finds it by that name first | name the base that is the timer, or rename the member |
 | a second `extern "C"` declaration of `ev_run` or another function of the loop, in a unit that includes qb | the embedded loop links its names as `qb_ev_run`, so another libev may live in the program | remove the declaration, and include `<qb/ev/ev.h>` |
 | `task<void>::promise_type::scheduler_` assigned, or read with `auto *`; `cancellable_sleep_awaiter::state` | the first converts to the scheduler, and is no pointer any more; the second is gone | `CoroutineScheduler *s = promise.scheduler_;` |
 | `_parked`, `_handle`, `_cancel_id`, `_resumed`, `h` or `cancel_id` of one of qb's awaiters | the members that carried their waits are gone or have another type; no page named them | keep the handle in an awaiter of your own, and end a wait through its `cancellation_token` |
 | a session, client, server or file class of yours with a `pendingWrite()` or an `out()` and no `write()`, a `pendingRead()` and no `read()`, or a `has_server` of another value | qb calls the member of your class that has the name of one of its operations, and these would answer for half of one | rename the member, or give the one it goes with |
 | the same of a QUIC session named `id()`, `connection_id()`, `append()`, `process()` or `dispose()` | qb answers these itself | rename the member |
+| a class template of yours on a private or protected client base, given a type that cannot be instantiated | qb finds a base that is not public by a call that completes the type | make the base public |
 | `ch.register_select_waiter(state, idx)` on a `qb::io::async::channel`, in an awaiter of yours | the node and the state are the caller's: the channel keeps no share of them | a `channel<T>::select_entry entry` beside the state, `ch.register_select_waiter(entry, *state, idx)`, and `ch.unregister_select_waiter(entry)` before either goes away |
+| a function pointer to `pipeline_worker()`, or to `async_stream<T>::backpressure_fill_task()` or `debounce_produce_task()`, declared with the parameters of 3.3 | the last parameter is a type of qb's own; a call compiles as it did | `auto p = ...` |
 | OpenSSL older than 3.0, LibreSSL, BoringSSL or AWS-LC | qb never compiled with them; the configure now says so | OpenSSL 3.0 or later |
 | in a Debug build with `cl` or `clang-cl`, a static C++ library, or a source built outside qb's CMake targets, at Microsoft's default `_ITERATOR_DEBUG_LEVEL` | qb is compiled at level 0, so that an event may hold a `std::vector` by value in Debug too; the linker answers `LNK2038`, qb's headers an `#error` | `_ITERATOR_DEBUG_LEVEL=0` for the whole program: [the three cases](../7_reference/building.md#microsofts-iterator-checks). Release does not change |
 | `find_package(qb)` beside an OpenSSL of another major than qb's, or a libngtcp2 older than the one qb was built with | the program failed at its link or when it ran; qb now reports itself not found, with the reason | the command that the message gives, or build qb again |
@@ -794,6 +798,7 @@ Four functions that judge something no longer answer "refused" when they could n
 | a program your process launches | inherited the sockets of qb and the files of `sys::file` | inherits none | to hand one over: `fcntl(s.native_handle(), F_SETFD, 0)`, or `SetHandleInformation()` on Windows |
 | `Context::client().trust("ca.pem")` on Windows | trusted that file alone | trusts the file and what Windows trusts, as on Linux and macOS | for the file alone: `Context::adopt(SSL_CTX_new(TLS_client_method()))`, then `trust()` and `verify()` |
 | `md5()`, `sha1()`, `sha256()`, `sha512()` of a string that OpenSSL refuses to digest | returned zeros, or an earlier iteration | an empty string | refuse an empty digest before you compare two |
+| `std::hash<qb::uuid>` | hashed the text of the id | hashes its 16 bytes: the values differ, and with them the order of a table keyed by `qb::uuid`, `sessions()` among them | rely on no order there, and neither store nor send a hash |
 | `event::disconnected` of a TLS connection that failed, or that the peer cut without `close_notify` | read as a clean end, or carried another error | `error_code` and `message` tell the failure | expect such an error where a health check or plain HTTP reaches a TLS port; `SSL_OP_IGNORE_UNEXPECTED_EOF` reads a cut as a clean end |
 | a critical line of a build with `QB_STDOUT_LOGGING` | on the standard output | on the error stream | collect both |
 | `std::exit()` called from a coroutine | destroyed every coroutine of the thread | destroys none, and says so on a `WARNING` line | leave the coroutine first, if a destructor must run |
@@ -803,6 +808,8 @@ Four functions that judge something no longer answer "refused" when they could n
 | `recv_n()` when the peer ends its stream | a short count, and the last error of the thread, often `EAGAIN` | a short count, and the error 0 | a short count with no error is the end: do not call again |
 | `qb::io::async::run()`, a server without actors that runs until `break_parent()` | resumed the coroutines it had woken once it ended, so never while it served; returned at once when nothing but a deferred callback or a coroutine was queued | resumes them at every iteration of the loop, and waits for what a queued callback or coroutine starts | nothing for a server; a call that must not wait is `run(EVRUN_NOWAIT)` |
 | `run_once()` with a coroutine ready, or a callback deferred | waited for an event of the loop first, or after | runs it and returns | loop on your own condition, not on a number of calls |
+| a callback given to `qb::io::async::defer()` that runs the loop: `run_sync()`, `run_until()`, a module's `await()` | the other deferred callbacks waited for it to return, and what `defer()` delivers with them | the loop it runs calls them: one deferred callback can run inside another | protect what relied on the old order |
+| an `EV_ERROR` callback that starts its own `ev_io` watcher again, on a descriptor the backend refuses | the watcher stayed active and silent, except with `poll` and `select` | the callback is called at every pass while the descriptor stays refused | leave the watcher stopped |
 | `spawn(f)` with `f` an ordinary function that returns a task | `f` was called at the coroutine's turn | `f` is called inside `spawn()`; the coroutine it returns still starts in the loop | nothing if `f` is itself a coroutine; otherwise expect its own code to run at once, before what follows `spawn()` |
 | `addActor()` before `start()`, refused its memory | ended the process | answers an invalid id, `valid() == false`, as for a duplicate service | test the id where you test it for a service |
 | `is_alive()` in the destructor of an actor whose `onInit()` failed at once | `true` | `false`, as when it failed after it had waited | nothing, unless the destructor read it |
@@ -824,7 +831,7 @@ Callbacks given by name are copied in the three modules, where some calls kept a
 - A binary column is read as the types that hold its values, else `error::field_type_mismatch`. Write `sum(n)::bigint` where you read a `sum(bigint)` as an `int64_t`.
 - A number read from a text column is the whole text, blanks around it aside: `12.75` read as an `int`, or a street address, throws `error::client_error`, where it gave the number the text began with. Every column of `execute(sql)` with no argument comes as text. Convert in the SQL: `trunc(price)::int`.
 - A `connect()` kept in a variable answers, at each `co_await`, of the connection as it is then, and dials with the options it was given.
-- A failed query is read with `r.error()`. A `COMMIT` of a failed transaction answers its error (`25P02`), where it answered ok.
+- A failed query is read with `r.error()`: the member `_err` is empty where there is no error, and `r._err.code` no longer compiles. A `COMMIT` of a failed transaction answers its error (`25P02`), where it answered ok.
 - `connect(dsn)` answers `false` for a string it cannot read, where it threw. `connect_timeout` bounds the whole attempt, transport and handshake together, where each had it: raise it if a slow network needs more.
 - What an error callback throws no longer leaves `disconnect()`: handle it in the callback.
 - `query_stream()` whose rows all came answers an error, `34000`, when another statement of the connection rolled its block back before its end.
@@ -832,6 +839,7 @@ Callbacks given by name are copied in the three modules, where some calls kept a
 **qbm-redis**
 
 - A structured binding of `stats()` names `redirects` and `oneway` at its end.
+- `co_await` is written as before. In code of yours that calls the awaiters itself, `await_suspend()` of a command's awaitable and of `connect()`'s is a template: call it with the handle, and take no pointer to it. `await_resume()` of the second is no longer `const`.
 - `error()`, `result()`, `value()`, `raw()` and `attributes()` of a temporary reply are the value itself: a `std::string &` or a `T &` bound to one no longer compiles, nor does a pointer to its `attributes()`. Name the reply first.
 - `exec<pipeline_result>()` answers `ok()` for a transaction the server committed, one command of it failed or not: test each summary.
 - `connect()` on a client that is ready answers `true`, where it answered `false`. Given another address, it answers `false`: `disconnect()` first. The connect timeout bounds the whole attempt here too.
@@ -843,7 +851,10 @@ Callbacks given by name are copied in the three modules, where some calls kept a
 
 - A structured binding of `event::disconnected`, `ws::CloseResult`, `RedirectOptions` or `Http2GoAwayEvent`, of the `RequestContext` of a client, or of the `BatchRequestContext` of an HTTP/2 or HTTP/3 client, names every member.
 - A `switch` on `PushPromiseFailureReason` that names every case has one more, `PEER_HEADER_LIST_SIZE_EXCEEDED`.
-- `HeaderValidator::validate_request_pseudo_headers()` is gone. `qbm::llhttp` is no longer installed: the parser is inside qbm-http.
+- `HeaderValidator::validate_request_pseudo_headers()` is gone, and so is `detail::lower_header_name()`: the names of a message's headers are lowercase already.
+- `qbm::llhttp` is no longer installed: the parser is inside qbm-http. A program that declares `http_execute()` itself includes `<qbm/http/vendor/llhttp.h>` instead.
+- An HTTP/1.1 or HTTP/2 server session of yours that declares an `inactivity_timer_t` no longer compiles: rename it.
+- The functions that ask for memory, the non-const `Body::raw()` and `Body::try_as()` among them, are no longer `noexcept`: drop the word from an assertion or a function pointer of yours that names one.
 
 **qbm-http, a client**
 
