@@ -982,6 +982,12 @@ policy.
   program holds, each at what its allocator gave it, whichever thread made it. A block given back or an allocation
   refused is not counted. A binary that does not define it measures no block.
 
+- **A burst of coroutines spreads its frames in the scheduler's tables (Huly QB-1422).** The tables of the frames that
+  are owned, queued and suspended take a quarter of their slots up to 8192 of them, and half past that. On an Apple M4
+  Pro, with the frames at other addresses at each run, a coroutine that suspends once in a burst of 1,000 costs 68 ns,
+  90 ns in 3.3.0; at 5,000 the two are within 4 %. A program that repeats the very same burst and nothing else lets the
+  processor learn the addresses: 3.3.0 is then faster from 500 coroutines up, by 5 to 40 %.
+
 - **A `CoroutineScheduler` destroys the coroutines it owns when it is destroyed, and abandons them only in the orders
   where it cannot (Huly QB-1246).** In 3.3.0 a scheduler you own directly left its parked coroutines undestroyed. It
   now destroys each spawned coroutine with what it awaits, the queued and the completed ones, as the thread's listener
