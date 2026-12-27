@@ -27,10 +27,11 @@ set(_warning "WARNING: qb logging is enabled")
 set(_failures "")
 
 # run(<case> <dir>): start the probe in <dir>; sets _rc, _err. GTEST_OUTPUT is unset: a listing writes its report
-# there, relative to <dir>, and the read-only case would fail on that write rather than on the log file.
+# there, relative to <dir>, and the read-only case would fail on that write rather than on the log file. What it writes is
+# read as it is: on Windows CMake would take it for text in the console's code page.
 macro(_qb_probe_in case dir)
     execute_process(COMMAND "${CMAKE_COMMAND}" -E env --unset=GTEST_OUTPUT "${PROBE}" --gtest_list_tests
-                    WORKING_DIRECTORY "${dir}" RESULT_VARIABLE _rc OUTPUT_QUIET ERROR_VARIABLE _err)
+                    WORKING_DIRECTORY "${dir}" RESULT_VARIABLE _rc OUTPUT_QUIET ERROR_VARIABLE _err ENCODING NONE)
     if(NOT _rc EQUAL 0)
         list(APPEND _failures "${case}: the probe exited with ${_rc}:\n${_err}")
     endif()
@@ -58,12 +59,13 @@ if(NOT _err MATCHES "${_warning}")
 endif()
 
 #    The same in a directory whose name no ANSI code page has: naming it threw on Windows, and the warning was cut there
-#    (Huly QB-1393).
-set(_dir "${WORK_DIR}/clé-ключ-鍵")
+#    (Huly QB-1393). The warning names it, in UTF-8.
+set(_name "clé-ключ-鍵")
+set(_dir "${WORK_DIR}/${_name}")
 file(MAKE_DIRECTORY "${_dir}/qb.1.log")
 _qb_probe_in("in a directory of three alphabets" "${_dir}")
-if(NOT _err MATCHES "${_warning}.*every log line is DISCARDED")
-    list(APPEND _failures "in a directory of three alphabets: the warning was not printed whole:\n${_err}")
+if(NOT _err MATCHES "${_warning}.*${_name}' -- every log line is DISCARDED")
+    list(APPEND _failures "in a directory of three alphabets: the warning was not printed whole, or does not name the directory:\n${_err}")
 endif()
 
 # 3. A directory without write permission: the open fails. POSIX only (no mode bits to clear on Windows), and only
