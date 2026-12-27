@@ -1308,6 +1308,11 @@ policy.
   to send, on Windows without the alert. A socket the system refuses to make non-blocking is neither read nor
   written: an io object started on it ends with that error.
 
+- **On Windows, `udp::socket::try_read()` and `read_timeout()` on a blocking socket leave the error of the read as the last
+  error (Huly QB-1414).** It was 0 once the socket was blocking again, and a `try_read()` that found no datagram looked like
+  one that failed. The documentation now says what `try_read()` answers, as in 3.3.0: -1 with a would-block when no
+  datagram is there, 0 for a datagram of no octet.
+
 - **A server can read why its client refused it, and either side why the other ended an established connection (Huly
   QB-1426).** A client that refuses the server's certificate, and a side that finds a TLS error after the handshake,
   now end as a server that refuses its client does: the alert, the sending side shut alone, then the loop closes the

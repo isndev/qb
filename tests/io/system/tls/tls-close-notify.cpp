@@ -7258,36 +7258,41 @@ TEST_F(TlsCloseNotify, ALingeringSessionAskedAtEveryPassEndsAtItsPeersCloseAsThe
     EXPECT_LE(took[1], std::max(10 * took[0], 100)) << "asked, it ended long after the control (" << took[0] << " passes)";
 }
 
-// The same session whose peer is STILL SENDING (the peer the linger exists for, Huly QB-1089): asked at every pass, it
-// reads what the peer sends as the control does, over as many passes of the loop -- measured unfixed: 0.5 to 1.2 MB in
-// 400 ms asked, 584 to 602 MB not.
+// The same session whose peer is STILL SENDING (the peer the linger exists for, Huly QB-1089): asked at every pass or not, each
+// dispatch of it reads its socket, and it takes each record of its peer before the next one leaves. Counted at that socket:
+// how much a peer can send meanwhile is what the system's buffers hold.
 TEST_F(TlsCloseNotify, ALingeringSessionAskedAtEveryPassReadsAPeerStillSending) {
-    std::size_t sent[2] = {0, 0};
     for (const bool asked : {false, true}) {
         SCOPED_TRACE(asked ? "asked at every pass" : "control: not asked");
         RawContext context{RawContext::role::client};
         RawPeer    peer{context, RawContext::role::client};
         ASSERT_NO_FATAL_FAILURE(lingering_session_asked(peer, [](auto &) {}, false, 60s, false));
-        const std::string chunk(std::size_t{16} << 10, 'u');
-        for (int pass = 0; pass < 1000 && state.destroyed == 0; ++pass) {
-            if (asked)
-                for (auto &[id, session] : server->sessions())
-                    session->ready_to_write();
-            qb::io::async::run(EVRUN_NOWAIT);
-            for (int i = 0; i < 8; ++i) {
-                ERR_clear_error();
-                const int n = SSL_write(peer.ssl, chunk.data(), static_cast<int>(chunk.size()));
-                if (n <= 0)
-                    break;
-                sent[asked] += static_cast<std::size_t>(n);
-            }
+        auto &session = *server->sessions().begin()->second;
+        ASSERT_NO_FATAL_FAILURE(inject_once::watch(session.transport()));
+        BIO *const        taken   = SSL_get_rbio(session.transport().ssl_handle());
+        BIO *const        given   = SSL_get_wbio(peer.ssl);
+        const auto        before  = BIO_number_written(given); // read already: the session has answered it
+        const auto        give_up = steady::now() + kHangBound;
+        const std::string record(1024, 'u');
+        for (int sent = 0; sent < 100; ++sent) {
+            SCOPED_TRACE("record " + std::to_string(sent));
+            ERR_clear_error();
+            ASSERT_EQ(SSL_write(peer.ssl, record.data(), static_cast<int>(record.size())), static_cast<int>(record.size()));
+            do {
+                ASSERT_LT(steady::now(), give_up) << "the session does not read its peer";
+                const auto reads = inject_once::seen.reads;
+                if (asked)
+                    session.ready_to_write();
+                const bool dispatched = events_in(1) != 0;
+                ASSERT_EQ(state.destroyed, 0) << "the session ended before its bound with its peer still sending";
+                if (dispatched) {
+                    ASSERT_GT(inject_once::seen.reads, reads) << "a dispatch of the session read nothing of its peer";
+                }
+            } while (BIO_number_read(taken) != BIO_number_written(given) - before);
         }
-        std::cout << "[ LINGER   ] bound 60 s, the peer still sending for 1000 passes, " << (asked ? "asked at every pass" : "not asked")
-                  << ": the peer sent " << sent[asked] << " octets\n";
-        EXPECT_EQ(state.destroyed, 0) << "the session ended before its bound with its peer still sending";
+        inject_once::watched = false; // its socket goes with the server
         server.reset();
     }
-    EXPECT_GE(sent[1], sent[0] / 10) << "asked at every pass, the session read a tenth of what the control read";
 }
 
 // Huly QB-1284: a STARTTLS negotiation that fails hands a typed

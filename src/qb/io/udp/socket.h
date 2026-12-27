@@ -230,9 +230,8 @@ public:
      * @param dest Pointer to the buffer for received data.
      * @param len Maximum number of bytes to read.
      * @param peer Output parameter for the sender's endpoint if data is successfully read.
-     * @return Number of bytes read if data was available immediately.
-     *         Returns 0 if no data was available (and socket is non-blocking, would otherwise block).
-     *         Returns a negative value on error.
+     * @return Number of bytes read, 0 for a datagram of no octet; -1 when no datagram is there, the last error a
+     *         would-block (`qb::io::socket::not_recv_error(qb::io::socket::get_last_errno())`), and on any other error.
      * @details Sets the socket to non-blocking, attempts a read, then restores its original blocking state; -1, nothing
      *          read, when the system refuses to make it so.
      */

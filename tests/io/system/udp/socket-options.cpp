@@ -220,11 +220,37 @@ TEST(UDPSocket, TryReadAndTimeoutRestoreBlockingMode) {
     char             buffer[16] = {};
     qb::io::endpoint peer;
 
-    EXPECT_LE(socket.try_read(buffer, sizeof(buffer), peer), 0);
+    EXPECT_EQ(socket.try_read(buffer, sizeof(buffer), peer), -1);
     EXPECT_EQ(socket.test_nonblocking(), 0);
 
     EXPECT_EQ(socket.read_timeout(buffer, sizeof(buffer), peer, 1ms), -ETIMEDOUT);
+    EXPECT_EQ(qb::io::socket::get_last_errno(), ETIMEDOUT) << "the error of the wait, on a socket that is blocking again";
     EXPECT_EQ(socket.test_nonblocking(), 0);
+}
+
+// Nothing there is -1 with a would-block, whatever the socket's mode; 0 is a datagram of no octet, whose sender is told (Huly
+// QB-1414).
+TEST(UDPSocket, TryReadTellsNothingThereFromAnEmptyDatagram) {
+    for (const bool nonblocking : {false, true}) {
+        SCOPED_TRACE(nonblocking ? "a non-blocking socket" : "a blocking socket");
+        qb::io::udp::socket socket, sender;
+        ASSERT_EQ(socket.bind_v4(0, "127.0.0.1"), 0);
+        ASSERT_EQ(sender.bind_v4(0, "127.0.0.1"), 0);
+        ASSERT_EQ(socket.set_nonblocking(nonblocking), 0);
+
+        char             buffer[16] = {};
+        qb::io::endpoint peer;
+        qb::io::socket::set_last_errno(0);
+        EXPECT_EQ(socket.try_read(buffer, sizeof(buffer), peer), -1);
+        EXPECT_TRUE(qb::io::socket::not_recv_error(qb::io::socket::get_last_errno())) << "the error is " << qb::io::socket::get_last_errno();
+        EXPECT_FALSE(peer);
+
+        ASSERT_EQ(sender.write("", 0, socket.local_endpoint()), 0);
+        ASSERT_EQ(qb::io::socket::handle_read_ready(socket.native_handle(), 5s), 1) << "the datagram is not there: the case proves nothing";
+        EXPECT_EQ(socket.try_read(buffer, sizeof(buffer), peer), 0);
+        EXPECT_EQ(peer.to_string(), sender.local_endpoint().to_string());
+        EXPECT_EQ(socket.test_nonblocking(), nonblocking ? 1 : 0);
+    }
 }
 
 // Where the system refuses to make the socket non-blocking, neither reads: the read could wait (Huly QB-1414). The datagram
