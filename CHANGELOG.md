@@ -1198,6 +1198,13 @@ policy.
   logged, the session ended with `disconnect_reason::handler_error`, and `registerSession()` returns `nullptr`. A
   `start()` that ends the server is safe too: nothing of the server is read after it.
 
+- **The cores of a first engine no longer hold one another at the lock of the event ids (Huly QB-1376).** Each core
+  registers the engine's own events as it is built, under one lock, and waited for it in a loop that did nothing but
+  try to take it. When the thread that had the lock lost its CPU, the others spent whole time slices there. Under
+  ThreadSanitizer they could keep it from giving the lock back, and the program never started. A waiter now reads the
+  lock before it tries again, and yields its CPU after 64 pauses. So does a thread whose log line waits for another
+  thread to allocate the logger's next buffer. 3.3.0 does the same.
+
 - **A STARTTLS negotiator that throws fails its connect (3.4, Huly QB-1353).** An exception from the `advance()` of
   the negotiator given to `starttls_connect()` was logged, and `advance()` was called again at every pass of the loop:
   without a deadline the connect was never answered. The first exception now ends the connect as `fail` does. It is

@@ -28,6 +28,7 @@
  * from the former test-core-improvements.cpp gold-standard suite.
  */
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -386,6 +387,34 @@ TEST(TypeIdIdentity, RegistryRecoversAnIdInsteadOfMintingASecond) {
     }
     EXPECT_EQ(fresh_slot.id, minted);
     EXPECT_STREQ(fresh_slot.name, "qb::test::NeverRegisteredBefore");
+}
+
+// The registry's lock is where every core of a program's first engine waits together. More threads than CPUs ask for one
+// name, over and over: each answer is the same id. With a bare `test_and_set` loop the waiters held the one that had the
+// lock from giving it back, under ThreadSanitizer for good: this case ran into its limit of time (Huly QB-1376).
+TEST(TypeIdIdentity, ManyThreadsAtTheRegistryAtOnceAllGetTheirAnswer) {
+    struct CrowdProbeEvent : qb::Event {};
+    const auto     expected = qb::type_id<CrowdProbeEvent>();
+    constexpr auto turns    = 500;
+    const auto     crowd    = std::max(32u, 2 * std::thread::hardware_concurrency());
+
+    std::atomic<bool>        go{false};
+    std::atomic<unsigned>    wrong{0};
+    std::vector<std::thread> threads;
+    threads.reserve(crowd);
+    for (unsigned i = 0; i < crowd; ++i)
+        threads.emplace_back([&go, &wrong, expected] {
+            qb::detail::type_id_slot slot{}; // never published: the name is registered
+            while (!go.load(std::memory_order_acquire))
+                std::this_thread::yield();
+            for (int turn = 0; turn < turns; ++turn)
+                if (qb::detail::register_type_id(slot, typeid(CrowdProbeEvent).name()) != expected)
+                    wrong.fetch_add(1, std::memory_order_relaxed);
+        });
+    go.store(true, std::memory_order_release);
+    for (auto &thread : threads)
+        thread.join();
+    EXPECT_EQ(wrong.load(), 0u);
 }
 
 // -------------------------------------------------------------------------------------------

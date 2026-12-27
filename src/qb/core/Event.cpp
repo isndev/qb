@@ -51,8 +51,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <thread>
 #include <type_traits>
 #include <qb/core/Event.h>
+#include <qb/system/cpu.h> // spin_loop_pause
 
 #ifndef NDEBUG
 #include <cassert>
@@ -166,8 +168,17 @@ register_type_id(type_id_slot &slot, char const *const name) noexcept {
     // what makes "one id per type" hold across images too -- the magic static only serialises the
     // callers inside ITS image, so without this two images could miss the walk simultaneously and
     // draw two ids for one type, which is the collision this whole registry exists to prevent.
-    while (_type_id_registry_lock.test_and_set(std::memory_order_acquire))
-        ;
+    // Every core of a starting engine is here at once, so a waiter reads the flag before it tries again, and yields after a
+    // short spin: the shape of `qb/io/slab.cpp`'s lock, for the reasons given there (Huly QB-1376).
+    for (unsigned spins = 0; _type_id_registry_lock.test_and_set(std::memory_order_acquire);)
+        while (_type_id_registry_lock.test(std::memory_order_relaxed)) {
+            if (spins < 64) {
+                ++spins;
+                qb::spin_loop_pause();
+            } else {
+                std::this_thread::yield();
+            }
+        }
 
     TypeId result = 0;
     for (type_id_slot *s = _type_id_registry.load(std::memory_order_relaxed); s != nullptr; s = s->next) {
