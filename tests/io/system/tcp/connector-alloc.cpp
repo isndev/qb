@@ -23,13 +23,15 @@
  * what ended it --, and leaves nothing on the loop. 3.3.0 destroyed the connector with the completion never called, a
  * deadline or not, and the coroutine that awaited it never resumed. Alone in its binary: it replaces the global
  * allocation functions.
+ *
+ * No case waits for a span of the connector's: the share of the deadline given to an address that never answers is out at
+ * once here, where the connector asks for it, and what bounds a connect that is lost is a number of the loop's passes.
  */
 
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <functional>
-#include <future>
 #include <iostream>
 #include <memory>
 #include <new>
@@ -44,14 +46,38 @@
 
 #include <gtest/gtest.h>
 
-#include <qb/io/async.h>
-#include <qb/io/async/tcp/connector.h>
-#include <qb/io/protocol/text.h>
-#include <qb/io/tcp/listener.h>
+// The one declaration of `connect_attempt_budget()`, before it is replaced under its name below.
 #include <qb/io/tcp/socket.h>
 #ifdef QB_HAS_SSL
 #include <qb/io/tcp/ssl/socket.h>
 #endif
+
+namespace connector_alloc_test {
+/// The connect just begun on this thread is one that never answers.
+inline constinit thread_local bool never_answers = false;
+} // namespace connector_alloc_test
+
+namespace qb::io::tcp {
+/// The share of its deadline a connector of this file gives an address: the product's, and one that is out at once for an
+/// address that never answers. How long the product's is has its own cases (`connect_attempt_budget()`).
+[[nodiscard]] inline qb::duration
+share_of_the_case(qb::duration const remaining, std::size_t const left) noexcept {
+    return connector_alloc_test::never_answers ? qb::duration{std::chrono::milliseconds{1}} : connect_attempt_budget(remaining, left);
+}
+} // namespace qb::io::tcp
+
+// The connector, a template instantiated in this file, asks for the share by the name it reads here.
+#ifdef QB_IO_ASYNC_TCP_CONNECTOR_H
+#error "qb/io/async/tcp/connector.h was included before the share of an address was replaced: its connector would wait for the real one"
+#endif
+#pragma push_macro("connect_attempt_budget")
+#define connect_attempt_budget share_of_the_case
+#include <qb/io/async/tcp/connector.h>
+#pragma pop_macro("connect_attempt_budget")
+
+#include <qb/io/async.h>
+#include <qb/io/protocol/text.h>
+#include <qb/io/tcp/listener.h>
 
 #include "qb_test_global_allocation.h"
 
@@ -78,6 +104,18 @@ qb::test::global_allocation::admit(std::size_t) noexcept {
 namespace connector_alloc_test {
 
 using qb::io::async::listener;
+
+/// Whether a log line of the code under test is an allocation: `qb::io::cout`, the fallback of a build without a logger,
+/// builds it in memory. Its statement keeps what it throws: a line refused its memory is lost, and nothing else is.
+#if defined(QB_STDOUT_LOGGING) && !defined(QB_WITH_LOGGING)
+inline constexpr bool a_line_is_an_allocation = true;
+#else
+inline constexpr bool a_line_is_an_allocation = false;
+#endif
+
+/// The loop's passes a wait makes before it gives up, each of a tenth of a millisecond at least: only a connect that is lost
+/// makes them all, and a thread that the host stops makes none meanwhile.
+inline constexpr int kMostPasses = 20000;
 
 /// A connect that stays under way, on the descriptor of a listener the case owns: it allocates nothing of its own.
 struct pending_socket {
@@ -198,18 +236,27 @@ TEST(ConnectorAlloc, AStartThatFailsForWantOfMemoryLeavesNothingOfTheConnect) {
     EXPECT_EQ(whole.added, 3u) << "the watcher, the deadline's timer and the attempt's";
     EXPECT_EQ(whole.owners, 2) << "a connect under way holds itself";
     std::cout << "[  COUNT   ] allocations of a run() over three addresses with a deadline: " << whole.allocations << "\n";
-    ASSERT_GE(whole.allocations, 3) << "each of the three is an allocation: fewer, and a failure between two timers is not met";
+    int thrown = 0;
     for (int failing = 0; failing < whole.allocations; ++failing) {
         SCOPED_TRACE("allocation " + std::to_string(failing));
         const outcome seen = run_with_a_failing_allocation(failing);
         ASSERT_TRUE(seen.listening);
+        ASSERT_GT(seen.allocations, failing) << "the allocation to refuse was not asked for";
+        EXPECT_EQ(seen.completions, 0);
+        if (a_line_is_an_allocation && !seen.threw) { // a line's: the connect is under way as if it had been written
+            EXPECT_EQ(seen.added, whole.added);
+            EXPECT_EQ(seen.added_later, whole.added_later);
+            EXPECT_EQ(seen.owners, whole.owners);
+            continue;
+        }
+        ++thrown;
         EXPECT_TRUE(seen.threw);
         EXPECT_EQ(seen.allocations, failing + 1) << "nothing is allocated after the one that failed";
         EXPECT_EQ(seen.added, 0u);
         EXPECT_EQ(seen.added_later, 0u);
-        EXPECT_EQ(seen.completions, 0);
         EXPECT_EQ(seen.owners, 1) << "the program's";
     }
+    EXPECT_GE(thrown, 3) << "each of the three is an allocation: fewer, and a failure between two timers is not met";
 }
 
 TEST(ClientAlloc, AClientThatCannotMakeItsProtocolIsNotMade) {
@@ -264,7 +311,7 @@ using qb::io::endpoint;
 ///   'l'  refused late: the connect is under way, and its error is read by the loop -- ECONNREFUSED;
 ///   'L'  the same, the registration the connect before it gave back taken by a rival: this one's is a new one;
 ///   'n'  refused at once;
-///   's'  silent: the connect is under way until its share of the deadline is out;
+///   's'  silent: the connect is under way until its share of the deadline is out, which it is at once (`never_answers`);
 ///   't'  the step throws, as one of a program's own socket type may;
 ///   'c'  the connect reaches its listener.
 inline constinit thread_local std::string_view plan;
@@ -304,7 +351,7 @@ public:
         ++step;
         _asked  = true;
         _late   = answer == 'l' || answer == 'L';
-        _silent = answer == 's';
+        _silent = never_answers = (answer == 's');
         if (answer == 't')
             throw std::runtime_error("a connect step that throws");
         if (answer == 'n') {
@@ -471,14 +518,13 @@ on_the_loop(std::string_view const answers, int const failing, bool const lastin
                 rivals.push_back(start(untold, std::vector<endpoint>{server}));
                 theirs += listener::current.size() - held;
             };
-            started connect  = start(seen.answer, std::vector<endpoint>(answers.size(), server));
-            seen.under_way   = seen.answer.completions == 0 && listener::current.size() > before;
-            made             = 0;
-            fail_at          = failing;
-            lasts            = lasting;
-            armed            = true;
-            const auto until = std::chrono::steady_clock::now() + 6s;
-            for (int idle = 0; seen.answer.completions == 0 && idle < 8 && std::chrono::steady_clock::now() < until;) {
+            started connect = start(seen.answer, std::vector<endpoint>(answers.size(), server));
+            seen.under_way  = seen.answer.completions == 0 && listener::current.size() > before;
+            made            = 0;
+            fail_at         = failing;
+            lasts           = lasting;
+            armed           = true;
+            for (int pass = 0, idle = 0; seen.answer.completions == 0 && idle < 8 && pass < kMostPasses; ++pass) {
                 try {
                     qb::io::async::run(EVRUN_NOWAIT);
                 } catch (...) {
@@ -509,26 +555,17 @@ template <typename Start>
 void
 each_refused_allocation_is_told_once(char const *what, std::string_view const answers, Start const start) {
     SCOPED_TRACE(std::string(what) + ", the addresses " + std::string(answers));
-    constexpr int most = 6; // refused in turn; the runs are each on a thread of their own, together: a share takes two seconds
-    const auto    run  = [&](int const failing, bool const lasting) {
-        return std::async(std::launch::async, [=] { return on_the_loop(answers, failing, lasting, start); });
-    };
-    auto                                   unrefused = run(-1, false);
-    std::vector<std::future<loop_outcome>> refused;
-    for (const bool lasting : {false, true})
-        for (int failing = 0; failing < most; ++failing)
-            refused.push_back(run(failing, lasting));
-    const loop_outcome whole = unrefused.get();
+    const loop_outcome whole = on_the_loop(answers, -1, false, start);
     ASSERT_TRUE(whole.under_way) << "the connect ended in run(): the loop has nothing to tell";
     ASSERT_EQ(whole.answer.completions, 1);
     ASSERT_EQ(whole.answer.typed, std::error_code(ECONNREFUSED, std::system_category())) << whole.answer.typed.message();
-    ASSERT_LE(whole.allocations, most) << "an allocation is not refused in its turn";
     int own = 0, memory = 0;
     for (const bool lasting : {false, true}) {
         for (int failing = 0; failing < whole.allocations; ++failing) {
             SCOPED_TRACE("allocation " + std::to_string(failing) + (lasting ? " and every one after it" : ""));
-            const loop_outcome seen = refused[static_cast<std::size_t>(failing + (lasting ? most : 0))].get();
+            const loop_outcome seen = on_the_loop(answers, failing, lasting, start);
             ASSERT_TRUE(seen.under_way);
+            ASSERT_GT(seen.allocations, failing) << "the allocation to refuse was not asked for";
             EXPECT_EQ(seen.answer.completions, 1) << "the program is told once that its connect failed";
             EXPECT_FALSE(seen.answer.open);
             EXPECT_FALSE(seen.escaped);
@@ -581,7 +618,7 @@ each_way_of_the_loop_is_told_once(std::string const &kind) {
     for (int const deadline : {60, 0})
         for (std::string_view const answers : {"l", "ln", "lL", "lLn", "lLL"})
             each_form_is_told_once<Socket>(kind + (deadline ? ", a deadline" : ", no deadline"), answers, deadline);
-    each_form_is_told_once<Socket>(kind + ", a share of the deadline", "sL", 4); // two seconds each
+    each_form_is_told_once<Socket>(kind + ", a share of the deadline", "sL", 60);
 }
 
 } // namespace connector_alloc_test
@@ -639,41 +676,91 @@ TEST(ConnectorAlloc, AStarttlsConnectsFailureTheLoopMeetsIsToldWhicheverAllocati
     });
 }
 
+namespace connector_alloc_test {
+
+/// A name longer than what a string holds in itself: a copy of it is an allocation.
+inline constexpr char kLongName[] = "a-name-no-short-string-holds.example.org";
+
+/// What a STARTTLS connect does from the loop's first pass on, its `failing`-th allocation refused: the TCP connect completes,
+/// the upgrade is agreed, and the server never answers the handshake.
+struct upgrade_outcome {
+    int  asked       = 0; ///< how often the negotiator was asked
+    int  allocations = 0;
+    told answer;
+};
+
+upgrade_outcome
+upgrade_with_a_failing_allocation(int const failing) {
+    upgrade_outcome seen;
+    std::thread     worker([&seen, failing] { // a thread of its own: its pools are empty, the same allocations each time
+        qb::io::async::init();
+        {
+            qb::io::tcp::listener silent;
+            ASSERT_EQ(silent.listen_v4(0, "127.0.0.1"), 0);
+            upgrade_at_once::asked = 0;
+            plan                   = "c";
+            step                   = 0;
+            (void) by_callback<planned_tls, tell_the_error<planned_tls>, upgrade_at_once>(
+                {&seen.answer}, {endpoint().as_in("127.0.0.1", silent.local_endpoint().port())}, kLongName, 60.);
+            made    = 0;
+            fail_at = failing;
+            lasts   = false;
+            armed   = true;
+            for (int pass = 0; pass < kMostPasses && upgrade_at_once::asked == 0; ++pass) {
+                qb::io::async::run(EVRUN_NOWAIT);
+                std::this_thread::sleep_for(100us);
+            }
+            for (int pass = 0; pass < 16; ++pass) // asked again at each, if the connect was left where it was
+                qb::io::async::run(EVRUN_NOWAIT);
+            armed            = false;
+            seen.allocations = made;
+            seen.asked       = upgrade_at_once::asked;
+            listener::current.clear();
+        }
+    });
+    worker.join();
+    return seen;
+}
+
+} // namespace connector_alloc_test
+
 // The upgrade of a STARTTLS connect is agreed once, and what its TLS set-up is refused is told: 3.3.0 copied the host's name
 // before the set-up, and a copy refused left the connect where it was, its negotiator asked again at each pass.
 TEST(ConnectorAlloc, AStarttlsUpgradeIsAgreedOnceWhicheverAllocationIsRefused) {
 #if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
     GTEST_SKIP() << "MSVC's debug standard library allocates in functions it declares noexcept";
 #endif
-    std::thread worker([] {
-        qb::io::async::init();
-        for (int failing = -1; failing < 2; ++failing) {
-            SCOPED_TRACE("allocation " + std::to_string(failing));
-            qb::io::tcp::listener silent; // completes the TCP connect and never answers the handshake
-            ASSERT_EQ(silent.listen_v4(0, "127.0.0.1"), 0);
-            upgrade_at_once::asked = 0;
-            plan                   = "c";
-            step                   = 0;
-            told at;
-            (void) by_callback<planned_tls, tell_the_error<planned_tls>, upgrade_at_once>(
-                {&at}, {endpoint().as_in("127.0.0.1", silent.local_endpoint().port())}, "a-name-no-short-string-holds.example.org", 60.);
-            made    = 0;
-            fail_at = failing;
-            lasts   = false;
-            armed   = true;
-            for (int pass = 0; pass < 200 && upgrade_at_once::asked < 2; ++pass) {
-                qb::io::async::run(EVRUN_NOWAIT);
-                std::this_thread::sleep_for(100us);
-            }
-            armed              = false;
-            const bool refused = failing >= 0 && made > failing;
-            EXPECT_EQ(upgrade_at_once::asked, 1);
-            EXPECT_EQ(at.completions, refused ? 1 : 0) << "the server never answers: a connect ends here by its set-up alone";
-            EXPECT_EQ(static_cast<bool>(at.typed), refused) << "its record says why";
-            listener::current.clear();
-        }
-    });
-    worker.join();
+    const upgrade_outcome whole = upgrade_with_a_failing_allocation(-1);
+    ASSERT_EQ(whole.asked, 1);
+    ASSERT_EQ(whole.answer.completions, 0) << "the server never answers: a connect ends here by its set-up alone";
+    std::cout << "[  COUNT   ] allocations of a STARTTLS upgrade: " << whole.allocations << "\n";
+    for (int failing = 0; failing < whole.allocations; ++failing) {
+        SCOPED_TRACE("allocation " + std::to_string(failing));
+        const upgrade_outcome seen = upgrade_with_a_failing_allocation(failing);
+        ASSERT_GT(seen.allocations, failing) << "the allocation to refuse was not asked for";
+        EXPECT_EQ(seen.asked, 1);
+        if (a_line_is_an_allocation && seen.answer.completions == 0) // a line's: the handshake is under way
+            continue;
+        EXPECT_EQ(seen.answer.completions, 1);
+        EXPECT_FALSE(seen.answer.open);
+        EXPECT_TRUE(seen.answer.typed) << "its record says why";
+    }
+}
+
+/**
+ * @test The name a STARTTLS connect gives out is the caller's: it is whole after the connector is gone.
+ * @brief `starttls_host()` answers by value, as in 3.3.0 (Huly QB-1392). The connector reads its own for the upgrade.
+ */
+TEST(ConnectorAlloc, TheNameAStarttlsConnectGivesOutOutlivesItsConnector) {
+    told untold;
+    auto op = std::make_shared<qb::io::async::tcp::connector<planned_tls, tell_the_error<planned_tls>, upgrade_at_once>>(
+        tell_the_error<planned_tls>{&untold}, std::vector<endpoint>{}, std::string(kLongName), 60.);
+    auto const               &name  = op->starttls_host();
+    std::weak_ptr<void> const alive = op;
+    op.reset();
+    ASSERT_TRUE(alive.expired());
+    [[maybe_unused]] const std::vector<std::string> since(16, std::string(sizeof kLongName - 1, 'x')); // where it was
+    EXPECT_EQ(name, kLongName);
 }
 #endif
 

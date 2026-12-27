@@ -213,7 +213,8 @@ concept StarttlsNegotiator = requires(N n, qb::io::tcp::socket &s, int revents) 
  *       (e.g. deadline) already completed. Returning early *without* unregistering
  *       caused invalid-fd regressions on kqueue/epoll.
  *
- * @tparam Socket_ The socket class type to use for the connection
+ * @tparam Socket_ The socket class type to use for the connection. One of the program's own does not throw from
+ *                 `connected()` or `handshake_status()`: that would end the program, as in 3.3.0. Its `n_connect()` may.
  * @tparam Func_ The callback function type that will be called on connection completion
  */
 /**
@@ -956,10 +957,9 @@ public:
     //     -> on "fail": abort.
     // =========================================================================
 
-    /// SNI / verification hostname for the TLS upgrade (the remote URI host, or the endpoint list's name): the
-    /// connector's own, not a copy, which the upgrade would be refused where memory is short (Huly QB-1392).
-    std::string const &
-    starttls_host() const noexcept {
+    /// SNI / verification hostname for the TLS upgrade (the remote URI host, or the endpoint list's name).
+    std::string
+    starttls_host() const {
         return host_;
     }
 
@@ -1041,7 +1041,8 @@ public:
                     finish_starttls(event, false);
                     return;
                 case starttls_action::upgrade:
-                    if (socket_.init_client(starttls_host()) != 0) {
+                    // The connector's own name: a copy could be refused its memory (Huly QB-1392).
+                    if (socket_.init_client(host_) != 0) {
                         failed_with_the_last_error(ECONNABORTED); // the refused setup's marker (its record says why)
                         finish_starttls(event, false);
                         return;
