@@ -32,6 +32,7 @@
  * so it carries the already-encoded `xn--` label through verbatim rather than transcoding it).
  */
 
+#include <algorithm>
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
@@ -723,6 +724,40 @@ TEST_P(UriNormalize, ResolvesDotSegmentsAndSlashes) {
     std::string path = c.input;
     EXPECT_TRUE(uri::normalize_path(path)) << c.input;
     EXPECT_EQ(path, c.expected) << "normalize_path(\"" << c.input << "\")";
+}
+
+// What normalize_path() answers, said another way: the segments are listed, then "." and ".." resolved in the list, then the
+// list joined. Every path of up to seven octets of the alphabet that matters is asked of both.
+TEST(UriParse, EveryShortPathIsNormalizedAsItsListOfSegments) {
+    const auto by_the_list = [](std::string_view path) -> std::string {
+        if (path.empty() || path == ".")
+            return "/";
+        const bool                    is_absolute = path.front() == '/' || path.front() == '\\';
+        std::vector<std::string_view> kept;
+        while (!path.empty()) {
+            const std::size_t      end     = std::min(path.find_first_of("/\\"), path.size());
+            const std::string_view segment = path.substr(0, end);
+            path.remove_prefix(std::min(end + 1, path.size()));
+            if (segment == ".." && !kept.empty() && kept.back() != "..")
+                kept.pop_back();
+            else if (!segment.empty() && segment != "." && !(segment == ".." && is_absolute))
+                kept.push_back(segment);
+        }
+        std::string joined = is_absolute ? "/" : "";
+        for (std::size_t i = 0; i < kept.size(); ++i)
+            joined.append(i > 0 ? "/" : "").append(kept[i]);
+        return joined;
+    };
+    std::size_t paths = 0;
+    uri_parse_test::for_every_text("/\\.ab", 7, [&](std::string_view text) {
+        if (::testing::Test::HasFatalFailure())
+            return; // one path is enough to read
+        std::string path(text);
+        ASSERT_TRUE(uri::normalize_path(path));
+        ASSERT_EQ(path, by_the_list(text)) << "normalize_path(\"" << text << "\")";
+        ++paths;
+    });
+    EXPECT_EQ(paths, 97656u) << "5^0 + 5^1 + ... + 5^7";
 }
 
 INSTANTIATE_TEST_SUITE_P(DotSegments, UriNormalize,

@@ -1633,93 +1633,54 @@ uri::is_valid_host(std::string_view host) noexcept {
     return true;
 }
 
-// Improved path normalization. A backslash separates segments as a forward slash does, and is read where it stands: the
-// path is written once, with its result, so a result that cannot be allocated leaves it as it was (Huly QB-1248).
+// A backslash separates segments as a forward slash does. The path is read once and its result written once, in room taken
+// once -- a result is never longer than its path -- so a result that cannot be allocated leaves the path as it was (Huly
+// QB-1248). A ".." goes up in the result itself, down to `bottom`: the root of an absolute path, or the ".." segments that
+// a relative one starts with. The octets are tested one by one: a segment is a few octets long, less than what the
+// library's search costs to start, for each of the two separators (Huly QB-1453).
 bool
 uri::normalize_path(std::string &path) noexcept try {
-    if (path.empty()) {
+    if (path.empty() || path == ".") {
         path = "/";
         return true;
     }
 
-    // Optimize for simple cases
-    if (path == "/" || path == "\\" || path == ".") {
-        path = "/";
-        return true;
-    }
+    const auto separates = [](char const c) noexcept {
+        return c == '/' || c == '\\';
+    };
 
-    // Handle relative vs absolute paths
-    bool is_absolute = path[0] == '/' || path[0] == '\\';
-
-    // Split the path into segments, at a forward slash or a backslash. The next of each is searched alone, by the
-    // library's search for one octet, and searched again only once it is passed: the path is read once for each. The
-    // library's search for the next of the two (find_first_of) is prepared again for each segment, a few octets long --
-    // a table of 256 octets cleared or a vector routine called by MSVC's -- and libstdc++'s tests the pair octet by
-    // octet, twice the instructions of v3.3.0 on segments of 400 octets (Huly QB-1453). A segment is built in its place
-    // in the vector: built apart, it is moved there, a call of std::string's move constructor under g++-14, whose
-    // inlining budget for this unit is spent before it gets here.
-    std::vector<std::string> segments;
-    size_t                   start     = is_absolute ? 1 : 0;
-    size_t                   slash     = path.find('/', start);
-    size_t                   backslash = path.find('\\', start);
-
-    for (size_t pos; (pos = std::min(slash, backslash)) != std::string::npos; start = pos + 1) {
-        if (pos > start) {
-            segments.emplace_back(path, start, pos - start);
-        }
-        if (pos == slash)
-            slash = path.find('/', pos + 1);
-        else
-            backslash = path.find('\\', pos + 1);
-    }
-
-    // Add the last segment if it exists
-    if (start < path.size()) {
-        segments.emplace_back(path, start);
-    }
-
-    // Process "." and ".." segments. No more are kept than were read, and room for all of them is taken once: a vector
-    // that grows moves every string it holds, at each step.
-    std::vector<std::string> normalized;
-    normalized.reserve(segments.size());
-    for (const auto &segment : segments) {
-        if (segment == ".") {
-            // Skip current directory
-        } else if (segment == "..") {
-            if (!normalized.empty() && normalized.back() != "..") {
-                normalized.pop_back(); // Go up one directory
-            } else if (!is_absolute) {
-                normalized.push_back(".."); // For relative paths, keep .. segments
-            }
-            // For absolute paths, ignore .. at root
-        } else {
-            normalized.push_back(segment);
-        }
-    }
-
-    // Rebuild the path
+    const bool  is_absolute = separates(path.front());
     std::string result;
+    result.reserve(path.size());
+    if (is_absolute)
+        result.push_back('/');
+    std::size_t bottom = result.size();
 
-    if (is_absolute) {
-        result = "/";
-    }
-
-    for (std::size_t i = 0; i < normalized.size(); ++i) {
-        result += normalized[i];
-        if (i < normalized.size() - 1) {
-            result += "/";
+    for (std::size_t start = 0, end = 0; start < path.size(); start = end + 1) {
+        for (end = start; end < path.size() && !separates(path[end]);)
+            ++end;
+        const std::string_view segment(path.data() + start, end - start);
+        if (segment.empty() || segment == ".")
+            continue;
+        const bool up = segment == "..";
+        if (up && result.size() > bottom) {
+            const std::size_t last = result.rfind('/');
+            result.resize(last == std::string::npos || last < bottom ? bottom : last);
+            continue;
         }
-    }
-
-    // Handle empty paths after normalization
-    if (result.empty() && is_absolute) {
-        result = "/";
+        if (up && is_absolute)
+            continue; // the root has no parent
+        if (!result.empty() && result.back() != '/')
+            result.push_back('/');
+        result.append(segment);
+        if (up)
+            bottom = result.size();
     }
 
     path = std::move(result);
     return true;
 } catch (...) {
-    return false; // the result could not be allocated: the path is as it was (Huly QB-1248)
+    return false; // the result could not be allocated: the path is as it was
 }
 
 // What a read or a parse that cannot allocate leaves (Huly QB-1248): a default-constructed uri that is not valid. The

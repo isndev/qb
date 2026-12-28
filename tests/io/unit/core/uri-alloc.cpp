@@ -465,5 +465,5 @@ TEST_F(UriAlloc, NormalizePathLeavesThePathAsItWasWhenItsResultCannotBeAllocated
         EXPECT_EQ(path, input);
     }
     EXPECT_LT(failing, max_allocations) << "no control";
-    EXPECT_GE(failing, 3) << "the segments, their copies past the small buffer, the result";
+    EXPECT_EQ(failing, 1) << "the result alone is allocated, once";
 }
