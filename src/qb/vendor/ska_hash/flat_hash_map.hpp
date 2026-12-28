@@ -1221,11 +1221,14 @@ private:
         end->distance_from_desired = Entry::special_end_value;
         return to;
     }
-    // For an insertion: twice the slots, 4 at least, and as many as one value more needs under the factor.
+    // For an insertion: twice the slots, 4 at least, and as many as one value more needs under the factor. The greatest of
+    // the three is taken two by two: given a list of them, Microsoft's library calls a function that reads them back from
+    // the stack, two at once, just after they were written one by one (6.6 ns against 1.4, cl 19.51, Huly QB-1454).
     slots_taken
     larger_slots() {
-        size_t     num_buckets = std::max({size_t(4), 2 * bucket_count(), detailv3::slots_needed<true>(num_elements, _max_load_factor)});
-        const auto size_index  = detailv3::size_with_room(hash_policy, num_buckets, num_elements + 1, _max_load_factor);
+        const size_t needed      = detailv3::slots_needed<true>(num_elements, _max_load_factor);
+        size_t       num_buckets = std::max(std::max(size_t(4), 2 * bucket_count()), needed);
+        const auto   size_index  = detailv3::size_with_room(hash_policy, num_buckets, num_elements + 1, _max_load_factor);
         return new_slots(num_buckets, size_index);
     }
     // ... and the table's values moved to them, its own slots freed. What stops that half-way -- an allocation refused to
