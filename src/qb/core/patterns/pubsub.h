@@ -22,6 +22,7 @@
 #define QB_CORE_PATTERNS_PUBSUB_H
 
 #include <cstddef>
+#include <span>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -49,6 +50,8 @@ namespace detail {
  *          unsubscribes or publishes. It reads one number, `_plain`, and asks nothing else: a list that must be looked
  *          at first -- pruned, once every `kPublishesAPrune`, or walked with a test a slot, one being empty -- makes
  *          itself known through that number, and so does a walk under way to what changes the list.
+ *          `publish_in_runs()` is that publication for a callback that walks the ids itself, and `publish()` is written
+ *          on it.
  */
 template <typename Id>
 class subscriber_list {
@@ -92,14 +95,15 @@ private:
         _plain = kReplaced;
     }
 
-    // `publish()` when `_plain` says more than a count: the publication that prunes, those over an empty slot, and one
-    // inside another. The last prunes nothing and packs nothing: the outermost, which put its count aside, knows nothing
-    // of an empty slot, and `remove()` leaves none to it. Both functions by value: `publish()` keeps its own in registers.
+    // `publish_in_runs()` when `_plain` says more than a count: the publication that prunes, those over an empty slot,
+    // and one inside another: each id is a run of its own. The last prunes nothing and packs nothing: the outermost,
+    // which put its count aside, knows nothing of an empty slot, and `remove()` leaves none to it. Both functions by
+    // value: `publish_in_runs()` keeps its own in registers.
     template <typename F, typename Alive>
     QB_NOINLINE void
     publish_apart(F f, Alive alive) {
         auto const visit = [&f](Id const &id, no_value const &) {
-            f(id);
+            f(&id, &id + 1);
         };
         if (_plain == 0) // the one it is inside of walks the same table
             return _ids.for_each(visit);
@@ -181,11 +185,28 @@ public:
     template <typename F, typename Alive>
     void
     publish(F f, Alive alive) {
+        publish_in_runs(
+            [&f](Id const *id, Id const *const last) {
+                for (; id != last; ++id)
+                    f(*id);
+            },
+            Alive(alive));
+    }
+    /// `publish()` for a callback that walks the ids itself, its loop and what it does to each id being then one
+    /// function, whichever publication this is: `f(first, last)` is handed the subscribers the list holds now in runs
+    /// `[first, last)`, each in the order they subscribed and the runs in that order -- all of them in one run unless
+    /// the list must be looked at first, then one a run. A run is read where the walked table keeps its ids, an array
+    /// that stays where it is whatever `f` changes of the list. Its two ends and not a `std::span`: a call passes two
+    /// pointers in registers, a span in memory where the ABI is the Windows x64 one. @p f throws nothing.
+    template <typename F, typename Alive>
+    void
+    publish_in_runs(F f, Alive alive) {
         std::ptrdiff_t const plain = _plain - 1;
         if (plain <= 0) [[unlikely]]
             return publish_apart(F(f), Alive(alive));
-        _plain = 0;
-        _ids.for_each_packed([f](Id const &id, no_value const &) { f(id); });
+        _plain                        = 0;
+        std::span<Id const> const ids = _ids.packed_keys();
+        f(ids.data(), ids.data() + ids.size());
         _plain = plain;
     }
     /// Removes @p who, the others keeping their order. False when @p who is not in the list.
@@ -335,14 +356,24 @@ public:
         // for bookkeeping. `_subscribers` only ever GROWS in `subscribe()`, so that is where the
         // bound belongs, and that is where it now is.
         //
-        // The rare sweep of `subscriber_list::publish()` is the belt-and-braces for the one case
+        // The rare sweep of `subscriber_list::publish_in_runs()` is the belt-and-braces for the one case
         // `subscribe()` cannot cover: every subscriber dies and no new one ever arrives, so nothing
         // calls `subscribe()` again. At one sweep per 1,024 publications, its amortized cost is under a
         // thousandth of a hash lookup per subscriber per publish — unmeasurable — while still
         // guaranteeing the list converges to the live set. Pinned by
         // `PubSubDeadSubscribers.KilledSubscribersAreNeitherCountedNorPublishedTo`.
-        _subscribers.publish([&](qb::ActorId const s) { this->template push<Topic>(s, args...); },
-                             [this](qb::ActorId const s) noexcept { return this->is_actor_alive_or_activating(s); });
+        //
+        // The callback is handed a run of ids, not one of them: the loop over the subscribers and the push are one
+        // function, which a plain publication calls once, and nothing else pushes a `Topic` from here. MSVC 19.51
+        // puts a function of the push's size in its caller only where that caller is the one place it is called from:
+        // a callback for one id, which the list calls from two places, was a call a subscriber, and so was the push
+        // itself under a loop written here beside that callback, being called from both (Huly QB-1455).
+        _subscribers.publish_in_runs(
+            [&](qb::ActorId const *s, qb::ActorId const *const last) {
+                for (; s != last; ++s)
+                    this->template push<Topic>(*s, args...);
+            },
+            [this](qb::ActorId const s) noexcept { return this->is_actor_alive_or_activating(s); });
     }
 };
 

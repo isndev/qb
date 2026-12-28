@@ -728,6 +728,76 @@ TEST(SubscriberList, TheDeadAreReclaimedByTheSamePublicationWhateverWasUnsubscri
     }
 }
 
+// A publication for a callback that walks the ids itself (Huly QB-1455) hands them to it in runs, each in the order they
+// subscribed: all of them in one run while the list needs no look, and the same ids in the same order when it does --
+// inside another publication, over an empty slot. A run is read where the list kept it when the publication began,
+// whatever the callback changes first: here it subscribes as many again, which grows the list elsewhere, and
+// unsubscribes the older half.
+TEST(SubscriberList, APublicationHandsTheIdsInRunsThatStayWhatTheyWereWhateverTheCallbackChanges) {
+    using Runs = std::vector<std::vector<std::uint64_t>>;
+    const std::set<std::uint64_t> none;
+    auto const                    numbers = [](std::uint64_t first, std::uint64_t const last) {
+        std::vector<std::uint64_t> ids;
+        for (; first <= last; ++first)
+            ids.push_back(first);
+        return ids;
+    };
+    auto const all = [](Runs const &runs) {
+        std::vector<std::uint64_t> ids;
+        for (auto const &run : runs)
+            ids.insert(ids.end(), run.begin(), run.end());
+        return ids;
+    };
+    auto const into = [](Runs &runs) {
+        return [&runs](CountedId const *id, CountedId const *const last) {
+            auto &run = runs.emplace_back();
+            for (; id != last; ++id)
+                run.push_back(id->value);
+        };
+    };
+
+    List list;
+    for (std::uint64_t i = 1; i <= 64; ++i)
+        ASSERT_TRUE(list.add(CountedId{i}, Alive{&none}));
+
+    Runs runs;
+    list.publish_in_runs(into(runs), Alive{&none});
+    ASSERT_EQ(runs.size(), 1u) << "a list that needs no look: every id in one run";
+    EXPECT_EQ(runs.front(), numbers(1, 64));
+
+    runs.clear();
+    list.publish_in_runs(
+        [&](CountedId const *const first, CountedId const *const last) {
+            for (std::uint64_t i = 65; i <= 128; ++i)
+                EXPECT_TRUE(list.add(CountedId{i}, Alive{&none}));
+            for (std::uint64_t i = 1; i <= 32; ++i)
+                EXPECT_TRUE(list.remove(CountedId{i}));
+            into(runs)(first, last);
+        },
+        Alive{&none});
+    ASSERT_EQ(runs.size(), 1u);
+    EXPECT_EQ(runs.front(), numbers(1, 64)) << "the ids the list held when the publication began";
+
+    runs.clear();
+    Runs inside;
+    list.publish_in_runs(
+        [&](CountedId const *const first, CountedId const *const last) {
+            list.publish_in_runs(into(inside), Alive{&none});
+            into(runs)(first, last);
+        },
+        Alive{&none});
+    ASSERT_EQ(runs.size(), 1u) << "what the last one changed is this one's";
+    EXPECT_EQ(runs.front(), numbers(33, 128));
+    EXPECT_EQ(all(inside), numbers(33, 128)) << "a publication inside another";
+
+    ASSERT_TRUE(list.remove(CountedId{50}));
+    auto left = numbers(33, 128);
+    left.erase(std::find(left.begin(), left.end(), std::uint64_t{50}));
+    runs.clear();
+    list.publish_in_runs(into(runs), Alive{&none});
+    EXPECT_EQ(all(runs), left) << "over an empty slot";
+}
+
 // A publication reaches what the list held when it began, once each, in the order they subscribed, whatever its callback
 // does -- subscribe, unsubscribe, publish again, and so on inside --, and leaves the list as those calls made it. A model
 // beside it, a vector, for 8 000 seeded publications, dead subscribers among them; what is held of the dead is the prunes'.

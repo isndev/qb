@@ -24,6 +24,7 @@
 #include <memory>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -402,6 +403,13 @@ public:
         std::optional<Value> const *value = _values.data();
         for (; key != end; ++key, ++value)
             f(*key, static_cast<Value const &>(**value));
+    }
+    /// The keys of a table the caller knows is `packed()`, in the order they came: the table's own array, for a caller
+    /// that walks them itself. The array stays where it is while the table neither grows nor packs, and a move of the
+    /// table takes it as it is: the keys are read there after a move too.
+    [[nodiscard]] std::span<Key const>
+    packed_keys() const noexcept {
+        return {_keys.data(), _keys.size()};
     }
     /// Empties the table, then visits `f(key, value)` for each entry it held, in the order they came: the walk for a
     /// callback that changes this table, and the value is the visit's to move from. Every entry is out of the table
