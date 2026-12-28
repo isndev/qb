@@ -280,7 +280,7 @@ if (u.is_valid()) {
 std::string enc = qb::io::uri::encode("a b/c");   // "a+b%2Fc"
 std::string dec = qb::io::uri::decode(enc);        // "a b/c"
 ```
-<!-- src: qb/tests/io/unit/core/uri-parse.cpp:485-507 -->
+<!-- src: qb/tests/io/unit/core/uri-parse.cpp:486-508 -->
 
 `u_port()` parses the port string and returns `0` for a missing, malformed, or out-of-range (`> 65535`) port — it rejects rather than silently truncating (`"99999"` returns `0`, not a wrapped value). `query(name, index = 0)` returns a single decoded value as `std::string const&` (a reference to a static empty string on a miss); `query_or(name, fallback, index = 0)` returns the value **by value** with a custom fallback. `queries()` returns the full `qb::icase_unordered_map<std::vector<std::string>>`, so query keys are case-insensitive and may hold multiple values. `encoded_queries()` returns the raw, undecoded query string. Static helpers `is_valid_scheme`, `is_valid_host`, and `normalize_path` are available for validation and `.`/`..` path resolution. _(`qb/src/qb/io/uri.h:600,626-702,711-725`.)_
 
