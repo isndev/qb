@@ -1651,16 +1651,24 @@ uri::normalize_path(std::string &path) noexcept try {
     // Handle relative vs absolute paths
     bool is_absolute = path[0] == '/' || path[0] == '\\';
 
-    // Split the path into segments, at a forward slash or a backslash
+    // Split the path into segments, at a forward slash or a backslash. The next of each is searched alone, by the
+    // library's search for one octet, and searched again only once it is passed: the path is read once for each. The
+    // library's search for the next of the two (find_first_of) is prepared again for each segment, a few octets long --
+    // a table of 256 octets cleared or a vector routine called by MSVC's -- and libstdc++'s tests the pair octet by
+    // octet, twice the instructions of v3.3.0 on segments of 400 octets (Huly QB-1453).
     std::vector<std::string> segments;
-    size_t                   start = is_absolute ? 1 : 0;
-    size_t                   pos;
+    size_t                   start     = is_absolute ? 1 : 0;
+    size_t                   slash     = path.find('/', start);
+    size_t                   backslash = path.find('\\', start);
 
-    while ((pos = path.find_first_of("/\\", start)) != std::string::npos) {
+    for (size_t pos; (pos = std::min(slash, backslash)) != std::string::npos; start = pos + 1) {
         if (pos > start) {
             segments.push_back(path.substr(start, pos - start));
         }
-        start = pos + 1;
+        if (pos == slash)
+            slash = path.find('/', pos + 1);
+        else
+            backslash = path.find('\\', pos + 1);
     }
 
     // Add the last segment if it exists
