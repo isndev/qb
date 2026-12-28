@@ -1641,16 +1641,30 @@ copy_first_bucket(EventBucket *const to, Event const &event, ActorId const dest,
     std::memcpy(d + 24, s + 24, QB_LOCKFREE_EVENT_BUCKET_BYTES - 24);
 #endif
 }
+
+// The buckets of an event too wide for its header to say how many, as they are, at the back of `pipe`. A function of its own
+// for a local reply and a local forward: the read of that width is a call under MSVC, and with it in their own frames every
+// reply and every forward saved one more register.
+QB_NOINLINE QB_COLD void *
+copy_wide_event(VirtualPipe &pipe, Event const &event) noexcept {
+    const std::size_t width = detail::event_wire::buckets(event);
+    return std::memcpy(pipe.allocate_back(width), &event, width * QB_LOCKFREE_EVENT_BUCKET_BYTES);
+}
 } // namespace
 
 void
 VirtualCore::reply_local(Event &event) noexcept {
     if (event.bucket_size != 1) { // more than one bucket
-        const std::size_t width = detail::event_wire::buckets(event);
-        auto *const       raw   = _self_pipe.allocate_back(width);
         // Copy the contiguous range before composing its final reply header.
         // Use memcpy's returned destination; capture the header only after the call.
-        auto *const   d           = static_cast<unsigned char *>(std::memcpy(raw, &event, width * QB_LOCKFREE_EVENT_BUCKET_BYTES));
+        void *copy;
+        if (event.bucket_size == 0) [[unlikely]] {
+            copy = copy_wide_event(_self_pipe, event);
+        } else {
+            const std::size_t width = event.bucket_size;
+            copy                    = std::memcpy(_self_pipe.allocate_back(width), &event, width * QB_LOCKFREE_EVENT_BUCKET_BYTES);
+        }
+        auto *const   d           = static_cast<unsigned char *>(copy);
         const ActorId destination = event.source;
         const ActorId previous    = event.dest;
         std::uint64_t metadata;
@@ -1693,8 +1707,11 @@ VirtualCore::forward(ActorId const dest, Event &event) noexcept {
         // segmented pipe cannot move the original while reserving the copied event.
         if (likely(event.bucket_size == 1)) {
             copy_first_bucket(_self_pipe.allocate_back(1), event, dest, event.source);
+        } else if (event.bucket_size == 0) [[unlikely]] {
+            // As it is, then the header of the copy: for `dest`, not alive.
+            detail::event_wire::set_dest(*static_cast<Event *>(copy_wide_event(_self_pipe, event)), dest);
         } else {
-            const std::size_t  width = detail::event_wire::buckets(event);
+            const std::size_t  width = event.bucket_size;
             EventBucket *const raw   = _self_pipe.allocate_back(width);
             copy_first_bucket(raw, event, dest, event.source);
             std::memcpy(raw + 1, reinterpret_cast<EventBucket const *>(&event) + 1, (width - 1) * QB_LOCKFREE_EVENT_BUCKET_BYTES);

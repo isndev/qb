@@ -132,10 +132,11 @@ unlikely(bool expr) noexcept {
  * @brief Out of line on MSVC, plain `inline` elsewhere — for a rare read behind `[[unlikely]]` on a hot path.
  *
  * MSVC leaves a block of one or two instructions where the source has it, whatever the attribute says, and the hot
- * path jumps over it: one more taken branch each time. A call it does lay out after the function's hot code. The
- * width of an event too wide for its header measured that shape (`detail::event_wire::buckets`, Huly QB-1455).
- * GCC and Clang move the block on the attribute alone; a call there would have them keep in callee-saved registers
- * what lives across it (two more saved and restored by each `VirtualCore::reply_local`, g++ 14): plain `inline`.
+ * path jumps over it: one more taken branch each time. A call it lays out after the hot code (the width of a wide
+ * event, `detail::event_wire::buckets`, Huly QB-1455). What lives across that call takes a callee-saved register the
+ * function then saves at every call of its own: none more in the loop that receives the events, one in a reply, whose
+ * rare case is a whole function instead (`copy_wide_event`). GCC and Clang move the block on the attribute alone and
+ * need no call: plain `inline`.
  */
 #if defined(_MSC_VER) && !defined(__clang__)
 #define QB_NOINLINE __declspec(noinline)
