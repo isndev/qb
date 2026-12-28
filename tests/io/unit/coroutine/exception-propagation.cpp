@@ -117,7 +117,7 @@ fails_twice() {
 template <typename T>
 using final_awaiter_t = decltype(std::declval<typename task<T>::promise_type &>().final_suspend());
 
-#if defined(_MSC_VER) && !defined(__clang__) // the address of the promise, in the place cl gives an empty one (Huly QB-1460)
+#if defined(_MSC_VER) && !defined(__clang__) // an address, in the place cl gives an empty one (Huly QB-1460)
 static_assert(sizeof(final_awaiter_t<void>) == sizeof(void *));
 static_assert(sizeof(final_awaiter_t<int>) == sizeof(void *));
 #else
@@ -135,11 +135,11 @@ never_started() {
         co_return T{};
 }
 
-/// What a coroutine whose last awaiter is of the form @p Kept resumes at its end.
-template <bool Kept, typename Promise>
+/// What a coroutine whose last awaiter is of the form @p Held resumes at its end.
+template <bool Held, typename Promise>
 void *
 resumed_by_the_end_of(Promise &promise) {
-    typename Promise::template final_awaiter<Kept> last{promise};
+    auto last = Promise::template final_awaiter<Held>::of(promise);
     return last.await_suspend(std::coroutine_handle<Promise>::from_promise(promise)).address();
 }
 

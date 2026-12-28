@@ -487,39 +487,16 @@ struct value_slot<void> {
 template <typename T>
 using value_slot_t = typename value_slot<T>::type;
 
-/// Whether the last awaiter of a task keeps the address of its promise, or reads it from the coroutine's handle and is
+/// Whether the last awaiter of a task holds the address it goes on from, or reads it from the coroutine's handle and is
 /// empty: eight octets less in every frame (Huly QB-1455). `cl` gives an empty awaiter its own place in the frame, and
 /// a child awaited there ends faster with the address at hand (Huly QB-1460). It is an argument of the awaiters'
-/// templates: a program may link objects of cl and of clang-cl, and the two forms need two names.
+/// templates: a program may link objects of cl and of clang-cl, and the two forms need two names. The form that holds
+/// is an aggregate of that one address: with a base that kept the promise's for both tasks, cl made streams slower.
 #if defined(_MSC_VER) && !defined(__clang__)
-inline constexpr bool final_awaiter_keeps_promise = true;
+inline constexpr bool final_awaiter_holds_address = true;
 #else
-inline constexpr bool final_awaiter_keeps_promise = false;
+inline constexpr bool final_awaiter_holds_address = false;
 #endif
-
-/// What the last awaiter of a task reads its promise from.
-template <typename Promise, bool Kept>
-struct final_promise {
-    explicit final_promise(Promise &) noexcept {}
-
-    [[nodiscard]] static Promise &
-    of(std::coroutine_handle<Promise> self) noexcept {
-        return promise_of(self);
-    }
-};
-
-template <typename Promise>
-struct final_promise<Promise, true> {
-    Promise *promise_;
-
-    explicit final_promise(Promise &promise) noexcept
-        : promise_(std::addressof(promise)) {}
-
-    [[nodiscard]] Promise &
-    of(std::coroutine_handle<Promise>) const noexcept {
-        return *promise_;
-    }
-};
 
 /**
  * @brief Whether a promise takes the operand of `co_return` / `co_yield` by reference rather than by value.
@@ -684,9 +661,12 @@ public:
         }
 
         /// What the last suspension waits on: it resumes the continuation, by symmetric transfer.
-        template <bool Kept>
-        struct final_awaiter : detail::final_promise<promise_type, Kept> {
-            using detail::final_promise<promise_type, Kept>::final_promise;
+        template <bool Held, typename = void>
+        struct final_awaiter { // empty: what it held stood in every frame (Huly QB-1455)
+            static final_awaiter
+            of(promise_type &) noexcept {
+                return {};
+            }
 
             bool
             await_ready() const noexcept {
@@ -700,8 +680,35 @@ public:
                 // avoiding stack overflow in deep chains. The awaiting
                 // task<T> object owns and frees this frame. No detached end here: what a
                 // scheduler takes over is a `task<void>`, whose own final awaiter has it.
-                if (auto const continuation = this->of(self).continuation_)
+                if (auto const continuation = detail::promise_of(self).continuation_)
                     return continuation;
+                return std::noop_coroutine();
+            }
+
+            void
+            await_resume() noexcept {}
+        };
+
+        /// The same with cl (detail::final_awaiter_holds_address).
+        template <typename Unused>
+        struct final_awaiter<true, Unused> {
+            std::coroutine_handle<> continuation_;
+
+            static final_awaiter
+            of(promise_type &promise) noexcept {
+                return {promise.continuation_};
+            }
+
+            bool
+            await_ready() const noexcept {
+                return false;
+            }
+
+            // awaiter-tracking: the coroutine is finishing, not parked
+            std::coroutine_handle<>
+            await_suspend(std::coroutine_handle<promise_type>) noexcept {
+                if (continuation_)
+                    return continuation_;
                 return std::noop_coroutine();
             }
 
@@ -715,9 +722,9 @@ public:
          * Resumes the continuation if one exists, then destroys this coroutine.
          * Uses symmetric transfer for optimal performance.
          */
-        final_awaiter<detail::final_awaiter_keeps_promise>
+        final_awaiter<detail::final_awaiter_holds_address>
         final_suspend() noexcept {
-            return final_awaiter<detail::final_awaiter_keeps_promise>{*this};
+            return final_awaiter<detail::final_awaiter_holds_address>::of(*this);
         }
 
         /**
@@ -1087,10 +1094,41 @@ public:
             return {};
         }
 
+        /// What goes on when the body has ended. @p self is alive throughout: its coroutine is suspended here.
+        static std::coroutine_handle<>
+        next_after(promise_type &self, std::coroutine_handle<promise_type> h) noexcept {
+#ifdef QB_DEBUG_COROUTINES
+            QB_CORO_TRACE(self.coro_id_, "final_suspend");
+#endif
+            // Awaited: symmetric-transfer to the continuation (owner frees
+            // this frame). Detached (spawned): hand the frame to the
+            // scheduler to destroy on the run_ready() drain — it has no
+            // owner and cannot destroy itself here, so it would leak.
+            if (self.continuation_)
+                return self.continuation_;
+            if (self.spawned_) {
+                if (self.failed_) [[unlikely]]
+                    return end_with_exception(self, h);
+                return detail::defer_spawned_frame_destruction(h);
+            }
+            return std::noop_coroutine();
+        }
+
+        // …and no owner means no `await_resume()`, so a stored exception would
+        // be destroyed unobserved. Report it rather than drop it.
+        QB_NOINLINE static std::coroutine_handle<>
+        end_with_exception(promise_type &self, std::coroutine_handle<> h) noexcept {
+            report_detached_coroutine_exception(self.exception_);
+            return detail::defer_spawned_frame_destruction(h);
+        }
+
         /// What the last suspension waits on, as task<T>'s.
-        template <bool Kept>
-        struct final_awaiter : detail::final_promise<promise_type, Kept> {
-            using detail::final_promise<promise_type, Kept>::final_promise;
+        template <bool Held, typename = void>
+        struct final_awaiter {
+            static final_awaiter
+            of(promise_type &) noexcept {
+                return {};
+            }
 
             bool
             await_ready() const noexcept {
@@ -1100,39 +1138,41 @@ public:
             // awaiter-tracking: the coroutine is finishing, not parked
             std::coroutine_handle<>
             await_suspend(std::coroutine_handle<promise_type> h) noexcept {
-                promise_type &self = this->of(h); // alive throughout: suspended here
-#ifdef QB_DEBUG_COROUTINES
-                QB_CORO_TRACE(self.coro_id_, "final_suspend");
-#endif
-                // Awaited: symmetric-transfer to the continuation (owner frees
-                // this frame). Detached (spawned): hand the frame to the
-                // scheduler to destroy on the run_ready() drain — it has no
-                // owner and cannot destroy itself here, so it would leak.
-                if (self.continuation_)
-                    return self.continuation_;
-                if (self.spawned_) {
-                    if (self.failed_) [[unlikely]]
-                        return end_with_exception(self, h);
-                    return detail::defer_spawned_frame_destruction(h);
-                }
-                return std::noop_coroutine();
-            }
-
-            // …and no owner means no `await_resume()`, so a stored exception would
-            // be destroyed unobserved. Report it rather than drop it.
-            QB_NOINLINE static std::coroutine_handle<>
-            end_with_exception(promise_type &self, std::coroutine_handle<> h) noexcept {
-                report_detached_coroutine_exception(self.exception_);
-                return detail::defer_spawned_frame_destruction(h);
+                return next_after(detail::promise_of(h), h);
             }
 
             void
             await_resume() noexcept {}
         };
 
-        final_awaiter<detail::final_awaiter_keeps_promise>
+        /// The same with cl (detail::final_awaiter_holds_address).
+        template <typename Unused>
+        struct final_awaiter<true, Unused> {
+            promise_type *promise_;
+
+            static final_awaiter
+            of(promise_type &promise) noexcept {
+                return {std::addressof(promise)};
+            }
+
+            bool
+            await_ready() const noexcept {
+                return false;
+            }
+
+            // awaiter-tracking: the coroutine is finishing, not parked
+            std::coroutine_handle<>
+            await_suspend(std::coroutine_handle<promise_type> h) noexcept {
+                return next_after(*promise_, h);
+            }
+
+            void
+            await_resume() noexcept {}
+        };
+
+        final_awaiter<detail::final_awaiter_holds_address>
         final_suspend() noexcept {
-            return final_awaiter<detail::final_awaiter_keeps_promise>{*this};
+            return final_awaiter<detail::final_awaiter_holds_address>::of(*this);
         }
 
         void
