@@ -139,7 +139,7 @@ never_started() {
 template <bool Held, typename Promise>
 void *
 resumed_by_the_end_of(Promise &promise) {
-    auto last = Promise::template final_awaiter<Held>::of(promise);
+    auto last = Promise::template final_awaiter<Held, Promise>::of(promise);
     return last.await_suspend(std::coroutine_handle<Promise>::from_promise(promise)).address();
 }
 
