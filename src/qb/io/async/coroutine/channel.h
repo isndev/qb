@@ -1161,9 +1161,11 @@ private:
      * send reported success. The value goes into its `std::any` BEFORE the node is unlinked: a copy or a move
      * that throws leaves the waiter parked and linked, and the exception to the sender. resolve() only queues
      * the resume, so the unlink after it still precedes everything the waiter runs.
+     *
+     * `QB_MSVC_FORCEINLINE`: see `deliver()`.
      */
     template <typename U>
-    bool
+    QB_MSVC_FORCEINLINE bool
     offer_to_select_waiter(U &&value) {
         if constexpr (std::is_copy_constructible_v<T>) {
             // The common path -- nobody selecting -- is one load and one branch, tested BEFORE the loop: inlined,
@@ -1235,9 +1237,14 @@ private:
      * THE single send-side hand-off: `send()`'s fast path, both `try_send` overloads and the wake of a parked sender
      * all go through it, so the priority cannot drift between them -- it did, before: `try_send` once skipped the
      * select waiters and returned false on a rendezvous a parked `select()` was ready for.
+     *
+     * `QB_MSVC_FORCEINLINE`, as `offer_to_select_waiter()` is: MSVC otherwise leaves one of the two out of line, and
+     * every send that finds room then pays a call, the registers it saves and its value passed by address -- for a
+     * test of `_recv_head`, one of `_select_head` and a slot written. Both inlined, that path of `try_send` is
+     * call-free: the try_send/try_recv cell -25 to -33 % against v3.3.0, which inlined this one alone (Huly QB-1453).
      */
     template <typename U>
-    bool
+    QB_MSVC_FORCEINLINE bool
     deliver(U &&value) {
         if (auto *const receiver = _recv_head) { // the first parked: FIFO
             // Handed the value BEFORE it is unlinked: a copy or a move that throws leaves it parked, first.
@@ -1442,12 +1449,13 @@ private:
      * before its timer always had. The receive side mirrors it: a receiver handed a value that never resumes
      * gives it back (~recv_awaiter, restore()). Either way a value is delivered exactly once.
      *
-     * Out of line, empty check included: inlined, this hand-off (two `pop_front` sites, an entry held across the
-     * `deliver()` call) entered the receive loop of every caller, and g++-14 then kept the caller's own loop values
-     * in memory -- `try_recv` +45 % (Huly QB-272). One call per pop on MSVC, where an inline empty check with only
-     * the hand-off out of line measured +7 %; GCC and Clang take that inline check (`wake_one_sender_if_any`): it
-     * was faster on g++ in QB-272's measurement, and on Apple clang 21 the call on every `try_recv` pop cost the
-     * try_send/try_recv cell +2.3 % against v3.2.1 (macOS validation, 2026-10-24).
+     * Out of line: inlined, this hand-off (two `pop_front` sites, an entry held across the `deliver()` call) entered
+     * the receive loop of every caller, and g++-14 then kept the caller's own loop values in memory -- `try_recv`
+     * +45 % (Huly QB-272). Its empty check is inline, at the pop sites (`wake_one_sender_if_any`), on every compiler:
+     * it was faster on g++ in QB-272's measurement, on Apple clang 21 a call on every `try_recv` pop cost the
+     * try_send/try_recv cell +2.3 % against v3.2.1 (macOS validation, 2026-10-24), and MSVC builds the frame of the
+     * `try` block below before it tests anything -- seven registers pushed and popped on every pop of a channel no
+     * sender waits on, most of that cell's +24 to +41 % against v3.3.0 (Huly QB-1453).
      */
     QB_NOINLINE void
     wake_one_sender() {
@@ -1468,15 +1476,11 @@ private:
         }
     }
 
-    /// The pop sites' wake: see `wake_one_sender` for why the test is inline on GCC and Clang and not on MSVC.
+    /// The pop sites' wake: the empty check inline, the hand-off out of line -- see `wake_one_sender` for why.
     void
     wake_one_sender_if_any() {
-#if defined(_MSC_VER) && !defined(__clang__)
-        wake_one_sender();
-#else
         if (_send_head) [[unlikely]]
             wake_one_sender();
-#endif
     }
 
     qb::growable_ring<T> _buffer;
