@@ -1296,7 +1296,11 @@ uri::parse() noexcept {
     if (port_begin && port_begin < port_end) {
         _port = make_string_view(port_begin, port_end);
     } else if (!_scheme.empty()) {
-        _port = default_port(_scheme);
+        // The scheme is handed over as its two words, each read alone. Copied as one object, MSVC reads the view in one
+        // 16-byte load, which a text without a host ("https://", "unix:///run/x") wrote just before in two 8-byte
+        // stores: no store can serve that load, and it waits for both to reach the cache -- 10 of the 32 ns that
+        // "https://" took to parse (Huly QB-1453).
+        _port = default_port({_scheme.data(), _scheme.size()});
     }
 
     // Always ensure path has a value - default is "/"
