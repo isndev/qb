@@ -1219,7 +1219,10 @@ policy.
 - **A coroutine's frame is eight octets smaller, and one that ends without an exception makes none (Huly QB-1455).** A
   program changes nothing. The frame of a `task<T>` or a `task<void>` no longer keeps a pointer for its last suspension,
   and a `task<void>` makes and destroys a `std::exception_ptr` only when its body fails. An actor that launches 100,
-  1000 or 5000 coroutines at once takes 33, 18 and 11 % less time than in 3.3.0 with Apple clang 21 on arm64.
+  1000 or 5000 coroutines at once takes 33, 18 and 11 % less time than in 3.3.0 with Apple clang 21 on arm64. MSVC
+  keeps the pointer: it gives an empty object the same place in the frame, and the end of a child is faster with it
+  (Huly QB-1460). There, to await a child that ends at once takes 6 % less time than in 3.3.0 when it gives a value,
+  and 36 % less when it gives none (19.51 on an i9-12900K).
 
 ### Fixed
 

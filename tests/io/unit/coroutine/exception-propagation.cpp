@@ -117,8 +117,47 @@ fails_twice() {
 template <typename T>
 using final_awaiter_t = decltype(std::declval<typename task<T>::promise_type &>().final_suspend());
 
+#if defined(_MSC_VER) && !defined(__clang__) // the address of the promise, in the place cl gives an empty one (Huly QB-1460)
+static_assert(sizeof(final_awaiter_t<void>) == sizeof(void *));
+static_assert(sizeof(final_awaiter_t<int>) == sizeof(void *));
+#else
 static_assert(std::is_empty_v<final_awaiter_t<void>>, "eight octets more in the frame of every task<void>");
 static_assert(std::is_empty_v<final_awaiter_t<int>>, "eight octets more in the frame of every task<T>");
+#endif
+
+/// A coroutine nobody starts.
+template <typename T>
+task<T>
+never_started() {
+    if constexpr (std::is_void_v<T>)
+        co_return;
+    else
+        co_return T{};
+}
+
+/// What a coroutine whose last awaiter is of the form @p Kept resumes at its end.
+template <bool Kept, typename Promise>
+void *
+resumed_by_the_end_of(Promise &promise) {
+    typename Promise::template final_awaiter<Kept> last{promise};
+    return last.await_suspend(std::coroutine_handle<Promise>::from_promise(promise)).address();
+}
+
+template <typename T>
+void
+expect_both_forms_resume_the_continuation() {
+    auto const ending  = never_started<T>();
+    auto const waiting = never_started<void>();
+    auto      &promise = ending.handle().promise();
+
+    promise.continuation_ = waiting.handle();
+    EXPECT_EQ(resumed_by_the_end_of<true>(promise), waiting.handle().address());
+    EXPECT_EQ(resumed_by_the_end_of<false>(promise), waiting.handle().address());
+
+    promise.continuation_ = nullptr;
+    EXPECT_NE(resumed_by_the_end_of<true>(promise), waiting.handle().address());
+    EXPECT_NE(resumed_by_the_end_of<false>(promise), waiting.handle().address());
+}
 
 } // namespace exception_propagation_test
 
@@ -154,6 +193,14 @@ TEST_F(CoroutineExceptionTests, TheExceptionOfAPromiseGoesWithItsFrame) {
         EXPECT_GT(state.use_count(), 1);
     }
     EXPECT_EQ(state.use_count(), 1);
+}
+
+/**
+ * @test The two forms of the last awaiter, one for cl and one for the other compilers, resume the same coroutine (Huly QB-1460)
+ */
+TEST_F(CoroutineExceptionTests, BothFormsOfTheLastAwaiterResumeTheContinuation) {
+    exception_propagation_test::expect_both_forms_resume_the_continuation<void>();
+    exception_propagation_test::expect_both_forms_resume_the_continuation<int>();
 }
 
 /**
