@@ -462,15 +462,6 @@ TEST(ProtocolBaseFraming, AByteTerminatorCanArriveAtAnySplitAfterAPreviousFrame)
 
 namespace {
 
-// What a delimiter search answers, one octet at a time: the size of the first message, delimiter included, or 0.
-std::size_t
-first_message(std::string_view input, char delimiter) {
-    for (std::size_t i = 0; i < input.size(); ++i)
-        if (input[i] == delimiter)
-            return i + 1;
-    return 0;
-}
-
 template <char Delimiter>
 class DelimitedProtocol : public qb::protocol::base::byte_terminated<ProtocolProbe, Delimiter> {
 public:
@@ -489,14 +480,28 @@ filler(std::size_t i) {
     return other[i % 4];
 }
 
-// `length` octets with a delimiter at `at` and another at `behind` (none where a place is past the end), read whole and
-// then message by message. The input ends where the pipe's storage does, so an octet read past it is past the allocation.
+// `length` octets that hold no delimiter.
 template <char Delimiter>
-void
-read_whole(std::size_t length, std::size_t at, std::size_t behind) {
+std::string
+no_delimiter(std::size_t length) {
     std::string text(length, '\0');
     for (std::size_t i = 0; i < length; ++i)
-        text[i] = i == at || i == behind ? Delimiter : filler<Delimiter>(i);
+        text[i] = filler<Delimiter>(i);
+    EXPECT_EQ(text.find(Delimiter), std::string::npos);
+    return text;
+}
+
+// `text`, which holds no delimiter, with one at `at` and another at `behind`, not before it (none where a place is past the
+// end), read whole and then message by message: a message ends at each. The text is given back as it was: it is made once for
+// all the places of a length, where making it anew for each was most of what these cases cost. The input ends where the pipe's
+// storage does, so an octet read past it is past the allocation.
+template <char Delimiter>
+void
+read_whole(std::string &text, std::size_t at, std::size_t behind) {
+    const std::size_t length = text.size();
+    for (const std::size_t place : {at, behind})
+        if (place < length)
+            text[place] = Delimiter;
     ProtocolProbe                probe;
     DelimitedProtocol<Delimiter> protocol{probe};
     auto                        &pipe = probe.in();
@@ -507,25 +512,31 @@ read_whole(std::size_t length, std::size_t at, std::size_t behind) {
     pipe.free_front(before);
     probe.append(text);
     ASSERT_EQ(pipe.end(), pipe.data() + pipe.capacity());
-    std::string_view rest = text;
-    for (;;) {
-        const auto expected = first_message(rest, Delimiter);
-        ASSERT_EQ(protocol.getMessageSize(), expected) << length << " octets, delimiters at " << at << " and " << behind;
-        if (expected == 0)
-            break;
-        pipe.free_front(expected);
-        rest.remove_prefix(expected);
+    std::size_t read = 0;
+    for (const std::size_t place : {at, behind}) {
+        if (place < read || place >= length)
+            continue; // the two are one, or there is none
+        const std::size_t message = place + 1 - read;
+        ASSERT_EQ(protocol.getMessageSize(), message) << length << " octets, delimiters at " << at << " and " << behind;
+        pipe.free_front(message);
+        read = place + 1;
     }
+    ASSERT_EQ(protocol.getMessageSize(), 0u) << length << " octets, delimiters at " << at << " and " << behind;
     ASSERT_EQ(protocol.getMessageSize(), 0u) << length << " octets asked again, delimiters at " << at << " and " << behind;
+    for (const std::size_t place : {at, behind})
+        if (place < length)
+            text[place] = filler<Delimiter>(place);
 }
 
 template <char Delimiter>
 void
 read_every_place(std::size_t longest) {
-    for (std::size_t length = 0; length <= longest; ++length)
+    for (std::size_t length = 0; length <= longest; ++length) {
+        auto text = no_delimiter<Delimiter>(length);
         for (std::size_t at = 0; at <= length; ++at)
             for (const std::size_t distance : {std::size_t{0}, std::size_t{1}, std::size_t{7}, std::size_t{16}, std::size_t{65}})
-                ASSERT_NO_FATAL_FAILURE(read_whole<Delimiter>(length, at, at + distance));
+                ASSERT_NO_FATAL_FAILURE(read_whole<Delimiter>(text, at, at + distance));
+    }
 }
 
 } // namespace
@@ -547,10 +558,12 @@ TEST(ProtocolBaseFraming, AByteTerminatorIsFoundAtEveryPlaceOfAReadOfAnyLength) 
 TEST(ProtocolBaseFraming, AByteTerminatorIsFoundAtEveryPlaceOfALongRead) {
     for (const std::size_t length :
          {std::size_t{1024}, std::size_t{4096}, std::size_t{4180}, std::size_t{4181}, std::size_t{4300}, std::size_t{70000}}) {
+        auto lines = no_delimiter<'\n'>(length);
         for (std::size_t at = 0; at <= length; at += at + 200 < length && at > 200 ? 61 : 1)
-            ASSERT_NO_FATAL_FAILURE(read_whole<'\n'>(length, at, at + 3));
+            ASSERT_NO_FATAL_FAILURE(read_whole<'\n'>(lines, at, at + 3));
+        auto others = no_delimiter<'\xff'>(length);
         for (std::size_t at = 4096 - 80; at < length && at < 4096 + 200; ++at)
-            ASSERT_NO_FATAL_FAILURE(read_whole<'\xff'>(length, at, at));
+            ASSERT_NO_FATAL_FAILURE(read_whole<'\xff'>(others, at, at));
     }
 }
 
