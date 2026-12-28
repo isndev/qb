@@ -1208,6 +1208,14 @@ policy.
   a type of qb's own, to which such a pointer converts: a call that passes one compiles as before. A function pointer
   declared with the parameters of 3.3.0 no longer takes their address: declare it `auto`.
 
+- **A channel's `try_send` and `try_recv` and `uri::normalize_path` take less time than in 3.3.0 (Huly QB-1453).** A
+  program changes nothing. With MSVC, a value sent into a channel and taken back without a wait takes 25 to 33 % less
+  time: a pop tests in line whether a sender is parked, as it did with the other compilers, whose code is the one they
+  had. `uri::normalize_path` searches each of its two separators alone and builds a path's segments in place: a path of
+  4 to 128 segments takes 18 to 23 % less time with MSVC, and 11 to 15 % fewer instructions with g++ 14 (x86-64). A text
+  without a host, such as `https://`, is parsed in a quarter less time with MSVC. The times are those of MSVC 19.51 on
+  an i9-12900K.
+
 ### Fixed
 
 - **A handler that closes its object's transport ends the object (Huly QB-1424).** `close()` or `transport().close()`,

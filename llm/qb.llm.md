@@ -375,8 +375,8 @@ auto h = co_await ctx.offload([](std::uint64_t x) { return x * 63641362238467930
 - **`qb::io::uri` retains scheme case, but default ports do not depend on it.** `hTtP://host/`
   and `HtTpS://host/` resolve to 80 and 443 when no port is written; a written port wins, and an
   unregistered scheme has no implicit port (`u_port() == 0`). A `uri` may have static storage: the table
-  of default ports is a constant. _(uri.cpp:878-896; uri.cpp:1296-1300; uri.h:599-609)_
-- **An empty URI query is still present.** `has_query()` reports the delimiter: `/p?` is true and `/p` false even though `encoded_queries()` is empty in both. Presence survives copy/move and is independent of edits to `queries()`; assigning new text recomputes it. _(uri.h:632-634; uri.cpp:1241-1249; uri.cpp:1309-1320)_
+  of default ports is a constant. _(uri.cpp:878-896; uri.cpp:1296-1304; uri.h:599-609)_
+- **An empty URI query is still present.** `has_query()` reports the delimiter: `/p?` is true and `/p` false even though `encoded_queries()` is empty in both. Presence survives copy/move and is independent of edits to `queries()`; assigning new text recomputes it. _(uri.h:632-634; uri.cpp:1241-1249; uri.cpp:1313-1324)_
 
 ```cpp
 auto eps = co_await qb::io::async::offload([](std::string h) {
@@ -392,7 +392,7 @@ auto s = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::move
   (`tcp::connect`, `connect_with_socket`, `starttls_connect`), `select`'s and `when_all` / `when_any`'s are
   neither copyable nor movable: each destructor deactivates, or reclaims through, a state a copy shared, so the
   copy destroyed first left the live awaiter never resuming (Huly QB-302). Await the prvalue, or name it once
-  (`auto op = tcp::connect(u); co_await op;`). _(tcp/connector.h:1369; combinators.h:196; channel.h:1881)_
+  (`auto op = tcp::connect(u); co_await op;`). _(tcp/connector.h:1369; combinators.h:196; channel.h:1885)_
 - **A pending TLS handshake is watched in ONE direction (3.3).** As before, the connector steps the socket type it is
   given through that type's `handshake_status()` and arms what its `handshake_wants_write()` reports -- write when OpenSSL's output did not fit, read otherwise;
   a hand-driven handshake does the same, never both: a connected socket is always writable, so a write watch
