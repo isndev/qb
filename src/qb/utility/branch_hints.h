@@ -127,14 +127,26 @@ unlikely(bool expr) noexcept {
  * Not for an `await_suspend` a coroutine calls: MSVC refuses it there (C4714) and keeps the call. The other
  * compilers shrink-wrap and inline these on their own: plain `inline`.
  */
+/**
+ * @def QB_MSVC_NOINLINE
+ * @brief Out of line on MSVC, plain `inline` elsewhere — for a rare read behind `[[unlikely]]` on a hot path.
+ *
+ * MSVC leaves a block of one or two instructions where the source has it, whatever the attribute says, and the hot
+ * path jumps over it: one more taken branch each time. A call it does lay out after the function's hot code. The
+ * width of an event too wide for its header measured that shape (`detail::event_wire::buckets`, Huly QB-1455).
+ * GCC and Clang move the block on the attribute alone; a call there would have them keep in callee-saved registers
+ * what lives across it (two more saved and restored by each `VirtualCore::reply_local`, g++ 14): plain `inline`.
+ */
 #if defined(_MSC_VER) && !defined(__clang__)
 #define QB_NOINLINE __declspec(noinline)
 #define QB_COLD
 #define QB_MSVC_FORCEINLINE __forceinline
+#define QB_MSVC_NOINLINE __declspec(noinline)
 #else
 #define QB_NOINLINE __attribute__((noinline))
 #define QB_COLD __attribute__((cold))
 #define QB_MSVC_FORCEINLINE inline
+#define QB_MSVC_NOINLINE inline
 #endif
 
 /**

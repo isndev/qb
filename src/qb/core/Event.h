@@ -693,11 +693,18 @@ struct event_wire {
     /// its segment's header: the width is read there. An event built outside a pipe never is so wide (`event_fits_ring`).
     [[nodiscard]] static std::size_t
     buckets(Event const &event) noexcept {
+        const std::size_t width = event.bucket_size;
+        if (width == 0) [[unlikely]]
+            return wide_buckets(event);
+        return width;
+    }
+    /// The width of an event too wide for its header to say. Behind the attribute, and a call under MSVC: `qb::likely` says
+    /// nothing to it, and it kept this read in line: every event jumped over it, in the receive loop and in a local reply.
+    [[nodiscard]] QB_MSVC_NOINLINE static std::size_t
+    wide_buckets(Event const &event) noexcept {
         using pipe = allocator::segmented_pipe<EventBucket>;
         static_assert(pipe::max_segment_capacity <= std::numeric_limits<std::uint16_t>::max(),
                       "an event wider than its header can say must have a segment to itself");
-        if (likely(event.bucket_size != 0))
-            return event.bucket_size;
         return pipe::dedicated_width(reinterpret_cast<EventBucket const *>(&event));
     }
 
