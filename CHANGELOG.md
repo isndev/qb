@@ -1216,6 +1216,11 @@ policy.
   less time than in 3.3.0 with Apple clang 21, and 78 to 81 % less with g++ 14, both on arm64. A text without a host,
   such as `https://`, is parsed in a quarter less time with MSVC. The times of MSVC are those of 19.51 on an i9-12900K.
 
+- **A coroutine's frame is eight octets smaller, and one that ends without an exception makes none (Huly QB-1455).** A
+  program changes nothing. The frame of a `task<T>` or a `task<void>` no longer keeps a pointer for its last suspension,
+  and a `task<void>` makes and destroys a `std::exception_ptr` only when its body fails. An actor that launches 100,
+  1000 or 5000 coroutines at once takes 33, 18 and 11 % less time than in 3.3.0 with Apple clang 21 on arm64.
+
 ### Fixed
 
 - **A handler that closes its object's transport ends the object (Huly QB-1424).** `close()` or `transport().close()`,

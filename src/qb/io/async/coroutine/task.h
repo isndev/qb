@@ -146,8 +146,8 @@ inline void forget_frame_if_current(std::coroutine_handle<>) noexcept;
 // one has a real definition in the archive every qb-io consumer already links for `qb::io::cerr`.
 //
 // Called from task<T>::final_suspend on the DETACHED path only, and only when the promise
-// actually holds one — the awaiter carries a promise POINTER rather than a copy of the
-// exception_ptr, so the no-exception path (every ordinary completion) costs a null check.
+// actually holds one: the awaiter reads the promise's `failed_`, and touches no exception_ptr on
+// the no-exception path (every ordinary completion).
 // Called from task<T>::final_suspend on the DETACHED path only — no continuation and no `task<T>`
 // owner — which is the exact state in which a stored exception can never be observed. Nothing
 // awaits the frame, so `await_resume()` (the only place that rethrows) never runs and the
@@ -657,29 +657,27 @@ public:
          */
         auto
         final_suspend() noexcept {
-            struct final_awaiter {
-                std::coroutine_handle<> continuation_;
-
+            struct final_awaiter { // empty: what it held stood in every frame (Huly QB-1455)
                 bool
                 await_ready() const noexcept {
                     return false;
                 }
 
                 std::coroutine_handle<>
-                await_suspend(std::coroutine_handle<>) noexcept {
+                await_suspend(std::coroutine_handle<promise_type> self) noexcept {
                     // Awaited task: symmetric-transfer to the continuation,
                     // avoiding stack overflow in deep chains. The awaiting
                     // task<T> object owns and frees this frame. No detached end here: what a
                     // scheduler takes over is a `task<void>`, whose own final awaiter has it.
-                    if (continuation_)
-                        return continuation_;
+                    if (auto const continuation = detail::promise_of(self).continuation_)
+                        return continuation;
                     return std::noop_coroutine();
                 }
 
                 void
                 await_resume() noexcept {}
             };
-            return final_awaiter{continuation_};
+            return final_awaiter{};
         }
 
         /**
@@ -980,10 +978,11 @@ public:
         // Pooled frame allocation (see detail::CoroutineFrameAllocator).
         QB_CORO_PROMISE_POOLED_NEW_DELETE()
 
-        /**
-         * @brief Stored exception (if any)
-         */
-        std::exception_ptr exception_;
+        /// The exception the body ended with: made once `failed_`, not before. An empty `std::exception_ptr` is not free:
+        /// libc++ destroys it out of line, and MSVC makes, reads and destroys it by calls into its runtime, in each frame.
+        union {
+            std::exception_ptr exception_;
+        };
 
         union {
             /// Continuation for coroutine composition
@@ -1007,6 +1006,9 @@ public:
          */
         bool completed_ = false;
 
+        /// The body ended with an exception, which `exception_` holds.
+        bool failed_ = false;
+
         /// A scheduler took the frame over (`spawn_tracked()`): nobody owns it, its end hands it back to be destroyed.
         bool spawned_ = false;
 
@@ -1021,7 +1023,16 @@ public:
         /// Declared, so that the promise is not an aggregate: a coroutine's promise is built from the coroutine's
         /// arguments whenever that is viable, and GCC, clang and clang-cl stored a first std::exception_ptr argument as
         /// this task's exception -- the co_await rethrew it without running the body (Huly QB-1246).
-        promise_type() noexcept = default;
+        promise_type() noexcept {}
+
+        /// Ends the coroutine with @p failure.
+        void
+        fail(std::exception_ptr failure) noexcept {
+            if (failed_) [[unlikely]] // by `end_cancelled`, then by what the end of the body let out
+                std::destroy_at(std::addressof(exception_));
+            std::construct_at(std::addressof(exception_), std::move(failure));
+            failed_ = true;
+        }
 
         task
         get_return_object() noexcept {
@@ -1038,34 +1049,27 @@ public:
 
         auto
         final_suspend() noexcept {
-            struct void_final_awaiter {
-                // The PROMISE, not a copy of its exception_ptr: on libc++ the copy constructor and the destructor of
-                // `exception_ptr` are out of line, two calls on every completion for a value that is null in every
-                // run that does not throw. The frame is alive throughout: we are suspended IN it.
-                promise_type *promise_;
-#ifdef QB_DEBUG_COROUTINES
-                std::size_t coro_id_;
-#endif
-
+            struct void_final_awaiter { // empty, as task<T>'s
                 bool
                 await_ready() const noexcept {
                     return false;
                 }
 
                 std::coroutine_handle<>
-                await_suspend(std::coroutine_handle<> h) noexcept {
+                await_suspend(std::coroutine_handle<promise_type> h) noexcept {
+                    promise_type &self = detail::promise_of(h); // alive throughout: suspended here
 #ifdef QB_DEBUG_COROUTINES
-                    QB_CORO_TRACE(coro_id_, "final_suspend");
+                    QB_CORO_TRACE(self.coro_id_, "final_suspend");
 #endif
                     // Awaited: symmetric-transfer to the continuation (owner frees
                     // this frame). Detached (spawned): hand the frame to the
                     // scheduler to destroy on the run_ready() drain — it has no
                     // owner and cannot destroy itself here, so it would leak.
-                    if (promise_->continuation_)
-                        return promise_->continuation_;
-                    if (promise_->spawned_) {
-                        if (promise_->exception_) [[unlikely]]
-                            return end_with_exception(*promise_, h);
+                    if (self.continuation_)
+                        return self.continuation_;
+                    if (self.spawned_) {
+                        if (self.failed_) [[unlikely]]
+                            return end_with_exception(self, h);
                         return detail::defer_spawned_frame_destruction(h);
                     }
                     return std::noop_coroutine();
@@ -1082,18 +1086,12 @@ public:
                 void
                 await_resume() noexcept {}
             };
-            return void_final_awaiter{
-                this
-#ifdef QB_DEBUG_COROUTINES
-                ,
-                coro_id_
-#endif
-            };
+            return void_final_awaiter{};
         }
 
         void
         unhandled_exception() noexcept {
-            exception_ = std::current_exception();
+            fail(std::current_exception());
         }
 
         void
@@ -1103,12 +1101,12 @@ public:
 
         [[nodiscard]] bool
         is_ready() const noexcept {
-            return completed_ || exception_ != nullptr;
+            return completed_ || failed_;
         }
 
         [[nodiscard]] bool
         has_exception() const noexcept {
-            return exception_ != nullptr;
+            return failed_;
         }
 
         /// The frame goes: so does its suspension record, when this thread tracks (Huly QB-71; coroutine/tracking.h),
@@ -1116,6 +1114,8 @@ public:
         QB_CORO_PROMISE_DTOR_INLINE ~promise_type() {
             detail::track_frame_destroyed(detail::handle_from_promise(*this).address());
             assert((!deferred_ || !borrower_) && "destroyed while it waits in a list of completed frames");
+            if (failed_) [[unlikely]]
+                std::destroy_at(std::addressof(exception_));
             if (borrower_) [[unlikely]]
                 *borrower_ = nullptr;
 #ifdef QB_DEBUG_COROUTINES

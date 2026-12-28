@@ -1219,7 +1219,7 @@ struct end_cancelled {
     // awaiter-tracking: never suspends
     [[nodiscard]] static bool
     await_suspend(std::coroutine_handle<task<void>::promise_type> self) {
-        self.promise().exception_ = std::make_exception_ptr(cancelled_error());
+        self.promise().fail(std::make_exception_ptr(cancelled_error()));
         return false;
     }
     static void

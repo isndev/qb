@@ -42,6 +42,7 @@
 #include <coroutine>
 #include <exception>
 #include <functional>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -88,6 +89,87 @@ parallel_throwing_task(std::atomic<int> *total_caught) {
         total_caught->fetch_add(1);
     }
     co_return;
+}
+
+namespace exception_propagation_test {
+
+/// Thrown by a body that keeps nothing of it: what still holds `state` is the exception that a promise keeps.
+struct counted_error {
+    std::shared_ptr<int> state;
+};
+
+template <typename T>
+task<T>
+fails_with(std::shared_ptr<int> state, bool const suspend) {
+    if (suspend)
+        co_await sleep(1ms);
+    throw counted_error{std::move(state)};
+}
+
+/// Ends as a cancelled wait does, then lets another exception out.
+static task<void>
+fails_twice() {
+    co_await detail::end_cancelled{};
+    throw std::runtime_error("the last one");
+}
+
+/// What the last suspension of a `task<T>` waits on. It stands in the frame of every coroutine for as long as it lives.
+template <typename T>
+using final_awaiter_t = decltype(std::declval<typename task<T>::promise_type &>().final_suspend());
+
+static_assert(std::is_empty_v<final_awaiter_t<void>>, "eight octets more in the frame of every task<void>");
+static_assert(std::is_empty_v<final_awaiter_t<int>>, "eight octets more in the frame of every task<T>");
+
+} // namespace exception_propagation_test
+
+/**
+ * @test A promise makes its exception when the body fails, and destroys it once, awaited or not (Huly QB-1455)
+ */
+TEST_F(CoroutineExceptionTests, TheExceptionOfAPromiseGoesWithItsFrame) {
+    for (bool const suspend : {false, true}) {
+        SCOPED_TRACE(suspend ? "after a suspension" : "at once");
+        auto const state  = std::make_shared<int>(0);
+        int        caught = 0;
+        coro_scheduler().spawn([&caught, state, suspend]() -> task<void> {
+            try {
+                co_await exception_propagation_test::fails_with<void>(state, suspend);
+            } catch (exception_propagation_test::counted_error const &) {
+                ++caught;
+            }
+            try {
+                static_cast<void>(co_await exception_propagation_test::fails_with<int>(state, suspend));
+            } catch (exception_propagation_test::counted_error const &) {
+                ++caught;
+            }
+        });
+        ASSERT_TRUE(pump_until([&] { return caught == 2 && state.use_count() == 1; }))
+            << caught << " caught, the state held " << state.use_count() << " times";
+    }
+
+    auto const state = std::make_shared<int>(0);
+    { // never awaited: the exception goes with the task that owns the frame
+        auto const failed = exception_propagation_test::fails_with<void>(state, false);
+        failed.handle().resume();
+        EXPECT_TRUE(failed.done());
+        EXPECT_GT(state.use_count(), 1);
+    }
+    EXPECT_EQ(state.use_count(), 1);
+}
+
+/**
+ * @test The exception a body lets out after its cancelled end is the one the awaiting coroutine gets
+ */
+TEST_F(CoroutineExceptionTests, TheLastExceptionOfABodyIsTheOneItsAwaiterGets) {
+    std::string caught;
+    coro_scheduler().spawn([&caught]() -> task<void> {
+        try {
+            co_await exception_propagation_test::fails_twice();
+        } catch (std::exception const &e) {
+            caught = e.what();
+        }
+    });
+    ASSERT_TRUE(pump_until([&] { return !caught.empty(); }));
+    EXPECT_EQ(caught, "the last one");
 }
 
 // =============================================================================
