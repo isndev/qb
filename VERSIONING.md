@@ -2,8 +2,8 @@
 
 # Versioning and compatibility
 
-qb follows [Semantic Versioning 2.0.0](https://semver.org/), with the explicitly approved 3.3
-source exceptions described below. The version is defined in
+qb follows [Semantic Versioning 2.0.0](https://semver.org/), with the explicitly approved 3.3 and
+3.4 source exceptions described below. The version is defined in
 `cmake/qbConfig.cmake` (`QB_FRAMEWORK_VERSION`) and consumed by `project()` in `CMakeLists.txt` — that
 file is the single source of truth, and every other version string in the tree is a copy of it.
 
@@ -29,7 +29,7 @@ Given a version `MAJOR.MINOR.PATCH`:
   source-breaking API changes.
 - **MINOR** (`2.x.0`) — new, backward-compatible features. Existing code that compiles against `2.0` keeps
   compiling against `2.x`. New deprecations may be introduced (see below) but nothing already deprecated is
-  removed, except for the approved 3.3 source corrections documented below.
+  removed, except for the approved 3.3 and 3.4 source corrections documented below.
 - **MAJOR** (`x.0.0`) — changes that may require source edits, including removals of previously deprecated
   APIs.
 
@@ -38,6 +38,11 @@ Given a version `MAJOR.MINOR.PATCH`:
 Guaranteed within a major version, except for the explicitly approved corrections below.
 Otherwise, code that compiles against `3.0` keeps compiling against every later `3.x`; changes
 requiring a source edit wait for `4.0`.
+
+What is promised is the call. A later `3.x` may add to a function a parameter that has a default value,
+or an overload beside it: every call written before compiles, and does what it did. The address of a
+function is not promised, since either addition changes its type or makes its name stand for several
+functions. To hand a function of qb over, pass a lambda that makes the call.
 
 The installed CMake package version file is generated with `COMPATIBILITY SameMajorVersion`, so
 `find_package(qb 3.0)` accepts any installed `3.x` and rejects a different major. That check is
@@ -54,9 +59,9 @@ Ordinary calls retain their spelling. Taking an untyped address can require an e
 `auto p = &qb::redis::extract_integer<>` instead of `&qb::redis::extract_integer`, and
 `&qb::redis::parser::RespParser::parse<>` for the corresponding parser member.
 
-This Redis exception does not relax the source-compatibility policy for unrelated APIs. Consumers rebuild as
-required below. Huly QB-1019 tracks restoring the previous address syntax while preserving the real
-C++20/C++23 ABI separation and ordinary-path performance; it does not block this accepted correction.
+Every other function keeps the rule above. Consumers rebuild as required below. Huly QB-1019 tracks restoring
+the previous address syntax while preserving the real C++20/C++23 ABI separation and ordinary-path
+performance; it does not block this accepted correction.
 
 ### Approved 3.3 exception: two Redis result types that could not carry a result
 
@@ -110,6 +115,186 @@ successful version check is not proof that an unmodified 32-bit consumer source 
 No source exception is approved for unrelated APIs. The train changes its version only through
 the release procedure; this approval does not authorize a release, waive performance validation
 or make ActorId64 a drop-in binary replacement.
+
+### Approved 3.4 exception: functions that ask for memory are not `noexcept`
+
+They ended the process when an allocation was refused, and throw `std::bad_alloc` now (Huly QB-1284; QB-1306 for the
+engine and what an actor registers, QB-1292 for `CoroutineScheduler()` and `awaiter_base::register_suspended()`, QB-1248
+for `uri::decode()` and `uri::encode()`). So do, in the modules, the functions of qbm-http that ask for some, the
+non-const `Body::raw()` among them (Huly QB-1284, QB-1216), and those of qbm-redis that set a hook (Huly QB-1308). A
+program that asserts their `noexcept`, or keeps one in a `noexcept` function pointer, drops the word.
+`qb::dedup_map::contains()` is with them: it lets out what the hash or the equality of the key throws (Huly QB-1284).
+[The migration guide](./readme/6_guides/migration_guide.md#part-6--from-33-to-34) lists them, and gives the edit for
+each exception below.
+
+### Approved 3.4 exception: a callback given by name is copied
+
+The callback forms of `connect()` and `starttls_connect()`, and calls of the three modules, kept a reference to a
+callback the caller named (Huly QB-1284). They keep a copy. One whose copy may not be the same callable no longer
+compiles where it is given by name (Huly QB-1362): a `std::function`, a `mutable` lambda with a capture, a class that
+cannot be copied, a class that shares itself, a polymorphic one that is not `final`, a CRTP base. `std::ref(cb)` shares
+the callable; `std::move(cb)` hands over one that is not a part of a larger object. The message says which of the two
+fits. A call that already copied in 3.3 takes any class, as it did.
+
+### Approved 3.4 exception: the result of `qb::PubSub::subscribe()`
+
+It returns `bool`, whether the subscriber will hear what is published, where it returned nothing (Huly QB-1284). A
+pointer to that member names the new type; a call compiles unchanged.
+
+### Approved 3.4 exception: a publish expression on an async UDP object is a temporary
+
+`*this << x` is the datagram, sent when the expression ends (Huly QB-1284). `auto &r = *this << x;` no longer compiles.
+Nor does `publish(text, n)`, a pointer to `char` and a count: `publish() << text << n` sends the two,
+`qb::io::transport::udp::publish(text, n)` the `n` octets. In `*this << a << b`, a `b` for which the object's class has
+an `operator<<` of its own is refused, since the datagram takes it: the datagram is given the text that operator writes,
+or the operator is written as a template over its stream.
+
+### Approved 3.4 exception: members of a program's class that qb would call by mistake
+
+qb calls the member of a session, client or server class that has the name of one of its operations. It refuses now half
+of a pair, such as a `pendingWrite()` without `write()`, a name that a QUIC session answers itself (Huly QB-1284), and
+an `inactivity_timer_t` that names no timer of the session, or that a server session of qbm-http declares again (Huly
+QB-1248). A class template on a private or protected client base, given a type it cannot be instantiated with, may no
+longer compile: the base is made public (Huly QB-1284).
+
+### Approved 3.4 exception: the parts of qb's awaiters, and a channel's select waiter
+
+`channel<T>::register_select_waiter()` takes an entry that the caller owns (Huly QB-273), and
+`task<void>::promise_type::scheduler_` is no pointer (Huly QB-1284). `cancellable_sleep_awaiter::state` and the members
+that carried the waits of qb's awaiters, which no page named, are gone or have another type (Huly QB-1284). An awaiter
+of a program's own that reads none of them compiles unchanged.
+
+The last parameter of `pipeline_worker()`, `async_stream<T>::backpressure_fill_task()` and
+`async_stream<T>::debounce_produce_task()` is a type of qb's own: a call compiles as it did, a pointer to one is
+declared `auto` (Huly QB-1284). In qbm-redis, `await_suspend()` of a command's awaitable and of `connect()`'s is a
+template, and `await_resume()` of the second is not `const` (Huly QB-1292): `co_await` is written as before.
+
+### Approved 3.4 exception: the C names of the embedded event loop
+
+The loop links its functions with the prefix `qb_`, so that a program may hold another libev (Huly QB-1139). A second
+`extern "C"` declaration of one of them, in a unit that includes qb, is removed. So is, with clang, one that is used
+before qb's headers, unless they come first.
+
+### Approved 3.4 exception: OpenSSL before 3.0
+
+The configuration of qb refuses OpenSSL older than 3.0, LibreSSL, BoringSSL and AWS-LC, with which it never compiled
+(Huly QB-1213, QB-1262), and headers and libraries of two majors (Huly QB-1190). An installed qb reports itself not
+found beside an OpenSSL of another major than its own (Huly QB-1256), or a libngtcp2 older than the one it was built
+with (Huly QB-1284), where the program failed at its link or as it ran.
+
+### Approved 3.4 exception: Microsoft's iterator checks in a Debug build
+
+On Windows, qb is compiled in Debug at `_ITERATOR_DEBUG_LEVEL=0`, so that an event may hold a `std::vector` by value there
+as in Release (Huly QB-1303). A static C++ library, or a source compiled outside qb's CMake targets, takes the same level.
+Release does not change, and `-DQB_ENABLE_MSVC_ITERATOR_DEBUG=ON` keeps the checks.
+
+### Approved 3.4 exception: new members at the end of a structure
+
+A structured binding names the new members: of qb's `quic::event::connection_closed`, `quic::event::stream_closed` and
+`qb::io::quic::backend_event` (Huly QB-1284), of qbm-pgsql's `connection_options` (Huly QB-1283) or `stats()` (Huly
+QB-114), of qbm-redis's `stats()` (Huly QB-129, QB-902), or of qbm-http's `Http2GoAwayEvent` (Huly QB-1270),
+`Http2StreamErrorEvent`, `event::disconnected`, `ws::CloseResult`, `RedirectOptions`, `RequestContext` or
+`BatchRequestContext` (Huly QB-1284).
+
+### Approved 3.4 exception: the parts of a temporary reply are values
+
+In qbm-pgsql what `result()` gives of a temporary reply is the value itself (Huly QB-1307), and in qbm-redis so are
+`error()`, `result()`, `value()`, `raw()` and `attributes()` (Huly QB-1308): each was a reference into a reply that ends
+with the expression. A non-const reference bound to one no longer compiles: the reply is named first.
+
+The member `_err` of a reply of qbm-pgsql holds an error only where there is one: `r.error().code` replaces
+`r._err.code` (Huly QB-1284). `qb::pg::detail::message_tag` is an `int` with every compiler, where g++ and clang had
+made it an `unsigned int` (Huly QB-1391): `static_cast<unsigned>(msg.tag())` replaces `unsigned{msg.tag()}`.
+
+### Approved 3.4 exception: names qbm-http no longer has
+
+`HeaderValidator::validate_request_pseudo_headers()` is gone (Huly QB-1195), and so is `detail::lower_header_name()` of
+the HTTP/3 header (Huly QB-1191): the names it was given are lowercase already. `qbm::llhttp` is not installed: the
+parser is inside the module, and a program that declares `http_execute()` itself includes `<qbm/http/vendor/llhttp.h>`
+instead (Huly QB-1139). `PushPromiseFailureReason` has one more value, `PEER_HEADER_LIST_SIZE_EXCEEDED`, for a `switch`
+that names each (Huly QB-1240).
+
+`Http2ServerStream` has no member any more for the method, the target, the decoded fields and the last header block of
+its request, which `assembled_request` holds, nor an `application_tracking_id` (Huly QB-1215).
+`send_continuation_frames()` of an HTTP/2 protocol is private: `send_headers_with_continuation()` sends the whole block
+(Huly QB-1284).
+
+With `QB_STDOUT_LOGGING` and no `QB_WITH_LOGGING`, a `LOG_HTTP_*` macro is a statement, no longer an expression (Huly
+QB-1283): it stands on a line of its own.
+
+### Approved 3.4 exception: the clock of a breaker and of a limiter
+
+`ask_guarded()` and `rate_limiter::acquire(ctx)` hand their `CircuitBreaker` and their limiter the monotonic clock,
+where they handed `ctx.time()`, a date (Huly QB-1199). Every call compiles unchanged. A program that also calls
+`allow()`, `on_failure()`, `on_abandoned()`, `try_acquire()` or `tokens()` itself on one of them gives it
+`qb::mono_now()`. With a date beside the other clock, a breaker stays open or lets a call in at once, and a limiter
+stops refilling or fills at once. Each of the five has a form that takes a `qb::mono_time` beside the one that takes
+nanoseconds (Huly QB-1420): a pointer to one names its type, `auto` no longer does.
+
+### Approved 3.4 exception: the callbacks and the ids of a cancellation token
+
+`get_state()->callbacks` of a `cancellation_token` is a type of qb's own, no longer a `std::vector` (Huly QB-1284): a
+program adds a callback with `on_cancel()` and takes it away with `remove_on_cancel()`. The id of a callback is a
+`std::uint64_t`, as it was, and takes more than 32 bits from the first one: kept in an `int`, it removes nothing.
+
+### Approved 3.4 exception: new names beside a program's own
+
+qb's streams have new functions, `pause_reading()`, `resume_reading()`, `reading_paused()` (Huly QB-1270) and
+`protocol_pass()` (Huly QB-1278). A class that has one of these names from another base too says which base it calls. A
+callback of `connect()` that can take `(Socket &&, std::error_code const &)` is given the error (Huly QB-1284): a lambda
+that takes any number of arguments, and is written for one, names that one. `event::disconnect_reason` (Huly QB-1283)
+and the `kind` of `qb::io::quic::backend_event` (Huly QB-1284) have new values, for a `switch` that names each.
+`report_abandoned_coroutine_frames()` takes the reason as a third argument (Huly QB-1246).
+
+### Approved 3.4 exception: what an error ends
+
+An exception that leaves a handler ends its connection, with `disconnect_reason::handler_error`, where for most handlers
+it ended the process (Huly QB-1283). A UDP object, an acceptor, a `file_watcher` or a QUIC endpoint goes on. A program
+that something restarts when it stops, stops itself at that reason.
+
+An async UDP object goes on after a datagram longer than its buffer takes, or one that the system refuses to send, where
+it ended (Huly QB-1284). `transport::udp::dropped_reads()` and `dropped_writes()` count these datagrams, and a `read()`
+or a `write()` that meets one answers `qb::io::ErrDatagramDropped`.
+
+A QUIC server asked for a stream of a connection it does not hold throws `std::runtime_error`, where it opened the
+stream on its only connection (Huly QB-1284). `quic::event::connection_closed` tells the code and the reason that the
+peer sent, where it told 0 and a fixed text; `code_space` says what the code is a code of (Huly QB-1284).
+
+### Approved 3.4 exception: the connection string of qbm-pgsql, and `connect()` on a ready connection
+
+Each part of a connection string is applied, or the string is refused (Huly QB-1283). What followed the `]` was ignored:
+`?ssl_verify=full` there now verifies the certificate of the server. Refused are any other text after the `]`, but for
+`channel_binding` and `require_auth`; a `?` before the `]`; an `=` in the host or the database; a string with no
+`[database]` or no `]`; and an IPv6 address in brackets, which is written `::1:5432`. An `=` in the user or the password
+is kept, where it was dropped.
+
+`connect()` given a string or options, on a ready connection, answers `true` only if the session was made under the same
+options, the alias aside; under others it answers `false` and keeps the session, where it answered `true` (Huly
+QB-1283). `error::field_type_mismatch` is an `error::client_error` (Huly QB-1307): its `catch` comes first.
+
+### Approved 3.4 exception: the requests of qbm-http's clients
+
+On HTTP/1.1, `set_request_timeout()` covers a request from its push to its answer, where the wait behind other requests
+and the wait for the answer each had it whole (Huly QB-1284): a program that queues requests raises it. On the three
+clients, a request keeps the timeout in force when it is pushed, and a later one no longer reaches it (Huly QB-1284).
+
+A request with a field that cannot be sent is answered `400`, and nothing of it is sent; the HTTP/2 client dropped the
+field and sent the rest (Huly QB-1191). An HTTP/1.1 client destroyed while a `connect(cb)` waits calls `cb` with
+`false`, and `connect(cb)` of an HTTP/3 client that is closing answers `true` and connects after the close (Huly
+QB-1246).
+
+### Approved 3.4 exception: the requests that qbm-http's servers read
+
+The target `//host/path` is a path, which the router serves as `/host/path`, where `host` was read as the host (Huly
+QB-1177). A chunk is judged by the size it declares, where 3.3 compared `max_chunk_size` with each piece read (Huly
+QB-1248): one that declares more than the body may still take is answered `413`. `max_chunk_size` sets no limit by
+default (Huly QB-1421); one that the program sets with `set_request_limits()` now holds, and a client of qb 3.3 sends a
+chunked body as one chunk. A request line with no version, or with `HTTP/2.0`, is answered `505` (Huly QB-1186).
+`Connection: close` wins over `keep-alive` and over `session::keep_alive(true)` (Huly QB-1248).
+
+`parse_cookies()` leaves out a name without `=`, where it gave a cookie with no value, and keeps the other pairs of a
+header with a malformed one (Huly QB-95). A field of a response whose value starts or ends with a space or a tab is
+refused on HTTP/2 and HTTP/3, and the stream is reset (Huly QB-1191).
 
 ## Binary compatibility
 
