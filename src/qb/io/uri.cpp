@@ -1655,7 +1655,9 @@ uri::normalize_path(std::string &path) noexcept try {
     // library's search for one octet, and searched again only once it is passed: the path is read once for each. The
     // library's search for the next of the two (find_first_of) is prepared again for each segment, a few octets long --
     // a table of 256 octets cleared or a vector routine called by MSVC's -- and libstdc++'s tests the pair octet by
-    // octet, twice the instructions of v3.3.0 on segments of 400 octets (Huly QB-1453).
+    // octet, twice the instructions of v3.3.0 on segments of 400 octets (Huly QB-1453). A segment is built in its place
+    // in the vector: built apart, it is moved there, a call of std::string's move constructor under g++-14, whose
+    // inlining budget for this unit is spent before it gets here.
     std::vector<std::string> segments;
     size_t                   start     = is_absolute ? 1 : 0;
     size_t                   slash     = path.find('/', start);
@@ -1663,7 +1665,7 @@ uri::normalize_path(std::string &path) noexcept try {
 
     for (size_t pos; (pos = std::min(slash, backslash)) != std::string::npos; start = pos + 1) {
         if (pos > start) {
-            segments.push_back(path.substr(start, pos - start));
+            segments.emplace_back(path, start, pos - start);
         }
         if (pos == slash)
             slash = path.find('/', pos + 1);
@@ -1673,11 +1675,13 @@ uri::normalize_path(std::string &path) noexcept try {
 
     // Add the last segment if it exists
     if (start < path.size()) {
-        segments.push_back(path.substr(start));
+        segments.emplace_back(path, start);
     }
 
-    // Process "." and ".." segments
+    // Process "." and ".." segments. No more are kept than were read, and room for all of them is taken once: a vector
+    // that grows moves every string it holds, at each step.
     std::vector<std::string> normalized;
+    normalized.reserve(segments.size());
     for (const auto &segment : segments) {
         if (segment == ".") {
             // Skip current directory
