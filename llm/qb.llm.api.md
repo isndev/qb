@@ -66,7 +66,7 @@ A single 64-bit numeric value: `[generation:32 | core:8 | slot:24]`. Public `Cor
 
 Every actual actor, including a service, has a nonzero-generation instance ID. A released slot advances generation; exhaustion retires the slot instead of wrapping. Exact handles/events never resolve a replacement within one engine run. Logical service addresses intentionally select the current service when received. IDs have no engine/node namespace and no process-wide or durable uniqueness guarantee. This layout breaks source compatibility with the old 32-bit codec and changes ABI: rebuild all consumers/modules/plugins consistently. No release-version or performance conclusion follows from the layout. Source: `src/qb/core/ActorId.h` (`ActorId`, `BroadcastId`, `std::hash<qb::ActorId>`), `src/qb/core/detail/actor_id_pool.h` (`ActorIdPool`), `src/qb/core/VirtualCore.cpp` (`ActorIdPool::release`).
 
-<!-- src: src/qb/core/ActorId.h:414-420,435-478,479-542,704-710; src/qb/core/detail/actor_id_pool.h:41-90; src/qb/core/VirtualCore.cpp:2652-2668 -->
+<!-- src: src/qb/core/ActorId.h:414-420,435-478,479-542,704-710; src/qb/core/detail/actor_id_pool.h:41-90; src/qb/core/VirtualCore.cpp:2669-2685 -->
 
 ### `class qb::BroadcastId : public ActorId`
 Targets all actors on one core (slot `BroadcastSid`, generation zero). Default ctor deleted; an input core outside 0..255 produces an invalid ID. Source: `src/qb/core/ActorId.h` (`BroadcastId`).
@@ -309,10 +309,10 @@ An event that reaches no actor is a dead letter: the core that dropped it counts
 *   `enum class DownReason : std::uint8_t { killed, init_failed, init_threw, core_stopped, unknown }` — `killed`: `kill()`, a `KillEvent`, the engine's shutdown; `init_failed`: `onInit()` returned false or missed its activation deadline; `init_threw`; `core_stopped`: its core had stopped when the watch reached it, or ended on an exception; `unknown`: no actor held the id _(`DeathWatch.h:41-59`)_.
 *   `inline constexpr std::size_t DownReasons = 5`; `constexpr std::string_view down_reason_name(DownReason) noexcept`.
 *   `struct DownEvent : Event { ActorId watched; DownReason reason; DownEvent(); DownEvent(ActorId gone, DownReason why) noexcept; }` — `getSource()` is the watched id too _(`DeathWatch.h:85-102`)_.
-*   A target-down answer follows that actor's destructor; the reaper calls `__on_actor_down__` afterwards. _(`VirtualCore.cpp:1487-1511, src/qb/core/VirtualCore.cpp:2176-2193`)_
-*   `unknown` needs no target destructor: the target core answers an unresolved target; the watcher answers an unconfigured core. _(`VirtualCore.cpp:1936-1940, :2069-2073`)_
-*   `core_stopped` needs no target destructor: the watcher answers a core it observes stopping or stopped. _(`VirtualCore.cpp:1944-1951, :2119-2142`)_
-*   One answer per watch; nothing follows `unwatch()`; a ticket prevents an earlier answer from closing a later logical-address watch; full instance generations distinguish replacements. No cost to an actor nobody watches, none to a pass; internal watch events are never dead letters. _(`VirtualCore.cpp:1807-1809, :1893-1902, :2098-2117`)_
+*   A target-down answer follows that actor's destructor; the reaper calls `__on_actor_down__` afterwards. _(`VirtualCore.cpp:1487-1511, src/qb/core/VirtualCore.cpp:2193-2210`)_
+*   `unknown` needs no target destructor: the target core answers an unresolved target; the watcher answers an unconfigured core. _(`VirtualCore.cpp:1953-1957, :2086-2090`)_
+*   `core_stopped` needs no target destructor: the watcher answers a core it observes stopping or stopped. _(`VirtualCore.cpp:1961-1968, :2136-2159`)_
+*   One answer per watch; nothing follows `unwatch()`; a ticket prevents an earlier answer from closing a later logical-address watch; full instance generations distinguish replacements. No cost to an actor nobody watches, none to a pass; internal watch events are never dead letters. _(`VirtualCore.cpp:1824-1826, :1910-1919, :2115-2134`)_
 
 ### Events (`<qb/core/Event.h>`)
 
@@ -353,8 +353,8 @@ Service-to-service event.
 
 #### Event templates
 *   `[T<_Args...>] struct WithData : Event { std::tuple<_Args...> data; explicit WithData(_Args&&...); }`
-*   `[T<_Args...>] class WithoutData : Event {}` — a **template** (`_Args...` is a placeholder, unused): spell it `WithoutData<>`, never bare `WithoutData` _(`Event.h:975-976`)_.
-*   `[T<_Args...>] struct AskData : WithoutData<_Args...> {}` — likewise `AskData<>` _(`Event.h:984-985`)_.
+*   `[T<_Args...>] class WithoutData : Event {}` — a **template** (`_Args...` is a placeholder, unused): spell it `WithoutData<>`, never bare `WithoutData` _(`Event.h:982-983`)_.
+*   `[T<_Args...>] struct AskData : WithoutData<_Args...> {}` — likewise `AskData<>` _(`Event.h:991-992`)_.
 *   `[T<_Args...>] struct FillEvent : WithData<_Args...> { FillEvent(); explicit FillEvent(_Args&&...); }`
 
 Aliases: `using VirtualPipe = allocator::segmented_pipe<EventBucket>;` — a segmented FIFO (256 KB segments from a per-core `segment_pool`, carved eight to a 2 MB slab from the process-wide `allocator::slab_cache`) that never moves a queued event; `Actor::push`'s returned reference is valid until the handler that obtained it returns.
