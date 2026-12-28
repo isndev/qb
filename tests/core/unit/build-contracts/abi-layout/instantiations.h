@@ -226,6 +226,9 @@ inline constexpr std::size_t laid_out[] = {
     sizeof(qb::io::protocol::handshake<handshake_io_stub>),
     sizeof(qb::io::ostream<io_stub>),
     // coroutines
+    // a task's last awaiter in the form cl takes, which no other compiler makes by itself
+    sizeof(qb::io::async::task<int>::promise_type::final_awaiter<true>),
+    sizeof(qb::io::async::task<void>::promise_type::final_awaiter<true>),
     sizeof(qb::io::async::generator<int>),
     sizeof(qb::io::async::async_generator<int>),
     sizeof(qb::io::async::channel<int>),
