@@ -1000,10 +1000,11 @@ policy.
 - **A burst of coroutines spreads its frames in the scheduler's tables (Huly QB-1422).** The tables of the frames that
   are owned, queued and suspended take a quarter of their slots up to 8192 of them, and half past that; they keep the
   size of the largest burst their thread has run. On an Apple M4 Pro, each frame at another address at each run, a
-  coroutine that gives the loop one turn and ends costs 66 ns in a program whose bursts are of 1,000, 93 ns in 3.3.0,
-  and 71 ns in both at 5,000 (`BM_Coroutine_SpawnYieldThroughput`, one size per process). One that completes at once
-  costs 53 ns at 1,000, 57 ns in 3.3.0, and 54 ns at 5,000, 50 ns in 3.3.0. A program that repeats the very same burst
-  and nothing else lets the processor learn the addresses: 3.3.0 is then faster from 500 coroutines up, by 5 to 40 %.
+  coroutine that gives the loop one turn and ends costs 67 ns in a program whose bursts are of 1,000, 97 ns in 3.3.0,
+  and 69 ns at 5,000, 74 ns in 3.3.0 (`BM_Coroutine_SpawnYieldThroughput`, one size per process). One that completes at
+  once costs 43 ns at 1,000, 65 ns in 3.3.0, and 40 ns at 5,000, 51 ns in 3.3.0. A program that repeats the very same
+  burst and nothing else lets the processor learn the addresses: a coroutine that gives the loop one turn then costs
+  less in 3.3.0, 60 ns against 68 at 1,000 and 52 against 68 at 5,000.
 
 - **A `CoroutineScheduler` destroys the coroutines it owns when it is destroyed, and abandons them only in the orders
   where it cannot (Huly QB-1246).** In 3.3.0 a scheduler you own directly left its parked coroutines undestroyed. It
