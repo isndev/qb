@@ -1233,6 +1233,17 @@ policy.
 
 ### Fixed
 
+- **`qb::from_iso8601()` reads what `qb::to_iso8601()` writes, and nothing else (Huly QB-1474).** It read with
+  `std::get_time`: text after the `Z` was ignored, and February 30 gave March 1 or 2. It now takes the whole of
+  `YYYY-MM-DDTHH:MM:SSZ`, the `Z` included, and a date that exists; for any other text it returns `std::nullopt`. The
+  years before 0 and past 9999 are read as `to_iso8601()` writes them, where the clock holds them. As before, a fraction
+  of a second is refused and second 60 is the next minute's first. `qb::parse_utc()` still follows `std::get_time` and
+  your format.
+
+- **`enable_server_session_caching(ctx, 0)` takes the limit away (Huly QB-1477).** A size of 0 was documented as no
+  limit, and left the limit set before. `enable_session_caching(0)` of a TLS listener follows. Without a size, the
+  listener's cache has OpenSSL's default, as before.
+
 - **A handler that closes its object's transport ends the object (Huly QB-1424).** `close()` or `transport().close()`,
   called in a handler of a message, of the connection's other events or of its `with_timeout` timer, ends the object
   when that handler returns: `on(disconnected)` once (on each base of an object on two), with `user_initiated`
@@ -3157,6 +3168,14 @@ policy.
   text there is no memory for is told as `out of memory`, and the context is not `ok()`.
 
 ### Documentation
+
+- **The pages say when a callback given to `qb::io::async::defer()` can run (Huly QB-1475).** They said that it runs
+  after the handler returns. A handler that runs the loop itself, with `run_sync()` or `run_until()`, runs it there,
+  before it returns. Correct code that replaces, in such a callback, the object its handler uses: return without running
+  the loop again.
+
+- **The QUIC reference says what the built-in engine leaves unused (Huly QB-1477).** It ignores
+  `settings::stream_recv_window` and `settings::enable_keylog`, and `stats::retransmits` stays at 0, in 3.3.0 too.
 
 - **The networking pages await a connection inside the actor (Huly QB-1385).** Three gave `tcp::connect` a
   callback that captures `this`, in 3.3.0 too. The connector belongs to the event loop: if the actor is killed during
