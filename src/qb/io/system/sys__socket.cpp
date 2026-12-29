@@ -341,7 +341,7 @@ reached_itself(socket_type s, unsigned short port) {
     socket::get_optval(s, SOL_SOCKET, SO_ERROR, met); // the reset it met, that connection's, read away
 #else
     ::linger reset{};
-    reset.l_onoff = 1; // for no time: the close sends a reset, and the port is free at once
+    reset.l_onoff = 1; // for no time: the close sends a reset, and nothing keeps the port (no TIME_WAIT)
     socket::set_optval(s, SOL_SOCKET, SO_LINGER, reset);
 #endif
     socket::set_last_errno(ECONNREFUSED);

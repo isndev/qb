@@ -74,6 +74,7 @@
 #endif
 
 #include "../../shared/coroutine_test_support.h"
+#include "../../shared/loopback_fixture.h"
 #include "../../shared/unix_socket_path.h"
 
 using namespace std::chrono_literals;
@@ -127,6 +128,13 @@ was_reached(qb::io::tcp::listener const &server) {
     return server.accept(taken) == 0;
 }
 
+/// Whether a connection comes to `server`, which may be told of it after its client is.
+[[nodiscard]] bool
+is_reached(qb::io::tcp::listener &server) {
+    qb::io::tcp::socket taken;
+    return qb::io::test::accept_within(server, taken, 5s);
+}
+
 /// A datagram object that counts how it ends; what is published on it is what its cases ask.
 class DatagramObject : public qb::io::async::udp::server<DatagramObject> {
 public:
@@ -177,12 +185,27 @@ error_of(int answer) noexcept {
 }
 
 /// The error of a plain bind() to `at`: 0 where no socket holds that port. A listener does not ask it: its SO_REUSEADDR lets it
-/// listen, on macOS, on the port of a socket that is still connected.
+/// listen, on macOS, on the port of a socket that is still connected. There the port of a connection its close reset is free some
+/// tenths of a millisecond after that close, at times (Huly QB-1486): it is asked again for a second. The port of one closed
+/// without a reset waits for half a minute.
 [[nodiscard]] int
 held(qb::io::endpoint const &at) {
-    qb::io::socket plain;
-    EXPECT_TRUE(plain.open(at.af(), SOCK_STREAM, 0));
-    return error_of(plain.bind(at));
+    auto const asked = [&at] {
+        qb::io::socket plain;
+        EXPECT_TRUE(plain.open(at.af(), SOCK_STREAM, 0));
+        return error_of(plain.bind(at));
+    };
+#if defined(__APPLE__)
+    auto const until  = std::chrono::steady_clock::now() + 1s;
+    int        answer = asked();
+    while (answer == EADDRINUSE && std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(50us);
+        answer = asked();
+    }
+    return answer;
+#else
+    return asked();
+#endif
 }
 
 #if defined(__linux__) || defined(_WIN32)
@@ -680,18 +703,18 @@ TEST(SocketRefusals, AUnixPathIsNamedInAnyAlphabet) {
         {
             qb::io::tcp::socket client;
             EXPECT_EQ(error_of(client.connect_un(file)), 0);
-            EXPECT_TRUE(was_reached(server));
+            EXPECT_TRUE(is_reached(server));
         }
         {
             qb::io::tcp::socket client;
             EXPECT_TRUE(taken(client.n_connect_un(file)));
-            EXPECT_TRUE(was_reached(server));
+            EXPECT_TRUE(is_reached(server));
         }
 #ifdef QB_HAS_SSL
         {
             qb::io::tcp::ssl::socket client;
             EXPECT_TRUE(taken(client.n_connect_un(file)));
-            EXPECT_TRUE(was_reached(server));
+            EXPECT_TRUE(is_reached(server));
         }
 #endif
 #if !defined(_WIN32) // no AF_UNIX datagram there

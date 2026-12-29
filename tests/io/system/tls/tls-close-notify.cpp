@@ -5660,12 +5660,25 @@ complete_into(Completion &completion) {
     };
 }
 
+/// Accepts the next connection of `listener`, in either mode, which it keeps: one that does not block may be told of the
+/// connection after its client is (Huly QB-1486).
+[[nodiscard]] bool
+takes_the_next(qb::io::tcp::listener &listener, qb::io::tcp::socket &taken) {
+    const auto deadline = steady::now() + 5s;
+    while (listener.accept(taken) != qb::io::SocketStatus::Done) {
+        if (steady::now() >= deadline)
+            return false;
+        std::this_thread::sleep_for(1ms);
+    }
+    return true;
+}
+
 /// The raw server accepts the connector's connection from `listener` and answers its handshake until `done`.
 template <typename Done>
 void
 serve_the_handshake(qb::io::tcp::listener &listener, RawPeer &peer, Done &&done) {
-    pump(20ms); // the connect is under way: the kernel completed it into the listener's backlog
-    ASSERT_EQ(listener.accept(peer.tcp), qb::io::SocketStatus::Done);
+    pump(20ms); // the connect is under way: the kernel completes it into the listener's backlog
+    ASSERT_TRUE(takes_the_next(listener, peer.tcp));
     ASSERT_NO_FATAL_FAILURE(peer.attach());
     const auto deadline    = steady::now() + 4s;
     bool       theirs_done = false;
@@ -6564,7 +6577,7 @@ TEST_F(TlsCloseNotify, AStarttlsNegotiationThatFailsIsToldItsOwnCallsErrorElseAR
         qb::io::async::tcp::starttls_connect<qb::io::tcp::ssl::socket, declining_negotiator>(remote, complete_into(completion), 60s, false);
         std::this_thread::sleep_for(20ms);
         qb::io::tcp::socket its_peer, other, others_peer;
-        ASSERT_EQ(listener.accept(its_peer), qb::io::SocketStatus::Done);
+        ASSERT_TRUE(takes_the_next(listener, its_peer));
         int left = 0;
         switch (planted) {
             case plant::none:
@@ -6578,7 +6591,7 @@ TEST_F(TlsCloseNotify, AStarttlsNegotiationThatFailsIsToldItsOwnCallsErrorElseAR
             case plant::another_connections_reset: {
                 ASSERT_EQ(other.connect_v4("127.0.0.1", port), qb::io::SocketStatus::Done);
                 std::this_thread::sleep_for(20ms);
-                ASSERT_EQ(listener.accept(others_peer), qb::io::SocketStatus::Done);
+                ASSERT_TRUE(takes_the_next(listener, others_peer));
                 reset_connection(others_peer);
                 std::this_thread::sleep_for(20ms);
                 char octet = 0;
@@ -6636,7 +6649,7 @@ TEST_F(TlsCloseNotify, AStarttlsNegotiationThatFailsIsToldItsOwnCallsErrorElseAR
         r.connect(completion);
         std::this_thread::sleep_for(20ms);
         qb::io::tcp::socket its_peer;
-        ASSERT_EQ(listener.accept(its_peer), qb::io::SocketStatus::Done);
+        ASSERT_TRUE(takes_the_next(listener, its_peer));
         r.peer(its_peer);
         ASSERT_TRUE(pump_while_not([&] { return completion.called; }, kWithinTheLinger)) << "the connector never completed";
         const int expected = r.expected == -1 ? t::g_left_by_its_call : r.expected;
@@ -7339,7 +7352,7 @@ TEST_F(TlsCloseNotify, AStarttlsNegotiationsFailureIsHandedTypedAsTheThreadsErro
         r.connect(s);
         std::this_thread::sleep_for(20ms);
         qb::io::tcp::socket its_peer;
-        ASSERT_EQ(listener.accept(its_peer), qb::io::SocketStatus::Done);
+        ASSERT_TRUE(takes_the_next(listener, its_peer));
         r.peer(its_peer);
         ASSERT_TRUE(pump_while_not([&] { return s.called; }, kWithinTheLinger)) << "the connector never completed";
         std::cout << "[  TYPED   ] " << r.what << ": the code " << s.code.category().name() << " " << s.code.value() << ", the thread's error "
