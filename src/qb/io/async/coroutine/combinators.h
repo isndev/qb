@@ -636,8 +636,8 @@ when_any(Tasks... tasks) {
     return when_any_awaiter<detail::to_task_t<Tasks>...>(detail::to_task(std::move(tasks))...);
 }
 
-// Vector version: same lifetime rule as when_all_vector — shared state and
-// a free function with explicit index parameter stored in the coroutine frame.
+// The vector overload follows when_all_vector_awaiter. It shares the state and uses
+// a free function whose coroutine frame holds the index.
 template <typename T>
 class when_any_vector_awaiter {
     static constexpr char const *qb_suspension_kind = "when_any"; ///< suspension tracking (coroutine/tracking.h)

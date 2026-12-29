@@ -106,7 +106,7 @@ public:
 
     /**
      * @brief Release the native handle of the accepted SSL socket.
-     * @param Unused parameter (required by the stream/protocol contract).
+     * The transport passes a byte count. This operation ignores it.
      *
      * This mirrors `transport::accept::flush()`: at this point
      * `protocol::accept::onMessage()` has already `std::move()`d the
@@ -127,8 +127,8 @@ public:
     /**
      * @brief End-of-file handling (no-op)
      *
-     * This is a placeholder method with no implementation as
-     * connection acceptance doesn't have an EOF concept.
+     * The listener accepts connections. Each accepted socket
+     * handles the end of its own byte stream.
      */
     void
     eof() const noexcept {}

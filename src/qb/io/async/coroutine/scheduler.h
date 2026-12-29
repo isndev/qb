@@ -39,9 +39,9 @@
 #include <qb/ev/ev++.h>
 #include <qb/system/time.h> // qb::duration (parked_coroutine::age)
 #include <qb/utility/branch_hints.h>
-// Same guard as qb/io/async/event/base.h: ev.h's fallback lookup for the generated ev_config.h is
-// __has_include-guarded, so a missing include path silently flips EV_MULTIPLICITY from 1 to 4 and
-// desynchronises every ev_* prototype from the compiled libqev.a. Fail loudly instead.
+// Use the same check as event/base.h for the configuration of libqb-ev.a.
+// The fallback in ev.h normally gives 4. Both 1 and 4 enable the loop parameter.
+// Only 1 passes the configuration check below.
 #if !defined(EV_MULTIPLICITY) || (EV_MULTIPLICITY) != 1
 #error "qb: libev configuration header not reached (EV_MULTIPLICITY != 1). qb::io's exported \
 QB_EV_CONFIG_H=<qb/ev/ev_config.h> definition, or the include directory carrying it, is missing."

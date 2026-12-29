@@ -46,7 +46,7 @@
  *
  * ```sh
  * nm -g <prefix>/lib/libqb-io.a | grep qb_abi        # -> _qb_abi_cacheline_64
- * strings <prefix>/lib/libqb-io.a | grep '^qb-abi '  # -> qb-abi qb=3.0.0 cacheline=64 ...
+ * strings <prefix>/lib/libqb-io.a | grep '^qb-abi '  # -> qb-abi qb=<version> cacheline=64 ...
  * ```
  *
  * On MSVC and clang-cl the same axes are additionally emitted as `#pragma detect_mismatch`
@@ -72,32 +72,32 @@
  *
  * | axis | symbol | why it qualifies (measured) |
  * |---|---|---|
- * | qb version and identity layout | `qb_abi_version_M_m_p_actor64` | installed headers and archive are one unit; nothing else detects skew,
- * and it is the axis that catches a consumer compiled without qb's CMake usage requirements at all | | cache line | `qb_abi_cacheline_N` |
- * `sizeof(qb::Event)` 64 -> 128, `CoroutineFrameAllocator::kAlign` 64 -> 128 | | exceptions | `qb_abi_exceptions_[01]` | `-fno-exceptions`
- * forks 8 inline bodies, of which `router::memh<Event,true,void>::subscribe` and `nanolog::NanoLogLine::operator<< <uint16_t>` are *also*
- * defined by the archive | | coroutine debug | `qb_abi_coroutine_debug_[01]` | `QB_DEBUG_COROUTINES` grows `task<T>::promise_type` 32 -> 40 | |
- * jthread source | `qb_abi_std_jthread_[01]` | `QB_COMPAT_FORCE_THREAD_FALLBACK` (or a standard library without `__cpp_lib_jthread`) swaps
- * `qb::jthread` 16 -> 24 and moves every member after it: `qb::Main` 88 -> 96, `qb::VirtualCore` 8648 -> 8656 | | actor identity |
- * `qb_abi_actor_id_64` | identities widen from 32 to 64 bits and change the event header layout (occupied header 16 to 24 bytes measured on
- * arm64) |
+ * | Version and identity | `qb_abi_version_M_m_p_actor64` | Checks the installed headers against the archive. |
+ * | Cache line | `qb_abi_cacheline_N` | Event size and coroutine frame alignment changed from 64 to 128. |
+ * | Exceptions | `qb_abi_exceptions_[01]` | Disabling exceptions changes inline bodies also defined in the archive. |
+ * | Coroutine debug | `qb_abi_coroutine_debug_[01]` | `task<T>::promise_type` grew from 32 to 40 bytes. |
+ * | Thread implementation | `qb_abi_std_jthread_[01]` | The fallback changes the size of `qb::jthread`. |
+ * | Actor identity | `qb_abi_actor_id_64` | The occupied event header grew from 16 to 24 bytes on arm64. |
+ *
+ * The thread fallback grew `qb::jthread` from 16 to 24 bytes. This moved later members
+ * and grew `qb::Main` from 88 to 96 bytes and `qb::VirtualCore` from 8648 to 8656 bytes.
  *
  * Deliberately **excluded**, each for a reason that must be re-argued before it changes:
  *
- * - **`NDEBUG`** — selects **no** layout of a record qb declares, nor do `_DEBUG`, `DEBUG` and the optimizer's level. Under MSVC `_DEBUG` also
- *   picks the debug standard library (`_ITERATOR_DEBUG_LEVEL` 2), whose containers, and a qb record holding one, are laid out otherwise;
- *   qb's build sets level 0, and the linker refuses a mix (LNK2038). Two guards hold qb's part, one reads, one measures:
- *   `qb/scripts/check-abi-macro-split.py` refuses each line of qb's headers a build-mode conditional compiles that no pinned reason answers;
- *   ctest `qb-core-test-unit-abi-layout-modes` (clang) compares every record one TU lays out in seven modes, each body of qb's headers holding
- *   storage laid out but those listed (no vtable), and what a class or alias template names with defaults left out. Neither holds a width in a
- *   specialization no TU lays out. A Debug consumer of a Release archive is *supported, CI-tested*: `.github/workflows/install-consume.yml`
- *   builds Release, Debug **and** an unset `CMAKE_BUILD_TYPE`, CMake's **default**; `NDEBUG` in the fingerprint would make it a link failure.
+ * - **`NDEBUG`** does not select a qb record layout. Neither do `_DEBUG`, `DEBUG` or the optimization level.
+ *   On MSVC, `_DEBUG` also selects debug containers with `_ITERATOR_DEBUG_LEVEL` 2. That changes their layout
+ *   and the layout of any record holding one. The build sets level 0. The linker rejects a mix with LNK2038.
+ *   `qb/scripts/check-abi-macro-split.py` checks the reasons for build-mode conditionals in the headers.
+ *   `qb-core-test-unit-abi-layout-modes` compares record layouts in seven modes. Neither check covers a
+ *   specialization whose layout is never instantiated. A Debug consumer can link to a Release archive.
+ *   `.github/workflows/install-consume.yml` covers Release, Debug and an unset `CMAKE_BUILD_TYPE`.
+ *   Adding `NDEBUG` to the fingerprint would break that use.
  *
- *   The residual is **open, not fixed** — say so here rather than describing a remedy as though it had been applied. `assert(` sites and
- *   `#if*NDEBUG` blocks still sit inside `inline` and template bodies in shipped headers (readme/7_reference/building.md counts them): two
- *   TUs that disagree on `NDEBUG` emit two bodies under one vague-linkage symbol; **object order alone** decides which survives. Measured on
- *   macOS/ld-prime and Linux/GNU ld 2.44: `main.o tu_dbg.o` -> `exit=0` (no assert), `tu_dbg.o main.o` -> `exit=134` (`async_mutex::unlock`,
- *   `qb/io/async/coroutine/sync.h`).
+ *   **Open issue.** Shipped inline functions and templates still contain assertions and `NDEBUG` checks.
+ *   See `readme/7_reference/building.md`. Translation units that differ on `NDEBUG` can emit different bodies
+ *   for the same symbol. Object order alone can decide which survives. On macOS and Linux, linking
+ *   `main.o tu_dbg.o` gave exit status 0. Reversing the order gave 134 when the assertion fired in
+ *   `async_mutex::unlock` in `qb/io/async/coroutine/sync.h`.
  *
  *   It stays open because every candidate fix costs more than it saves: compiling the asserts
  *   unconditionally puts a branch on `schedule_via_current` and `generator<T>::iterator::operator*`
@@ -111,16 +111,16 @@
  *   loud, at the first translation unit.
  * - **`-std=c++20` vs `-std=c++23`** — qb's compiled interfaces have no layout split.
  *   `qb::expected` differs by mode; modules must bridge returns and isolate inline symbols.
- * - **`QB_HAS_SSL` / `QB_HAS_QUIC` / `QB_HAS_COMPRESSION` / `QB_WITH_LOGGING`** — measured: they
- *   gate whole types (`qb::crypto::base64`, `qb::io::use<>::ssl`), never a member of a type that
- *   exists in both configurations, so a mismatch is a *compile* error, not silent corruption.
+ * - **`QB_HAS_SSL` / `QB_HAS_QUIC` / `QB_HAS_COMPRESSION` / `QB_WITH_LOGGING`** control optional features.
+ *   For example, SSL builds expose `qb::crypto::base64` and `qb::io::use<Derived>::tcp::ssl`.
+ *   Code that names either type without SSL support fails to compile.
  *   The one genuinely silent case (a hand-written `-I`/`-l` consumer seeing
  *   `quic::available() == false` while the archive reports `native_backend_ready() == true`) is
  *   caught here through the version axis, and its own fix is the `#error` treatment
  *   `qb/io/compression.h` and `qb/io/crypto_jwt.h` already use.
- * - **`QB_ENABLE_UDS`** — `qb/io/config.h` defines it unconditionally and every test on it is
- *   `defined(QB_ENABLE_UDS)`, so it cannot differ between two translation units. Verified:
- *   `-DQB_ENABLE_UDS=0` leaves `sizeof(qb::io::endpoint)` at 108.
+ * - **`QB_ENABLE_UDS`** is defined by `qb/io/config.h` if absent. Socket headers test whether it is
+ *   defined and whether the platform has `QB__HAS_UDS`. Defining it as zero leaves it defined.
+ *   The measured endpoint size was unchanged with `-DQB_ENABLE_UDS=0`.
  * - **Standard-library hardening / debug modes** (`_GLIBCXX_DEBUG`, `_LIBCPP_HARDENING_MODE`, …)
  *   — real ABI axes, but not qb's to arbitrate; the standard libraries carry their own ABI tags. Microsoft's
  *   `_ITERATOR_DEBUG_LEVEL` is refused at compile time instead, below: a DLL's import library carries no tag.

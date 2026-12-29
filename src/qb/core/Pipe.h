@@ -181,10 +181,10 @@ public:
      *         Valid until the handler or callback that obtained it returns — same contract as `push()`.
      *
      * @details
-     * Use this overload instead of `push()` when the event's **effective in-pipe size**
-     * exceeds `sizeof(_Event)` — for example when `_Event` owns a `shared_ptr` to a
-     * large heap-allocated container that you want the framework to account for during
-     * buffer growth decisions.
+     * Reserve space here for bytes you will write immediately after the event.
+     * An event that holds a pointer to a separate allocation needs no extra
+     * space for that allocation. The pipe stores the pointer as part of the
+     * event itself.
      *
      * Ordering guarantees are identical to `push()`.
      *

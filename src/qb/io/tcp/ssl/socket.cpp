@@ -352,7 +352,7 @@ set_alpn_protos_client(SSL_CTX *ctx, const std::vector<std::string> &protocols) 
 
     if (SSL_CTX_set_alpn_protos(ctx, serialized_protos.data(), static_cast<unsigned int>(serialized_protos.size())) != 0) {
         // SSL_CTX_set_alpn_protos returns 0 on success, non-0 on failure.
-        // Consider logging ERR_get_error() here
+        // The caller gets the failure through the return value.
         return false;
     }
     return true;
@@ -374,7 +374,7 @@ enable_server_session_caching(SSL_CTX *ctx, long cache_size) {
     if (cache_size != 0) { // 0 means unlimited for SSL_CTX_sess_set_cache_size, OpenSSL default is SSL_SESSION_CACHE_MAX_SIZE_DEFAULT
         SSL_CTX_sess_set_cache_size(ctx, cache_size);
     }
-    // SSL_CTX_set_timeout can also be relevant here. Using default for now.
+    // Keep the session timeout already set on this context.
     return true; // These functions typically return the previous value, not direct success/failure. Assuming success.
 }
 

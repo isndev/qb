@@ -743,7 +743,7 @@ public:
          * @endcode
          *
          * @tparam _Event The type of event to create and send
-         * @tparam Args Types of arguments to forward to the event constructor
+         * @tparam _Args Types forwarded to the event constructor.
          * @param args Arguments to forward to the event constructor
          * @return Reference to this EventBuilder for method chaining
          */
@@ -864,7 +864,7 @@ public:
     template <typename _ServiceActor>
     [[nodiscard]] _ServiceActor *getService() const noexcept;
 
-    // void setCoreLowLatency(bool state) const noexcept;
+    // Set the event loop latency with CoreInitializer::setLatency() before starting the core.
 
     /**
      * @brief Read the actor's live flag.

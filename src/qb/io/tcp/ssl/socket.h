@@ -705,9 +705,9 @@ public:
     int connect(endpoint const &ep, std::string const &hostname, qb::duration wtimeout) noexcept;
 
     /**
-     * @brief Establish a blocking SSL/TLS connection to a remote endpoint specified by a URI.
-     * @param u The `qb::io::uri` of the remote server. The URI's host is used for SNI if not overridden.
-     * @return 0 on success, non-zero error code on failure.
+     * @see connect(uri const &) for a single URI.
+     * For an IP connection that overload takes the host from the URI.
+     * For a local socket it builds the endpoint from the path and host.
      */
     /**
      * @brief Connect over TLS to the first of `endpoints` whose TCP connect succeeds (since 3.3).

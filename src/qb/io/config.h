@@ -31,10 +31,10 @@
 #ifndef QB_IO_CONFIG_HPP
 #define QB_IO_CONFIG_HPP
 /*
-** Uncomment or add compiler flag -DQB_HEADER_ONLY to enable qb core implementation
-*header
-** only
-*/
+ * QB_HEADER_ONLY makes QB__DECL inline and includes the system socket
+ * implementation from the source tree. The installed headers alone
+ * do not contain that implementation.
+ */
 // #define QB_HEADER_ONLY 1
 
 /**

@@ -153,4 +153,4 @@ public:
 };
 
 } // namespace qb
-#endif // QB_CORESET_H
+#endif // QB_CORE_SET_H

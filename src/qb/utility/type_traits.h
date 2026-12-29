@@ -303,7 +303,7 @@ struct is_mappish : std::bool_constant<associative_container<T>> {};
  * @struct is_pair
  * @ingroup TypeTraits
  * @brief Type trait to check if a type is a `std::pair`.
- * @tparam Args Deduced template parameters of the type being checked.
+ * The primary template accepts an unnamed pack of types.
  * @return `std::true_type` if the type is `std::pair<T,U>`, `std::false_type` otherwise.
  */
 template <typename...>
@@ -322,7 +322,7 @@ struct is_pair<std::pair<T, U>> : std::true_type {};
  * @typedef Void
  * @ingroup TypeTraits
  * @brief Helper alias to `void` for SFINAE purposes.
- * @tparam Args Ignored template parameters.
+ * The alias ignores its unnamed pack of types.
  * @details Used in `std::enable_if` and other SFINAE contexts to create a dependent void type.
  */
 template <typename...>

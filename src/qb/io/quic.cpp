@@ -1363,8 +1363,8 @@ private:
             if (it != _server_cid_index.end())
                 return server_connection(it->second);
         }
-        // Unsupported version with no matching connection: drop rather than
-        // attempting to accept (Version Negotiation is not implemented yet).
+        // An unsupported version can still identify an existing connection.
+        // With no match, drop the packet without sending a Version Negotiation packet.
         if (decode_rv != 0)
             return nullptr;
 

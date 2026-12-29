@@ -1150,8 +1150,8 @@ public:
 
     /**
      * @brief Establishes a connection with a non-blocking start and a bounded wait for completion.
-     * @params:
-     *        wtimeout: maximum wait time (microseconds); non-positive is clamped to zero (poll once).
+     * @param wtimeout Maximum wait as a qb::duration.
+     * A nonpositive duration allows one poll without waiting.
      *
      * @returns: [0].succeed, [-1].failed
      * @remark: Because on win32, there is no way to test whether the socket is
@@ -1205,8 +1205,8 @@ public:
 
     /**
      * @brief nonblock recv
-     * @params:
-     *       The timeout is in microseconds
+     * @param wtimeout Maximum wait as a qb::duration.
+     * The call can finish early if the peer closes the stream.
      * @details The bound limits the waits, not the work: once it has passed, what is there is read, with no more wait. In
      *          3.3.0 a thread that was held past it answered a short count with octets there to read (Huly QB-1284).
      * @returns:

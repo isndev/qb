@@ -488,7 +488,7 @@ VirtualCore::__receive__() {
             _self_pipe.pop_front(fence);
         }
     }
-    // global_core_events. `consume_all(func, scratch, chunk)`, not `dequeue(T*, n)`: the third
+    // Each peer ring has a separate budget. In consume_all(func, scratch, chunk), the third
     // argument is a PER-PRODUCER batch limit, so every peer core's ring is drained on every
     // turn. A shared budget would let one saturated producer consume it and starve the rest.
     const std::size_t consumed = _mail_box.consume_all(
@@ -501,12 +501,12 @@ VirtualCore::__receive__() {
     return self | (consumed != 0);
 }
 
-//    void VirtualCore::__receive_from__(CoreId const index) noexcept {
-//        _mail_box.ringOf(index).dequeue([this](EventBucket *buffer, std::size_t const
-//        nb_events) {
-//            __receive_events__(buffer, nb_events);
-//        }, _event_buffer.data(), MaxRingEvents);
-//    }
+// The mailbox callback borrows the scratch buffer for one batch.
+// It receives the number of buckets, then passes that span to the router.
+// While routing, _rx_len records how much of the buffer holds events.
+// If routing throws, the core destructor can find that batch.
+// A normal return clears the count. The next batch can then
+// reuse the same buffer.
 
 // -----------------------------------------------------------------------------
 // __flush_all__ / __flush_pipes__ — structured, deadlock-free outbound pipe drain.
@@ -528,13 +528,13 @@ VirtualCore::__receive__() {
 //
 // Backoff policy (monotonic, cache-friendly) -- entered only by a core with no inbound work of
 // its own; a core that has some bails at once and runs it (Huly QB-979, in the body):
-//   [0, SPIN_THRESHOLD)   pure spin + `qb::spin_loop_pause()` (CPU hint — no
-//                         scheduler involvement, minimal latency)
-//   [SPIN_THRESHOLD, YIELD_THRESHOLD) `std::this_thread::yield()` — give the
-//                         OS a chance to run the peer consumer, for `kFlushYieldTime` at most:
-//                         on a host with every CPU taken, one yield is a time slice
-//   >= YIELD_THRESHOLD    partial bail: wake the destination's mailbox and
-//                         return to the workflow loop.
+// Attempts start at one. Before kFlushSpinAttempts, a failed send
+// calls qb::spin_loop_pause() without yielding to the scheduler.
+// From kFlushSpinAttempts through kFlushYieldAttempts, the sender
+// yields after a failure unless the peer has stopped or the time
+// limit has expired. The clock starts just before the first yield.
+// If the event still cannot be sent, notify the destination and
+// keep the event for a later pass.
 //
 // A destination that has STOPPED is never waited for (Huly QB-1370): it drains nothing any more, so
 // what is queued for it once its ring is full is discarded, `peer_stopped` dead letters

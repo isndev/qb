@@ -208,9 +208,9 @@ class uri {
     constexpr static const char no_path[] = "/"; /**< Default path */
 
     bool parse_queries(std::size_t pos) noexcept; /**< Parse query parameters */
-    //    bool parse_v6(std::size_t pos) noexcept;                /**< Parse an IPv6
-    //    address */ bool parse_v4() noexcept;                               /**< Parse
-    //    an IPv4 address */
+    // parse() reads the host directly from the authority.
+    // For a bracketed address it looks for the closing bracket
+    // before it tries to split off a port.
 
     /// How parse() reads the source: as a URI reference (the constructors), or as one of the HTTP request-target
     /// forms a server receives (origin_form(), absolute_form(), authority_form()).

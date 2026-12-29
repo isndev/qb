@@ -1085,7 +1085,7 @@ public:
  *             lambda with a capture, a `std::function`, a class that does not copy, that shares itself, that may be a base
  *             of the object --, and the message says what to write. A copy does not see what the program changes in its
  *             own object after this call; what no trait can see is said in qb/utility/owned_callable.h
- * @param timeout Connection timeout in seconds (`0` = no deadline, same as before)
+ * @param timeout Connection timeout as a qb::duration. Zero means no deadline.
  * @param verify_peer For secure transports, whether to verify the server
  *                    certificate chain + hostname (default `true`, secure).
  *                    Pass `false` only for trusted/self-signed channels.
@@ -1122,7 +1122,7 @@ connect(uri const &remote, Func_ &&func, qb::duration timeout = qb::duration::ze
  * @param existing_socket Existing socket (moved from)
  * @param remote URI of the remote endpoint to connect to
  * @param func Callback function to call when connection completes
- * @param timeout Connection timeout in seconds (`0` = no deadline)
+ * @param timeout Connection timeout as a qb::duration. Zero means no deadline.
  */
 // Same constraint as the uri-first overload above — see its note. Keeping BOTH callback
 // overloads constrained is what stops the family from drifting apart again.

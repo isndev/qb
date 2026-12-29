@@ -186,7 +186,7 @@ llm/qb.llm.api.md	src/qb/io/async/tcp/connector.h:793-832	2e215c007850	run() try
 llm/qb.llm.api.md	src/qb/io/quic.cpp:1091-1120	76088d10274e	current_stats() const noexcept override {
 llm/qb.llm.api.md	src/qb/io/quic.cpp:1122-1127	15193e53649c	bool
 llm/qb.llm.api.md	src/qb/io/quic.cpp:1252-1275	89159f8537f9	// A stateless refusal spends no connection/TLS session state. One re...
-llm/qb.llm.api.md	src/qb/io/quic.cpp:1348-1373	f8042319de79	native_backend *
+llm/qb.llm.api.md	src/qb/io/quic.cpp:1348-1373	9b9abe78c449	native_backend *
 llm/qb.llm.api.md	src/qb/io/quic.cpp:1434-1440	73bd55085ba8	// Keep admission, Retry and TLS setup off the established-connection...
 llm/qb.llm.api.md	src/qb/io/quic.cpp:1725-1726	2fb715b5c05b	params.initial_max_streams_bidi            = _config.max_streams_bidi;
 llm/qb.llm.api.md	src/qb/io/quic.cpp:1978-1986	f4b8ced2987a	if (written == 0) {

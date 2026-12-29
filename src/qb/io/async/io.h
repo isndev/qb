@@ -501,8 +501,8 @@ class with_timeout : public base<with_timeout<_Derived>, event::timer> {
 public:
     /**
      * @brief Constructor that initializes the timeout.
-     * @param timeout Initial timeout value in seconds. A value of `0.0` or less disables the timeout initially.
-     *                The timer is started if `timeout` is greater than `0.0`.
+     * @param timeout Initial delay as a qb::duration.
+     *                A positive delay starts the timer. Zero or less leaves it disabled.
      */
     explicit with_timeout(qb::duration timeout = std::chrono::seconds(3))
         : _timeout(timeout > qb::duration::zero() ? qb::detail::to_ev_seconds(timeout) : 0.) // disabled: zero, as `getTimeout()` says
@@ -1878,9 +1878,9 @@ public:
     /**
      * @brief Constructor that schedules a function to be called after a timeout.
      * @param func The function to execute: copied into the Timeout from an lvalue, moved from an rvalue.
-     * @param timeout Timeout duration in seconds before execution. If `0.0` or less,
-     *                the function is executed immediately (or in the next loop iteration,
-     *                depending on `with_timeout` behavior) and this `Timeout` object is deleted.
+     * @param timeout Delay as a qb::duration. For a nonpositive delay,
+     *                the constructor runs the callback inline and arms
+     *                a timer only to delete the object.
      */
     template <typename F>
     requires std::is_constructible_v<_Func, F &&>
@@ -2048,18 +2048,18 @@ public:
 };
 
 /**
- * @brief Create an owned one-shot timer without relying on the self-deleting
- *        `Timeout<_Func>` pattern used by `callback()`.
+ * @brief Run a callback inline and return its one-shot timer.
+ * The timer has already fired when this overload returns.
  * @ingroup Async
  *
- * @tparam _Func Callable invoked when the timer expires.
+ * @tparam _Func Type of the callback invoked before return.
  * @param  func  The callable to execute: the timer keeps its own copy (copied from an lvalue,
  *               moved from an rvalue).
- * @param  timeout Timer duration in seconds (0 or less → fires immediately).
+ * @note Use the duration overload below to schedule a delayed call.
  * @return `std::unique_ptr<ScopedTimeout<std::decay_t<_Func>>>` owning the timer.
  *
- * Prefer this over `async::callback()` on hot paths: destroying (or reusing) the
- * returned pointer cancels the pending callback without touching the heap twice.
+ * For a positive delay, keep the returned pointer until the timer fires.
+ * Destroying it early cancels the pending callback.
  */
 template <typename _Func>
 [[nodiscard]] auto
@@ -2506,9 +2506,9 @@ public:
      * @brief Constructor with an initial protocol instance.
      * @param protocol Pointer to an existing protocol instance. This `input` component will use it and
      *                 take ownership by adding it to its internal list of protocols for cleanup.
-     * @note If the protocol is managed externally, consider setting it via `set_protocol_no_ownership` (if such a method existed)
-     *       or ensure `clear_protocols` is not called if it would delete an externally managed protocol.
-     *       Currently, this constructor implies ownership.
+     * @note Pass null to start without a protocol. For a non-null pointer,
+     * transfer ownership to this object. The protocol list owns it until
+     * it is cleared or the input is destroyed.
      */
     input(IProtocol *protocol)
         : _protocol(protocol ? protocol : no_protocol()) { // keep the never-null invariant

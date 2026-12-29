@@ -37,12 +37,12 @@ namespace qb {
 namespace ev = ::ev;
 } // namespace qb
 
-/* qb builds its vendored libev with EV_MULTIPLICITY=1 (qb/ev/config.h.cmakein). ev.h only
- * learns that from the generated ev_config.h, and its last-resort lookup for that file is guarded
- * by __has_include (ev.h:39-42) -- so if the file is not reachable, ev.h SILENTLY falls back to its
- * own default of EV_FEATURE_CONFIG == 4. Every ev_* prototype then grows a loop parameter that the
- * compiled libqev.a does not have: an ODR/ABI mismatch that links and then misbehaves at runtime.
- * Make the miss a compile error instead. */
+/* qb builds the bundled event loop with EV_MULTIPLICITY set to 1.
+ * The generated ev_config.h supplies that value for libqb-ev.a.
+ * If ev.h misses the configuration header, it falls back to EV_FEATURE_CONFIG.
+ * With the default features that expression evaluates to 4.
+ * Both values enable the loop parameter in EV_P_.
+ * Check the exact value to catch a missing configuration header. */
 #if !defined(EV_MULTIPLICITY) || (EV_MULTIPLICITY) != 1
 #error "qb: libev configuration header not reached (EV_MULTIPLICITY != 1). qb::io's exported \
 QB_EV_CONFIG_H=<qb/ev/ev_config.h> definition, or the include directory carrying it, is missing."

@@ -169,7 +169,7 @@ public:
 
     /**
      * @brief Release the accepted socket handle
-     * @param Unused parameter
+     * The transport passes a byte count. This operation ignores it.
      *
      * Releases the handle of the last accepted socket to prevent
      * it from being closed when the socket object is destroyed.
@@ -182,8 +182,8 @@ public:
     /**
      * @brief End-of-file handling (no-op)
      *
-     * This is a placeholder method with no implementation as
-     * connection acceptance doesn't have an EOF concept.
+     * The listener accepts connections. Each accepted socket
+     * handles the end of its own byte stream.
      */
     void
     eof() const noexcept {}

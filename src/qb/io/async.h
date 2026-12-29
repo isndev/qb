@@ -78,11 +78,11 @@ struct use {
     /**
      * @brief CRTP-based asynchronous input helper.
      *
-     * The protocol is picked up automatically from `_Derived::Protocol` when that
-     * nested alias exists (handled inside `async::input`'s constructor via
-     * `switch_protocol`). The previous `template <typename _Protocol>` parameter was
-     * never consumed and is kept here only as a defaulted template for backward
-     * compatibility; new code should simply write `use<Self>::input`.
+     * The default input starts without a protocol. Install one with
+     * `switch_protocol()` or pass an owned protocol to the constructor.
+     * The TCP client and UDP server helpers look up `_Derived::Protocol`.
+     * The alias ignores `_Protocol`. It accepts the argument for compatibility.
+     * Use `use<Self>::input<>` to omit it.
      */
     template <typename _Protocol = void>
     using input = async::input<_Derived>;
@@ -140,7 +140,7 @@ struct use {
         using client = async::udp::client<_Derived>;
 
 #ifdef QB_HAS_SSL
-        // TODO(qb): implement DTLS once the underlying transport exposes it.
+        // The UDP aliases use plain datagrams even when TLS support is enabled.
 #endif
     };
 

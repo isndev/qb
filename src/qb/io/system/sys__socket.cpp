@@ -615,7 +615,7 @@ socket::getipsv(void) {
         }
         return (flags == ipsv_dual_stack);
     });
-    //    // QB_LOG("socket::getipsv: flags=%d", flags);
+    // The walk stops early once both address families are present.
     return flags;
 }
 
@@ -623,10 +623,10 @@ void
 socket::traverse_local_address(std::function<bool(const ip::endpoint &)> handler) {
     int  family = AF_UNSPEC;
     bool done   = false;
-    /* Only windows support use getaddrinfo to get local ip address(not loopback or
-      linklocal), Because nullptr same as "localhost": always return loopback address and
-      at unix/linux the gethostname always return "localhost"
-      */
+    /* Windows resolves the local host name with getaddrinfo.
+     * Other systems enumerate interfaces with getifaddrs.
+     * Both paths filter addresses before calling the handler.
+     */
 #if defined(_WIN32)
     if (winsock_refused() != 0)
         return;
@@ -639,7 +639,7 @@ socket::traverse_local_address(std::function<bool(const ip::endpoint &)> handler
 
     endpoint ep;
 #if defined(_DEBUG)
-    // QB_LOG("socket::traverse_local_address: localhost=%s", hostname);
+    // Debug builds use the same host name for the lookup.
 #endif
     int iret = getaddrinfo(hostname, nullptr, &hint, &ailist);
     // Owned from here, across the handler (Huly QB-324).
@@ -651,8 +651,8 @@ socket::traverse_local_address(std::function<bool(const ip::endpoint &)> handler
             family = aip->ai_family;
             if (family == AF_INET || family == AF_INET6) {
                 ep.as_is(aip);
-                // QB_LOGV("socket::traverse_local_address: ip=%s",
-                // ep.ip().c_str());
+                // Skip loopback and link-local IPv4 addresses. For IPv6, pass
+                // only global addresses. Stop when the handler returns true.
                 switch (ep.af()) {
                     case AF_INET:
                         if (!IN4_IS_ADDR_LOOPBACK(&ep.in4_.sin_addr) && !IN4_IS_ADDR_LINKLOCAL(&ep.in4_.sin_addr))
@@ -670,7 +670,7 @@ socket::traverse_local_address(std::function<bool(const ip::endpoint &)> handler
     } else {
         errmsg = socket::gai_strerror(iret);
     }
-#else // __APPLE__ or linux with <ifaddrs.h>
+#else // POSIX interface list
     struct ifaddrs *ifaddr, *ifa;
     /*
     The value of ifa->ifa_name:
@@ -683,7 +683,7 @@ socket::traverse_local_address(std::function<bool(const ip::endpoint &)> handler
     */
 
     if (qb::io::getifaddrs(&ifaddr) == -1) {
-        // QB_LOG("socket::traverse_local_address: getifaddrs fail!");
+        // There is no interface list to visit.
         return;
     }
     const std::unique_ptr<struct ifaddrs, traverse_ifaddrs_free> ifaddr_owner(ifaddr);
@@ -696,7 +696,7 @@ socket::traverse_local_address(std::function<bool(const ip::endpoint &)> handler
         family = ifa->ifa_addr->sa_family;
         if (family == AF_INET || family == AF_INET6) {
             ep.as_is(ifa->ifa_addr);
-            // QB_LOGV("socket::traverse_local_address: ip=%s", ep.ip().c_str());
+            // Apply the same address filters as on Windows.
             switch (ep.af()) {
                 case AF_INET:
                     if (!IN4_IS_ADDR_LOOPBACK(&ep.in4_.sin_addr) && !IN4_IS_ADDR_LINKLOCAL(&ep.in4_.sin_addr))

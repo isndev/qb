@@ -461,7 +461,7 @@ private:
     // condition consults, and the per-priority pending counts (`EV_NUMPRI` entries). Two
     // addresses into the loop, taken once and valid for its lifetime (qev
     // `ev_active_count_addr` / `ev_pending_count_addr`); the calls they replace were two
-    // out-of-line trips into libqev plus a loop over the priorities, ~10 % of a one-event
+    // calls into libqb-ev.a plus a loop over the priorities, ~10 % of a one-event
     // core pass once nothing else in the pass read a clock (Huly QB-182). `_active_count`
     // is the RAW counter — it reads -1 between an `unref()` and the start it pairs with,
     // which is why `_loop_has_work()` tests it with `> 0`, exactly as `ev_active_count()`
