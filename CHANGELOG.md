@@ -3090,6 +3090,11 @@ policy.
   an abort, as one made before: the rest is dropped, `on(event::eos)` is not told, `on(event::disconnected)` is, and
   the stream is reset with code 1. One that calls `close_after_deliver()` is delivered.
 
+- **A reset deflate decompressor takes the window of the next stream (Huly QB-1476).** This concerns a program that reuses
+  the object of `make_decompressor("deflate")` with a zlib older than 1.4. After `reset()`, a stream whose window was
+  larger than the previous one's was refused: `decompress()` threw `std::runtime_error`. It is read now. gzip was not
+  concerned.
+
 - **A one-shot of `compression.h` over a `pipe<char>` may be given octets of that pipe (Huly QB-1284).** `compress()`
   and `uncompress()`, `deflate` or `gzip`, and `pipe << to_compress` / `to_uncompress`: each window of the output may
   move the pipe, and zlib read its input where it used to be, in 3.3.0 too. The input that lies in the pipe is copied
