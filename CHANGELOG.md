@@ -3169,6 +3169,10 @@ policy.
 
 ### Documentation
 
+- **The example programs of the pages end with 1 when the engine fails (Huly QB-1475).** Eleven of them, two in the
+  production checklist, returned 0 whatever happened. Correct a program copied from them: `return engine.hasError() ? 1
+  : 0;` after `engine.join()`.
+
 - **The pages say when a callback given to `qb::io::async::defer()` can run (Huly QB-1475).** They said that it runs
   after the handler returns. A handler that runs the loop itself, with `run_sync()` or `run_until()`, runs it there,
   before it returns. Correct code that replaces, in such a callback, the object its handler uses: return without running

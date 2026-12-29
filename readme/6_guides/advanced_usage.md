@@ -187,7 +187,7 @@ int main() {
 
     engine.start();   // spawns one worker thread per used core
     engine.join();
-    return 0;
+    return engine.hasError() ? 1 : 0;
 }
 ```
 

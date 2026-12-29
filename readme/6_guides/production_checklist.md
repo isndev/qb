@@ -188,7 +188,7 @@ int main() {
     // ... addActor<...>(0, ...) ...
     engine.start();   // installs signal handlers, spawns one jthread per core
     engine.join();
-    return 0;
+    return engine.hasError() ? 1 : 0;
 }
 ```
 
@@ -273,7 +273,7 @@ int main() {
 
     engine.start();
     engine.join();
-    return 0;
+    return engine.hasError() ? 1 : 0;
 }
 ```
 

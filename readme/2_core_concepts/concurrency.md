@@ -136,7 +136,7 @@ int main() {
 
     engine.start();   // async by default: returns once all cores report ready
     engine.join();    // block until every actor has stopped
-    return 0;
+    return engine.hasError() ? 1 : 0;
 }
 ```
 

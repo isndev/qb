@@ -141,7 +141,7 @@ int main() {
     engine.addActor<GreeterActor>(0);           // run on core 0
     engine.start();                             // start the engine
     engine.join();                              // block until all actors stop
-    return 0;
+    return engine.hasError() ? 1 : 0;
 }
 ```
 

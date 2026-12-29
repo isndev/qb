@@ -99,7 +99,7 @@ int main() {
     engine.addActor<OneShotActor>(0);
     engine.start();
     engine.join();
-    return 0;
+    return engine.hasError() ? 1 : 0;
 }
 ```
 
@@ -199,7 +199,7 @@ int main() {
     engine.addActor<HeartbeatActor>(0);
     engine.start();
     engine.join();
-    return 0;
+    return engine.hasError() ? 1 : 0;
 }
 ```
 
@@ -311,7 +311,7 @@ int main() {
     engine.addActor<Requester>(0, responder);
     engine.start();
     engine.join();
-    return 0;
+    return engine.hasError() ? 1 : 0;
 }
 ```
 
@@ -834,7 +834,7 @@ int main() {
     engine.addActor<Publisher>(0);
     engine.start();
     engine.join();
-    return 0;
+    return engine.hasError() ? 1 : 0;
 }
 ```
 
@@ -912,7 +912,7 @@ int main() {
     engine.addActor<StageParse>(0, transform);
     engine.start();
     engine.join();
-    return 0;
+    return engine.hasError() ? 1 : 0;
 }
 ```
 
@@ -973,7 +973,7 @@ int main() {
     engine.addActor<Worker>(0);
     engine.start();
     engine.join();                             // returns once all actors have stopped
-    return 0;
+    return engine.hasError() ? 1 : 0;
 }
 ```
 
