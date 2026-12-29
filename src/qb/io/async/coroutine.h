@@ -65,7 +65,7 @@
  *     co_await sleep(100ms);
  *     use(data);
  * };
- * auto t = coro_fn();  // Lambda stays alive
+ * auto t = coro_fn();  // Keep coro_fn, and data, alive until t completes
  * @endcode
  *
  * ✅ CORRECT - Pass loop variable as parameter:
@@ -290,11 +290,11 @@
  *     void on(Request& req) {
  *         // Capture by VALUE
  *         auto key = req.key;
- *         auto sender = req.sender;
+ *         auto sender = req.getSource();
  *
- *         spawn_detached([this, key, sender](auto ctx) -> qb::io::async::task<void> {
+ *         spawn_detached([key, sender](auto ctx) -> qb::io::async::task<void> {
  *             auto result = co_await fetch(key);
- *             ctx.push<Result>(ctx.id(), sender, result);
+ *             ctx.template push<Result>(sender, result);  // to this actor: Result{sender, result}
  *         });
  *     }
  * };
@@ -347,12 +347,12 @@
  *     void on(Request& req) {  // sync handler = SAFE
  *         // Capture by VALUE
  *         auto key = req.key;
- *         auto sender = req.sender;
+ *         auto sender = req.getSource();
  *
- *         spawn_detached([this, key, sender](auto ctx) -> task<void> {
- *             // Runs in isolated context
+ *         spawn_detached([key, sender](auto ctx) -> task<void> {
+ *             // Runs in isolated context: no `this` here, the actor may be gone after a co_await
  *             auto data = co_await fetch(key);
- *             ctx.push<Result>(ctx.id(), sender, data);  // via event
+ *             ctx.template push<Result>(sender, data);  // to this actor, via event
  *         });
  *     }
  *

@@ -55,11 +55,11 @@ namespace qb::io::async::event {
  *
  * Usage Example:
  * @code
- * class MyClientActor : public qb::Actor, public qb::io::use<MyClientActor>::tcp::client<MyProtocol> {
+ * class MyClientActor : public qb::Actor, public qb::io::use<MyClientActor>::tcp::client<> {
  * public:
+ *   // ... protocol definition and on(message) handler ...
  *   qb::io::async::task<bool> onInit() override {
- *     registerEvent<qb::io::async::event::disconnected>(*this);
- *     registerEvent<qb::io::async::event::dispose>(*this);
+ *     // Not for `disconnected` and `dispose`: the I/O base calls their on() itself
  *     registerEvent<qb::KillEvent>(*this);
  *     // ... start connection ...
  *     co_return true;
@@ -73,11 +73,11 @@ namespace qb::io::async::event {
  *   void on(qb::io::async::event::dispose &&) {
  *     QB_LOG_INFO("I/O component disposing: cleaning up custom resources.");
  *     // Perform final cleanup operations specific to MyClientActor
- *     // Note: Base class dispose() will handle listener unregistration.
+ *     // Note: the I/O component's destructor handles listener unregistration.
  *   }
  *
  *   void on(qb::KillEvent const&) {
- *     this->disconnect(); // Gracefully close connection before termination
+ *     this->disconnect_now(); // Both handlers run here; disconnect() defers them, and the actor would be gone
  *     kill(); // Signal framework to proceed with termination
  *   }
  * };

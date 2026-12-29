@@ -47,8 +47,8 @@ namespace qb {
  * @code
  * class MyResourceWrapper : private qb::nocopy {
  * public:
- *   MyResourceWrapper() { // acquire resource  }
- *   ~MyResourceWrapper() { // release resource  }
+ *   MyResourceWrapper() {}  // acquire resource
+ *   ~MyResourceWrapper() {} // release resource
  *   // ... other methods ...
  * };
  *
