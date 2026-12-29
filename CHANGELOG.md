@@ -433,7 +433,7 @@ policy.
 
 - **An actor there is no memory for is not added, and leaves nothing (Huly QB-1306).** `CoreInitializer::addActor()` and
   its `builder()` ended the program when they were refused an allocation. They answer an invalid id, as for a duplicate
-  service, and `valid()` reads false; the id and the service go back to the next one. While the engine runs, an actor
+  service, and the builder's `valid()` is false; the id and the service are free again. While the engine runs, an actor
   whose `onInit()` coroutine is refused its frame is an actor whose initialisation failed, and an event its stash has no
   memory for is a `stash_overflow`: the dead letter is told, and the activation fails, as when the stash is full. An
   actor's end asks for no memory: its place among the dead is taken when it is admitted.
