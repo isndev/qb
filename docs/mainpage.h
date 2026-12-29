@@ -17,7 +17,7 @@
 
 /*!
  * @mainpage QB Actor Framework: High-Performance C++20/23 Concurrent Systems
- * @image html template/static/logo.svg width=250px
+ * @image html logo.svg width=250px
  *
  * Welcome to the official documentation for the **QB Actor Framework** — a modern **C++20/23**
  * toolkit for crafting powerful, scalable, and maintainable concurrent and distributed
@@ -45,17 +45,17 @@
  * | **C++20 Coroutines** | `actor.spawn()` (scoped) / `actor.spawn_detached()` for co-routine-based async flows |
  * | **Service Actors** | Singleton actors per core with automatic discovery |
  * | **CPU Affinity** | Fine-grained thread-to-core pinning via `CoreInitializer` |
- * | **Graceful Shutdown** | Stop-token + signal-based clean teardown (`qb::Main::stop()`) |
+ * | **Graceful Shutdown** | Register for `qb::SignalEvent` to handle `qb::Main::stop()`, SIGINT and SIGTERM |
  *
  * ---
  *
  * @section main_project_readme Project README
  *   For a broad overview, features, a quick code example, and top-level navigation,
- *   please start with the main **[Project README](../README.md)**.
+ *   please start with the main **[Project README](https://github.com/isndev/qb/blob/main/README.md)**.
  *
  * @section main_getting_started Getting Started Fast
- * - **New to QB?** Begin with the **[Introduction Section Overview](../readme/1_introduction/README.md)**.
- * - Jump right in: **[Step-by-Step Getting Started Guide](../readme/6_guides/getting_started.md)**.
+ * - **New to QB?** Begin with the **[Introduction Section Overview](https://github.com/isndev/qb/blob/main/readme/1_introduction/README.md)**.
+ * - Jump right in: **[Step-by-Step Getting Started Guide](https://github.com/isndev/qb/blob/main/readme/6_guides/getting_started.md)**.
  *
  * ---
  *
@@ -64,80 +64,71 @@
  * The documentation is organised into the following key areas:
  *
  * - **1. Introduction**
- *      - @subpage introduction_readme "Introduction Overview"
- *      - @subpage intro_overview_md "Framework Overview"
- *      - @subpage intro_philosophy_md "Core Philosophy"
+ *      - [Introduction Overview](https://github.com/isndev/qb/blob/main/readme/1_introduction/README.md)
+ *      - [Framework Overview](https://github.com/isndev/qb/blob/main/readme/1_introduction/overview.md)
+ *      - [Core Philosophy](https://github.com/isndev/qb/blob/main/readme/1_introduction/philosophy.md)
  *
  * - **2. Core Concepts**
- *      - @subpage core_concepts_readme "Core Concepts Overview"
- *      - @subpage core_concepts_actor_model_md "Actor Model"
- *      - @subpage core_concepts_event_system_md "Event System"
- *      - @subpage core_concepts_async_io_md "Async I/O Model"
- *      - @subpage core_concepts_concurrency_md "Concurrency & Parallelism"
+ *      - [Core Concepts Overview](https://github.com/isndev/qb/blob/main/readme/2_core_concepts/README.md)
+ *      - [Actor Model](https://github.com/isndev/qb/blob/main/readme/2_core_concepts/actor_model.md)
+ *      - [Event System](https://github.com/isndev/qb/blob/main/readme/2_core_concepts/event_system.md)
+ *      - [Async I/O Model](https://github.com/isndev/qb/blob/main/readme/2_core_concepts/async_io.md)
+ *      - [Concurrency & Parallelism](https://github.com/isndev/qb/blob/main/readme/2_core_concepts/concurrency.md)
  *
  * - **3. QB-IO Module (Asynchronous I/O & Utilities)**
- *      - @subpage qb_io_readme_md "QB-IO Overview"
- *      - @subpage qb_io_features_md "QB-IO Features"
- *      - @subpage qb_io_async_system_md "QB-IO Async Engine"
- *      - @subpage qb_io_coroutines_md "QB-IO C++20 Coroutines"
- *      - @subpage qb_io_transports_md "QB-IO Transports"
- *      - @subpage qb_io_protocols_md "QB-IO Protocols"
- *      - @subpage qb_io_ssl_transport_md "QB-IO SSL/TLS"
- *      - @subpage qb_io_utilities_md "QB-IO Utilities"
+ *      - [QB-IO Overview](https://github.com/isndev/qb/blob/main/readme/3_qb_io/README.md)
+ *      - [QB-IO Features](https://github.com/isndev/qb/blob/main/readme/3_qb_io/features.md)
+ *      - [QB-IO Async Engine](https://github.com/isndev/qb/blob/main/readme/3_qb_io/async_system.md)
+ *      - [QB-IO C++20 Coroutines](https://github.com/isndev/qb/blob/main/readme/3_qb_io/coroutines.md)
+ *      - [QB-IO Transports](https://github.com/isndev/qb/blob/main/readme/3_qb_io/transports.md)
+ *      - [QB-IO Protocols](https://github.com/isndev/qb/blob/main/readme/3_qb_io/protocols.md)
+ *      - [QB-IO SSL/TLS](https://github.com/isndev/qb/blob/main/readme/3_qb_io/ssl_transport.md)
+ *      - [QB-IO Utilities](https://github.com/isndev/qb/blob/main/readme/3_qb_io/utilities.md)
  *
  * - **4. QB-Core Module (Actor Engine)**
- *      - @subpage qb_core_readme_md "QB-Core Overview"
- *      - @subpage qb_core_features_md "QB-Core Features"
- *      - @subpage qb_core_actor_md "Mastering qb::Actor"
- *      - @subpage qb_core_messaging_md "Event Messaging"
- *      - @subpage qb_core_engine_md "Engine: Main & VirtualCore"
- *      - @subpage qb_core_patterns_md "Actor Patterns & Utilities"
+ *      - [QB-Core Overview](https://github.com/isndev/qb/blob/main/readme/4_qb_core/README.md)
+ *      - [QB-Core Features](https://github.com/isndev/qb/blob/main/readme/4_qb_core/features.md)
+ *      - [Mastering qb::Actor](https://github.com/isndev/qb/blob/main/readme/4_qb_core/actor.md)
+ *      - [Event Messaging](https://github.com/isndev/qb/blob/main/readme/4_qb_core/messaging.md)
+ *      - [Engine: Main & VirtualCore](https://github.com/isndev/qb/blob/main/readme/4_qb_core/engine.md)
+ *      - [Actor Patterns & Utilities](https://github.com/isndev/qb/blob/main/readme/4_qb_core/patterns.md)
  *
  * - **5. Core & IO Integration**
- *      - @subpage core_io_integration_readme_md "Core & IO Integration Overview"
- *      - @subpage core_io_async_in_actors_md "Async Ops in Actors"
- *      - @subpage core_io_network_actors_md "Network-Enabled Actors"
+ *      - [Core & IO Integration Overview](https://github.com/isndev/qb/blob/main/readme/5_core_io_integration/README.md)
+ *      - [Async Ops in Actors](https://github.com/isndev/qb/blob/main/readme/5_core_io_integration/async_in_actors.md)
+ *      - [Network-Enabled Actors](https://github.com/isndev/qb/blob/main/readme/5_core_io_integration/network_actors.md)
  *      - **Example Analyses**
- *          - @subpage core_io_example_analyses_readme "Example Analyses Overview"
- *          - @subpage example_analysis_chat_tcp_md "Example: TCP Chat"
- *          - @subpage example_analysis_file_processor_md "Example: File Processor"
- *          - @subpage example_analysis_msg_broker_md "Example: Message Broker"
+ *          - [Example Analyses Overview](https://github.com/isndev/qb/blob/main/readme/5_core_io_integration/examples/README.md)
+ *          - [Example: TCP Chat](https://github.com/isndev/qb/blob/main/readme/5_core_io_integration/examples/chat_tcp_analysis.md)
+ *          - [Example: File Processor](https://github.com/isndev/qb/blob/main/readme/5_core_io_integration/examples/file_processor_analysis.md)
+ *          - [Example: Message Broker](https://github.com/isndev/qb/blob/main/readme/5_core_io_integration/examples/message_broker_analysis.md)
  *
  * - **6. Developer Guides**
- *      - @subpage guides_readme "Developer Guides Overview"
- *      - @subpage guides_getting_started_md "Getting Started"
- *      - @subpage guides_patterns_cookbook_md "Design Patterns Cookbook"
- *      - @subpage guides_advanced_usage_md "Advanced Usage"
- *      - @subpage guides_performance_tuning_md "Performance Tuning"
- *      - @subpage guides_error_handling_md "Error Handling"
- *      - @subpage guides_resource_management_md "Resource Management"
+ *      - [Developer Guides Overview](https://github.com/isndev/qb/blob/main/readme/6_guides/README.md)
+ *      - [Getting Started](https://github.com/isndev/qb/blob/main/readme/6_guides/getting_started.md)
+ *      - [Design Patterns Cookbook](https://github.com/isndev/qb/blob/main/readme/6_guides/patterns_cookbook.md)
+ *      - [Advanced Usage](https://github.com/isndev/qb/blob/main/readme/6_guides/advanced_usage.md)
+ *      - [Performance Tuning](https://github.com/isndev/qb/blob/main/readme/6_guides/performance_tuning.md)
+ *      - [Error Handling](https://github.com/isndev/qb/blob/main/readme/6_guides/error_handling.md)
+ *      - [Resource Management](https://github.com/isndev/qb/blob/main/readme/6_guides/resource_management.md)
  *
  * - **7. Reference**
- *      - @subpage reference_readme "Reference Overview"
- *      - @subpage ref_api_overview_md "API Overview"
- *      - @subpage ref_building_md "Building QB"
- *      - @subpage ref_testing_md "Testing QB"
- *      - @subpage ref_faq_md "FAQ"
- *      - @subpage ref_glossary_md "Glossary"
- *      - @subpage ref_lockfree_primitives_md "Lock-Free Primitives"
- *      - @subpage reference_io_invariants "QB-IO: Async & Lifecycle Invariants"
+ *      - [Reference Overview](https://github.com/isndev/qb/blob/main/readme/7_reference/README.md)
+ *      - [API Overview](https://github.com/isndev/qb/blob/main/readme/7_reference/api_overview.md)
+ *      - [Building QB](https://github.com/isndev/qb/blob/main/readme/7_reference/building.md)
+ *      - [Testing QB](https://github.com/isndev/qb/blob/main/readme/7_reference/testing.md)
+ *      - [FAQ](https://github.com/isndev/qb/blob/main/readme/7_reference/faq.md)
+ *      - [Glossary](https://github.com/isndev/qb/blob/main/readme/7_reference/glossary.md)
+ *      - [Concurrency Primitives](https://github.com/isndev/qb/blob/main/readme/0_foundations/concurrency_primitives.md)
+ *      - [QB-IO: Async & Lifecycle Invariants](https://github.com/isndev/qb/blob/main/readme/7_reference/io_invariants.md)
  *
  * ---
  *
  * ---
  *
  * @section main_build_status Build Status
- *   |              | linux | Windows | Coverage |
- *   |:------------:|:-----:|:-------:|:--------:|
- *   |    master    | ![Build Status](https://travis-ci.org/isndev/qb.svg?branch=master) | ![Build
- * status](https://ci.appveyor.com/api/projects/status/aern7ygl63wa3c9b/branch/master?svg=true) | ![Codecov
- * branch](https://img.shields.io/codecov/c/github/isndev/qb/master.svg) | |    develop   | ![Build
- * Status](https://travis-ci.org/isndev/qb.svg?branch=develop) | ![Build
- * status](https://ci.appveyor.com/api/projects/status/aern7ygl63wa3c9b/branch/develop?svg=true) | ![Codecov
- * branch](https://img.shields.io/codecov/c/github/isndev/qb/develop.svg) | | experimental | ![Build
- * Status](https://travis-ci.org/isndev/qb.svg?branch=experimental) | ![Build
- * status](https://ci.appveyor.com/api/projects/status/aern7ygl63wa3c9b/branch/experimental?svg=true) | ![Codecov
- * branch](https://img.shields.io/codecov/c/github/isndev/qb/experimental.svg) |
+ *   qb is built and tested on every change by its [GitHub Actions lanes](https://github.com/isndev/qb/actions):
+ *   the suites, the installed package, the ABI fingerprint, the documentation, the sanitizers and the coverage.
  *
  * #### License
  *   Apache Version 2

@@ -37,8 +37,8 @@ if (DEFINED QB_EV_EMBED_INCLUDE_DIR AND NOT QB_EV_EMBED_INCLUDE_DIR STREQUAL "")
 else ()
     # "qev", NOT "qb/ev". Sharing qb's include namespace was tried and is WRONG: the two builds
     # are not the same library. qb compiles the reduced watcher profile and the standalone compiles
-    # all fourteen, so `ev_config.h` differs (EV_IDLE/ASYNC/EMBED_ENABLE 0 vs 1) and with it the
-    # layout of `struct ev_loop` -- 1224 bytes against 1520. Installing both into one prefix would
+    # every available type. The profiles disagree on EV_IDLE_ENABLE and EV_EMBED_ENABLE,
+    # for example, so the layout of `struct ev_loop` differs. Installing both into one prefix would
     # have let the second overwrite the first's header while `libqb-io.a`, compiled against the
     # other layout, kept linking. Same-named files with different content is the collision class
     # this whole fork exists to close; it does not get an exception for being ours.
@@ -278,7 +278,7 @@ endif ()
 # Watcher families
 # ----------------------------------------------------------------------------
 # ON standalone, OFF embedded, and the asymmetry is the point: an embedder that uses seven watcher
-# families should not pay for fourteen, and a library published to strangers must not silently
+# families should not pay for the optional types, and a library published to strangers must not silently
 # ship without half of them. Flip it explicitly if you want the other answer.
 option(QB_EV_WATCHERS_FULL
        "Build every libev watcher family (idle, prepare, check, fork, child, embed; async is always on)"
@@ -314,7 +314,7 @@ else ()
     set(QB_EV_ASYNC_ENABLE 1)
     set(QB_EV_EMBED_ENABLE 0)
 endif ()
-message(STATUS "[qev] watcher families: ${QB_EV_WATCHERS_FULL} (full=all fourteen, off=qb's seven)")
+message(STATUS "[qev] watcher families: ${QB_EV_WATCHERS_FULL} (full=all platform types, off=qb's seven)")
 
 # ----------------------------------------------------------------------------
 # Generate configuration header (public)

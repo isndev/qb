@@ -55,8 +55,8 @@ WHAT IT DELIBERATELY ALLOWS
     An `extern "C"` block nested INSIDE a namespace is still reported -- the namespace frame is
     what matters, and the C declarations really would land in it.
   * An `#include` inside a class/struct/union body at global scope: the X-macro member-list
-    splice, `struct qev_loop { #define VAR(name, decl) decl; #include "qev_vars.h" };`
-    (qb/src/qb/ev/qev.c:2807). The included file is a member-declaration fragment, not
+    splice, `struct ev_loop { #define VAR(name, decl) decl; #include "ev_vars.h" };`
+    (qb/src/qb/ev/ev.c:2920-2924). The included file is a member-declaration fragment, not
     a header with its own namespace-scope contents, and the splice point is the whole point.
     A class body nested inside a namespace IS reported: use the escape hatch below if a future
     X-macro fragment genuinely needs to live there.

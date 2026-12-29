@@ -85,7 +85,7 @@ set(UUID_SYSTEM_GENERATOR OFF)
 set(UUID_TIME_GENERATOR OFF)
 
 # Tell the vendored forks they are EMBEDDED in qb and must publish their headers under the
-# qb/vendor/<fork>/ prefix instead of dropping bare names (qev.h, uuid.h, event.h ...) into the
+# qb/vendor/<fork>/ prefix instead of dropping bare names (ev.h, uuid.h, event.h ...) into the
 # consumer's include root. Both projects keep working standalone when this is unset.
 set(QB_VENDOR_INCLUDE_PREFIX "qb/vendor")
 
@@ -381,7 +381,7 @@ if (QB_INSTALL)
     #     empty under the prefix. (Its vendored Catch2 and test sources were excluded here too until
     #     Huly QB-378 deleted them.)
     #   * the qev fork's libevent compatibility headers, unless QB_EV_LIBEVENT_COMPAT is ON. The
-    #     bodies behind them are only compiled into libqev.a in that mode (see the option's
+    #     bodies behind them are only compiled into libqb-ev.a in that mode (see the option's
     #     comment: they are 24 unprefixed upstream libevent C symbols on every consumer's link
     #     line), and declarations that name the real libevent's API over an incompatible
     #     `struct event_base` do more harm installed than missing.

@@ -41,13 +41,13 @@
  *
  * ### Quick start
  * ```cpp
- * class MyActor : public qb::Actor {
- * public:
+ * struct MyEvent : qb::Event {};
+ * struct MyActor : qb::Actor {
  *     qb::io::async::task<bool> onInit() override {
  *         registerEvent<MyEvent>(*this);
- *         co_return true;
+ *         push<MyEvent>(id()); co_return true;
  *     }
- *     void on(MyEvent const& e) {} // handle
+ *     void on(MyEvent const&) { kill(); }
  * };
  * ```
  */
@@ -189,7 +189,7 @@
  * | `coroutine/generator.h`  | `generator<T>`, `async_generator<T>`, consumers |
  * | `coroutine/stream.h`     | `async_stream<T>`, `interval()`, `merge_streams()`, `zip()` |
  * | `coroutine/retry.h`      | `retry_policy`, `with_retry()`, `make_retryable()` |
- * | `coroutine/mixin.h`      | `coro_mixin<Derived>` — CRTP helper |
+ * | `coroutine/offload.h`    | `offload()` runs blocking work on the pool and resumes on the loop |
  * | `coroutine.h`            | Umbrella include |
  *
  * ### Quick start

@@ -7,9 +7,9 @@
 qb is a C++20 framework for concurrent and distributed systems, built on the actor model. It pairs
 share-nothing actors with a non-blocking I/O runtime and native C++20 coroutines, so application code
 says *what* happens on each message while the runtime owns scheduling, multicore placement and I/O.
-It is also measured: against CAF and SObjectizer on the Savina suite, qb is the fastest of the three
-in every cell on each of four hosts, and at or under a raw-thread floor in most two-core cells. The
-numbers are [below](#measured); the protocol, the raw documents and the losses are public, in
+In the [September measurements](#measured), qb led CAF and SObjectizer on eight Savina
+workloads across four hosts. The larger October run on macOS includes workloads where
+other frameworks were faster. The protocol, raw data and results are public in
 [qb-vs-others](https://github.com/isndev/qb-vs-others).
 
 [![CI](https://github.com/isndev/qb/actions/workflows/cmake.yml/badge.svg?branch=main)](https://github.com/isndev/qb/actions/workflows/cmake.yml)
@@ -322,7 +322,7 @@ The comparison lives in its own public repository, [qb-vs-others](https://github
 qb, [CAF](https://github.com/actor-framework/actor-framework) 1.1.0 and
 [SObjectizer](https://github.com/stiffstream/sobjectizer) 5.8.5.1 on the
 [Savina](https://github.com/shamsimam/savina) shapes, every framework built from source in one
-project under one set of flags, every worker pinned through its own public API, every cell verified
+project under one set of flags, workers pinned where supported (macOS unpinned), every cell verified
 by the harness — a framework that loses one message in a million produces no timing at all — and a
 raw `std::thread` + SPSC-ring **floor** that is not a framework and is never ranked as one.
 
@@ -351,12 +351,12 @@ producer publishes a batch):
 | ping-pong 2c, Apple M4 Pro (unpinned) | **196.4** | 386.6 | 237.7 |
 | ping-pong 2c, arm64 Linux guest | **172.0** | 297.4 | 207.1 |
 
-Across all eight shapes and four hosts qb is the fastest framework in every cell; the geometric mean
+In these eight September workloads across four hosts, qb was the fastest framework in every cell; the geometric mean
 of qb over the best rival is 0.13 on the x86-64 hosts, 0.105 on macOS and 0.139 on the arm64 guest.
 CAF's two-core cells run on one thread and still lose to a two-thread one by 1.8–2.5×.
 
-**Where qb loses, named.** Not against a framework, and not against its previous release, but
-against the floor in two kinds of cell and against itself between compilers: the one-core cells
+**Where the September candidates lost.** The runs at `f2779605` and `174e515a` show gaps
+to the floor and differences between compilers. Consider the one-core cells
 whose floor is a bare function call (qb pays 7–22 ns per unit for the mailbox, the pipe and the
 dispatch, 2.4–2.7× a floor of a few nanoseconds); `fib`, an actor created and destroyed per unit, and
 `bank-transaction`, an `ask` round trip per transfer, at 3–4× their floors even after the actor arena
@@ -521,10 +521,10 @@ and an installable build needs the system copy. The complete list is
 
 ## Versioning and compatibility
 
-Semantic versioning on the public API. `main` is exactly the last release and `develop` the next
-one; the version has one source of truth, `QB_FRAMEWORK_VERSION` in
-[`cmake/qbConfig.cmake`](./cmake/qbConfig.cmake), from which every other version string is derived.
-The three modules and the examples ship in lockstep with qb; qev versions on its own. A link-time
+See [VERSIONING.md](./VERSIONING.md) for semantic versioning and the source compatibility
+exceptions. `main` tracks releases and `develop` integrates changes. The framework version is
+`QB_FRAMEWORK_VERSION` in [`cmake/qbConfig.cmake`](./cmake/qbConfig.cmake).
+The modules and examples ship with qb. qev has its own version. A link-time
 fingerprint refuses six unsafe configuration mismatches: qb version, cache-line size, exception mode,
 coroutine-debug mode, the `jthread` implementation and the width of an actor's identity. Feature definitions such as SSL, QUIC and
 compression are propagated separately by CMake targets; they are not fingerprint axes

@@ -10,11 +10,11 @@
  * peer that reads its answer before it sends anything more (3.3 and before the same; a would-block watched, a partial
  * send did not). The write pass now watches writability for what it leaves, on every transport.
  *
- * Which of the shapes below are 3.3's and develop's as published, and which are this release's alone:
- * a raw build past the send buffer, through the library's write or a throttled one, and the close asked at
- * the read's end are 3.3's -- witnessed by a RUN on develop as published (4401d31df: the same handlers, 425,984 of
- * 4,194,304 octets read, then nothing) --; the SUSPENSION (`pause_reading()`) is 3.4's own, so its two cases are red
- * without the watch on 3.4's code alone: no published tree has the call.
+ * The raw write past the send buffer (normal or throttled) and the close requested at the
+ * end of a read apply to 3.3.0. A run of the same handlers at 4401d31df read 425,984 of
+ * 4,194,304 octets and then stalled. The two suspension cases need `pause_reading()`,
+ * introduced in 3.4.0. Removing the writability watch from that implementation
+ * reproduces the failure in those cases too.
  *
  * A case through the library's `write()` asserts the PARTIAL send only where a system gives one (a POSIX TCP socket).
  * Where the socket takes the answer whole -- Windows; a TLS session, whose records OpenSSL hands over as it can -- the
@@ -522,14 +522,14 @@ expect_a_raw_build_past_the_send_buffer_arrives_whole(std::size_t answer, std::s
 }
 
 // A handler's raw build past the socket's send buffer -- neither publish() nor ready_to_write() -- arrives whole,
-// the client only reading (red without the watch, on develop as published too, at the octets that never arrive, and
+// the client only reading (red without the watch, at 4401d31df too, at the octets that never arrive, and
 // with the watch for a datagram transport alone).
 TEST(RawOutputDrains, ARawBuildPastTheSendBufferArrivesWholeOverTcp) {
     expect_a_raw_build_past_the_send_buffer_arrives_whole<Session, transport::tcp, transport::accept>(kAnswer, 0);
 }
 
 // The same through a session whose write() takes a bounded part of the queue a call: a partial send on every system
-// (red without the watch, on Windows too; on develop as published the same shape is red by a run on Linux).
+// (red without the watch, on Windows too; at 4401d31df the same shape is red by a run on Linux).
 TEST(RawOutputDrains, ARawBuildATransportTakesInPartsArrivesWholeOverTcp) {
     expect_a_raw_build_past_the_send_buffer_arrives_whole<Throttled, transport::tcp, transport::accept>(kThrottledAnswer, kThrottle);
 }
@@ -572,8 +572,8 @@ expect_a_raw_build_under_a_suspension_arrives_whole(std::size_t answer, std::siz
 }
 
 // The reading suspended by the handler that built the answer: nothing reads, so nothing ever wrote the rest -- the
-// connection's next read could not come (red without the watch: `pause_reading()` is this release's own, 3.3 and
-// develop as published have no such call -- the shape is no defect of theirs).
+// connection's next read could not come. Reproducing this without the watch requires `pause_reading()`,
+// introduced in 3.4.0. Neither 3.3.0 nor 4401d31df had that call.
 TEST(RawOutputDrains, ARawBuildOfAHandlerThatSuspendsItsReadingArrivesWholeOverTcp) {
     expect_a_raw_build_under_a_suspension_arrives_whole<Session, transport::tcp, transport::accept>(kAnswer, 0);
 }
@@ -613,7 +613,7 @@ expect_a_raw_build_is_delivered_before_the_close(std::string_view request, std::
 
 // close_after_deliver() asked at the END of the read that handed the request over -- after the handler, before
 // the write half: the drain must finish, and with nothing watching writability it waited for the peer's next octets
-// or its end (red that way, and on develop as published by a run of the same handlers: the client reads its
+// or its end (red that way, and at 4401d31df by a run of the same handlers: the client reads its
 // answer before it closes).
 TEST(RawOutputDrains, ARawBuildIsDeliveredBeforeACloseAskedAtTheReadsEndOverTcp) {
     expect_a_raw_build_is_delivered_before_the_close<Session, transport::tcp, transport::accept>("raw-eof-close", kAnswer, 0);

@@ -34,9 +34,9 @@ byte, so editing `llm/` without regenerating is a FAILURE, not a silent divergen
 
 The link lists are enumerated from the files that actually exist in the checkout, and
 every generated URL is resolved back to a path in this repo and asserted to exist.  That
-resolution is deliberately LOCAL: the published URLs name `main`, which will not carry
-3.0.0 until the release merge, so a network link check would either 404 or validate the
-previous release's content.  A checker that cannot be right must not be run.
+resolution is deliberately LOCAL. Published URLs point to `main`, which follows releases.
+Between releases a network check can miss a newly added path or validate the contents
+of an older file. Check the tree that supplies the text and links together.
 
 ANTI-VACUOUS-PASS
 -----------------

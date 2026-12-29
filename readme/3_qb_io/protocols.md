@@ -313,7 +313,7 @@ public:
 ```cpp
 void on(qb::io::async::event::pending_write &&) {
     const auto pass = this->protocol_pass(); // a hook the sweep reaches may clear the protocols...
-    _protocol->sweep_idle_streams();         // ...and this member function goes on after that hook
+    _protocol->cleanup_idle_streams();       // ...and this member function goes on after that hook
 }                                            // what was cleared ends here
 ```
 

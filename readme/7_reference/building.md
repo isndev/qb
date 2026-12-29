@@ -414,7 +414,7 @@ A public header must not take an unprefixed common name. Since 3.0.0 qb's own ma
 |---|---|---|
 | logging | `QB_LOG_DEBUG` `QB_LOG_VERB` `QB_LOG_INFO` `QB_LOG_WARN` `QB_LOG_CRIT` | **on by default**, each behind its own `#ifndef`; suppress with `QB_NO_LEGACY_LOG_MACROS` |
 | sockets | `QB_CLOSESOCKET` `QB_IOCTLSOCKET` `QB_SD_RECEIVE` `QB_SD_SEND` `QB_SD_BOTH` `QB_SD_NONE` `QB_FD_TO_SOCKET` `QB_OPEN_FD_FROM_SOCKET` | **off by default**; restore with `QB_LEGACY_SOCKET_MACROS` |
-| qev feature flags | — | the 35 `HAVE_*` are private to `libqev.a` and no longer reach a consumer |
+| qev feature flags | — | the 35 `HAVE_*` are private to `libqb-ev.a` and no longer reach a consumer |
 | libevent compat | — | the 24 `event_*` C symbols are built only under `QB_EV_LIBEVENT_COMPAT=ON` |
 
 The two defaults differ because the guard works for one set and not the other. `LOG_INFO` is only

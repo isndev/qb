@@ -13,7 +13,7 @@ policy delivers is worse than one that promises less.
 | Version | Supported |
 |---------|-----------|
 | the latest minor of the 3 series (the [latest release](https://github.com/isndev/qb/releases/latest)) | Yes |
-| earlier 3.x minors | No — a fix ships in the latest minor, which is source-compatible within the series |
+| earlier 3.x minors | No — fixes ship in the latest minor. See [source compatibility exceptions](./VERSIONING.md) before upgrading. |
 | 2.6.x   | No — superseded by 3.0; fixes ship in the 3 series |
 | < 2.0   | No        |
 

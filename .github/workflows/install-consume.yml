@@ -122,9 +122,9 @@ jobs:
           #include <cstdint>
           #include <cstdio>
           #include <cstring>
-          // The compiled libqev was built with EV_MULTIPLICITY=1. If the generated config header
-          // does not reach this TU, qev.h silently defaults it to 4 and every qev_* prototype
-          // disagrees with libqev.a. qb's headers #error on it; assert here too.
+          // qb builds its embedded event loop with EV_MULTIPLICITY=1. Without the
+          // generated configuration, ev.h can default to 4. Both enable multiple loops,
+          // so check the exact configuration value here as well as in qb's headers.
           static_assert(EV_MULTIPLICITY == 1, "qev config header did not reach the consumer");
           // Cross-core delivery across the ABI boundary. Events are memcpy-relocated between
           // cores, so if the consumer's view of the qb::Event header disagrees with the one

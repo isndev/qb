@@ -213,13 +213,13 @@ fi
 # The optional 7th argument names a COMPILE-time refusal that is a property of the toolchain, not
 # a hole in the fingerprint. Some axes cannot be flipped on some compilers because the mismatch
 # build never reaches the linker: g++-14 rejects `throw` under -fno-exceptions even in code it
-# will not instantiate, so the -fno-exceptions consumer dies in qb/ev/qev++.h:318 --
+# will not instantiate, so the -fno-exceptions consumer dies in qb/ev/ev++.h:399 --
 #     error: exception handling disabled, use '-fexceptions' to enable
 # while clang accepts the unreached throw and proceeds to the link this check is about. Without
 # this branch that landed in the "failed, but not with the symbol" arm and reported FAIL, so the
 # whole script exited 1 on Linux + GCC and the abi-fingerprint.yml linux-gcc lane was red on a
 # defect that does not exist. SKIP is the honest verdict: the axis is still REQUIRED (a
-# -fno-exceptions consumer that does not reach qev++.h compiles fine and then depends on the link
+# -fno-exceptions consumer that does not reach ev++.h compiles fine and then depends on the link
 # symbol) -- this host simply cannot demonstrate it.
 expect_link_failure() {
     local tag="$1" sym="$2" defs="$3" opts="$4" gc="$5" what="$6" refuse="${7:-}"

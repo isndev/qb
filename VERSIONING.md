@@ -7,13 +7,13 @@ qb follows [Semantic Versioning 2.0.0](https://semver.org/), with the explicitly
 `cmake/qbConfig.cmake` (`QB_FRAMEWORK_VERSION`) and consumed by `project()` in `CMakeLists.txt` — that
 file is the single source of truth, and every other version string in the tree is a copy of it.
 
-**`main` is exactly the last release and `develop` is the next one.** `QB_FRAMEWORK_VERSION` is
-the version of the latest tag on both branches: `develop` is the next version by content, not by
-number, and a build from it advertises the last released version until the train bumps it. The
-release train (`dev/agent/release-gate.sh --ship` in the development superproject) is the only
-thing that bumps it, rolls the `[Unreleased]` section of [CHANGELOG.md](./CHANGELOG.md),
-fast-forwards `main` and tags; the `[Unreleased]` section decides whether the next release is a
-patch, a minor or a major.
+**`main` tracks releases. `develop` integrates changes between releases.** Both branches carry
+the latest released `QB_FRAMEWORK_VERSION`. Check the commit to distinguish a development
+snapshot from a tagged release. The release process
+(`dev/agent/release-gate.sh --ship` in the development superproject) updates the version,
+moves the pending entries in [CHANGELOG.md](./CHANGELOG.md) under a dated heading,
+fast-forwards `main` and creates the tag. The contents of the pending section determine
+whether the release is a patch, a minor or a major.
 
 The qbm modules (`qbm-http`, `qbm-pgsql`, `qbm-redis`) carry the framework version rather than
 versions of their own. They are not standalone-configurable, so a module version can only ever mean
@@ -469,13 +469,13 @@ Build the whole program with one compiler.
 Note also that macOS is structurally blind to this class: libc++ has no cxx11 tag, so a
 macOS-only workflow cannot reproduce it however many configurations it tries.
 
-### qb ships static-only
+### Static linkage and upgrades
 
-The installed prefix contains static archives and nothing else — `libqb-core.a`, `libqb-io.a`,
-`libqev.a`, and one `.a` per qbm module. There is no shared build to consume: `SOVERSION` is set
-exactly once in the whole tree and it is on the vendored event-loop fork, never on qb's own targets;
-`QB_BUILD_SHARED_LIBS` exists but `BUILD_SHARED_LIBS` appears in no CI workflow, so a shared qb has
-never been configured anywhere. Treat it as unsupported for the 3.0 series. What that implies:
+A default static install on Unix includes `libqb-core.a`, `libqb-io.a`, `libqb-ev.a` and one
+archive per installed qbm module. `QB_BUILD_SHARED_LIBS` selects shared qb targets and defaults
+to the value of `BUILD_SHARED_LIBS`. The framework makes no promise of binary compatibility
+between releases. Its own targets have no `SOVERSION`, and the standalone qev package has
+its own versioning policy. The following rules apply to the default static build.
 
 - **Upgrading qb is a rebuild of your program, not a swap of a file.** This is the practical form of
   the no-binary-compatibility promise, and it is why the version axis is not an inconvenience: with

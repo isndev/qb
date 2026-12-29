@@ -188,11 +188,11 @@ SCANNED_SUFFIXES = (".h", ".hh", ".hxx", ".ipp", ".tpp", ".inl")
 # `/qb/ev/` is the event loop. It sat under `/vendor/` until 3.0 and was excluded by that entry;
 # promoting it out of vendor/ put 47 findings on the board, and every one of them is this parser
 # meeting C it cannot expand. libev declares linkage through its own macros -- `EV_INLINE` is
-# `static inline` (qev.h:244) or `static` (:246), `EV_API_DECL` is `static` (:250) or `extern`
-# (:252) -- so `EV_INLINE void qev_loop(EV_P_ int flags)` reads to this scanner as a bare
+# `static inline` (ev.h:210) or `static` (:212), `EV_API_DECL` is `static` (:216) or `extern`
+# (:218) -- so `EV_INLINE void ev_loop(EV_P_ int flags)` reads to this scanner as a bare
 # function definition in a header while being internal-linkage or a declaration in fact. The
 # exclusion tracks PROVENANCE, not the name of a directory, exactly as the formatter's does.
-# The invariant itself is not waived: the loop is compiled as C into libqev.a and every consumer
+# The invariant itself is not waived: the loop is compiled as C into libqb-ev.a and every consumer
 # links that archive, so a genuine duplicate symbol there is a link error in qb's own build.
 EXCLUDED_PARTS = ("/vendor/", "/qb/ev/", "/modules/", "/build/", "/tests/", "/third_party/",
                   "/.git/")

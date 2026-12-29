@@ -25,7 +25,7 @@ qb groups its dependencies into resolution classes — vendored forks that are q
 | libngtcp2 (+ crypto_ossl) | system only | optional (`QB_WITH_QUIC`) | QUIC / HTTP/3 | `qbDependencies.cmake` |
 | gperftools | system only | optional (`QB_WITH_PROFILING`) | profiling | `qbDependencies.cmake` |
 
-All resolution logic lives in two CMake modules: `cmake/qbDependencies.cmake` (vendored forks, nlohmann, system-only, and zlib) and `cmake/qbFetchGoogleDeps.cmake` (GoogleTest and Google Benchmark).
+`cmake/qbDependencies.cmake` coordinates library discovery with `qbOpenSSL.cmake` and the `Find*.cmake` modules. `cmake/qbFetchGoogleDeps.cmake` handles GoogleTest and Google Benchmark.
 
 ## CMake version floor
 
@@ -37,20 +37,20 @@ The framework requires **CMake 3.24 or newer** (`qb/CMakeLists.txt:31`). 3.24 is
 
 `qev`, `uuid`, `nanolog` and `ska_hash` are not third-party dependencies that qb happens to bundle — they are **qb forks**: qb's own source, diverged from upstream, never swappable for a system copy. Each is reached by a qb-owned include prefix — `<qb/ev/ev++.h>`, `<qb/vendor/ska_hash/unordered_map.hpp>`, and so on — so an installed qb owns every top-level name it puts in a consumer's include root.
 
-`uuid`, `nanolog` and `ska_hash` sit under `src/qb/vendor/`. **The event loop does not, and that is deliberate.** `vendor/` means "a copy we re-pull from upstream"; upstream libev is unmaintained at 4.33/4.35, and this tree carries qb's own fixes to the Windows, wepoll and kqueue paths. Filing it as vendored would tell the next maintainer not to touch the engine of qb-io. It lives at `src/qb/ev/` and is published standalone as **[qev](https://github.com/isndev/qev)**; this tree is the source of truth for that repository. None of which weakens the attribution: it derives from libev and from wepoll, both BSD-2, and `scripts/check-vendor-attribution.py` still covers it at the new path.
+`uuid`, `nanolog` and `ska_hash` sit under `src/qb/vendor/`. **The event loop does not, and that is deliberate.** `vendor/` means "a copy we re-pull from upstream"; upstream libev is unmaintained at 4.33, and this tree carries qb's own fixes to the Windows, wepoll and kqueue paths. Filing it as vendored would tell the next maintainer not to touch the engine of qb-io. It lives at `src/qb/ev/` and is published standalone as **[qev](https://github.com/isndev/qev)**; this tree is the source of truth for that repository. None of which weakens the attribution: it derives from libev and from wepoll, both BSD-2, and `scripts/check-vendor-attribution.py` still covers it at the new path.
 
-**The two builds are the same source and different products, and they never share a path.** `qev` standalone is the full library — all fourteen watcher families, `libqev.a`, `<qev/ev.h>`, `find_package(qev)`. qb embeds a **reduced** profile of it: the six families qb-io never uses are compiled out (`QB_EV_WATCHERS_FULL=OFF`; `async` stays on since 3.2, because a core that owns io watchers parks inside its loop and a producer ends that park with `ev_async_send`), which is 13 fewer exported symbols and a `struct ev_loop` 96 bytes smaller — measured on Linux/x86-64, 61 `ev_*` against 74 and 496 bytes against 592 — so qb ships `libqb-ev.a` under `<qb/ev/ev.h>`, reached as `qb::ev`. Same-named files with different content is exactly the collision this fork exists to close, so the two install sets are disjoint by construction and a matrix cell (`shared-prefix-install`) proves it on every CI run.
+**The two builds use the same source with separate install paths.** Standalone qev supplies all platform watcher types (13 on POSIX, 12 on Windows), `libqev.a`, `<qev/ev.h>` and `find_package(qev)`. qb embeds seven types with `QB_EV_WATCHERS_FULL=OFF`. The `async` watcher stays enabled since 3.2 so a producer can wake a parked core with `ev_async_send`. The embedded archive is `libqb-ev.a`, its header is `<qb/ev/ev.h>` and its imported target is `qb::ev`. The `shared-prefix-install` check verifies that the two install sets are disjoint.
 
-The C **API** is libev's, unchanged — `ev_run`, `ev_io_start`, `struct ev_loop`. Porting a libev program is one include-path edit. What is ours is everything that reaches a filesystem, so an installed qev never overwrites an installed libev. Embedded in qb, the link names are ours too: every function and variable the archive exports links as `qb_` + its libev name — `qb_ev_run` in `libqb-ev.a` — through one `#define` per name in the generated `ev_config.h`, which every translation unit reads before `ev.h` declares anything, so source still writes `ev_run`. A standalone qev keeps libev's own link names.
+Source code uses libev names such as `ev_run` and `ev_io_start`. Keep active and pending watchers alive until `ev_loop_destroy` returns, or stop them first. In the embedded archive the link name of `ev_run` is `qb_ev_run`. GCC and Clang use assembler labels. On MSVC, C++ uses inline wrappers and C uses macro definitions. Standalone qev keeps libev's link names.
 
-That path is not cosmetic. Their headers used to be published by bare name, so an installed qb dropped `ev.h`, `ev++.h`, `event.h`, `event_compat.h`, `ev_config.h`, `uuid.h` and the directories `ev/`, `uuid/`, `nanolog/`, `ska_hash/` straight into the consumer's include root — 12 top-level names, every one of them able to shadow, or be shadowed by, a header the consumer already owned. Living under `qb/vendor/` makes that collision structurally impossible. Being physically inside the include root (`src/`) also means one include root serves the build tree and the installed tree, with no separate `BUILD_INTERFACE`/`INSTALL_INTERFACE` pair to drift apart.
+That path is not cosmetic. Their headers used to be published by bare name, so an installed qb dropped `ev.h`, `ev++.h`, `event.h`, `event_compat.h`, `ev_config.h`, `uuid.h` and the directories `ev/`, `uuid/`, `nanolog/`, `ska_hash/` straight into the consumer's include root — 12 top-level names, every one of them able to shadow, or be shadowed by, a header the consumer already owned. Installing under `qb/ev/` and `qb/vendor/` avoids those collisions. Being physically inside the include root (`src/`) also means one include root serves the build tree and the installed tree, with no separate `BUILD_INTERFACE`/`INSTALL_INTERFACE` pair to drift apart.
 
-- **libev** — REQUIRED. `qbDependencies.cmake:105-117` checks that `src/qb/ev` exists and sets `QB_HAS_LIBEV`; if it is missing, configuration fails with a fatal error. The tree is compiled by `add_subdirectory("${QB_VENDOR_DIR}/qev")` (`qb/CMakeLists.txt:100`), producing the static `qev` target (`src/qb/ev/CMakeLists.txt:415`). Resolving libev defines `QB_HAS_LIBEV=1` on every qb target (`qbDependencies.cmake:590-592`).
-  The fork's generated configuration header is reached through `-DEV_CONFIG_H=<qb/ev/ev_config.h>`, a `PUBLIC` compile definition on the `qev` target, because `ev.h`'s own fallback lookup for `ev_config.h` is `__has_include`-guarded and would fail *silently* — flipping `EV_MULTIPLICITY` from 1 to 4 and desynchronising every `ev_*` prototype from the compiled library. `qb/io/async/event/base.h` and `qb/io/async/coroutine/scheduler.h` carry an `#error` guard on `EV_MULTIPLICITY` so that miss is a compile error rather than a runtime mystery.
+- **libev** — REQUIRED. `qbDependencies.cmake:105-117` checks that `src/qb/ev` exists and sets `QB_HAS_LIBEV`; if it is missing, configuration fails with a fatal error. The tree is compiled by `add_subdirectory("${QB_EV_SRC_DIR}")` (`qb/CMakeLists.txt:100`), producing the static `qev` target (`src/qb/ev/CMakeLists.txt:415`). Resolving libev defines `QB_HAS_LIBEV=1` on every qb target (`qbDependencies.cmake:590-592`).
+  The fork's generated configuration header is reached through `-DQB_EV_CONFIG_H=<qb/ev/ev_config.h>`, a `PUBLIC` compile definition on the `qev` target, because `ev.h`'s own fallback lookup for `ev_config.h` is `__has_include`-guarded and would fail *silently* — allowing defaults such as `EV_MULTIPLICITY=4` in place of the configured value 1. `qb/io/async/event/base.h` and `qb/io/async/coroutine/scheduler.h` carry an `#error` guard on `EV_MULTIPLICITY` so that miss is a compile error rather than a runtime mystery.
 - **stduuid** — REQUIRED in practice. `qbDependencies.cmake:44-47` detects `src/qb/vendor/uuid` and sets `QB_HAS_UUID`. It is added by `add_subdirectory("${QB_VENDOR_DIR}/uuid")` (`qb/CMakeLists.txt:99`), which declares the header-only `stduuid` `INTERFACE` target (`src/qb/vendor/uuid/CMakeLists.txt:24`). The framework pins the fork's two options before adding it (`qb/CMakeLists.txt:84-85`): `UUID_SYSTEM_GENERATOR` and `UUID_TIME_GENERATOR` are forced **off**. The fork has no other switch: it always uses `std::span` -- its `gsl` fallback, whose directory the C++20 migration deleted and which made a standalone `cmake --install` of the fork fail, is gone -- and it carries no test suite (Huly QB-375, QB-378). Only when the vendored directory is absent does `qbDependencies.cmake:50-95` fall back to a system UUID (pkg-config `uuid`, then `find_path`/`find_library`); if neither is found, the build emits a warning and clears `QB_HAS_UUID` rather than failing.
 - **nanolog, ska_hash** — no CMake target at all. They are ordinary files under `src/qb/vendor/`, reached through qb's single include root like any other qb header. ska_hash is header-only; nanolog is not: with `QB_WITH_LOGGING`, `src/qb/io/io.cpp` compiles `nanolog.cpp` into qb-io, by textual inclusion.
 
-Both compiled forks are part of the install export: `qev` and `stduuid` are added to the `qbTargets` export set so their names are rewritten under the `qb::` namespace in the transitive link list of `qb::io`/`qb::core` (`qb/CMakeLists.txt:331-348`). Their headers need no install rule of their own — qb's ordinary public-header rule (`qb/cmake/qbPackage.cmake:157-166`) already covers them, which is precisely why the two trees cannot diverge. When embedded, each fork's own standalone install/package-config block is skipped, so an installed qb ships no `lib/cmake/qev/` (`src/qb/ev/CMakeLists.txt:613-619`) or `lib/cmake/stduuid/` alongside its own package.
+The `qbTargets` export includes `qev` and the header-only `stduuid` target (`qb/CMakeLists.txt:328-343`). The public-header rule covers source headers. The loop separately installs its generated `ev_config.h` under `qb/ev/` (`src/qb/ev/CMakeLists.txt:400-404`). The embedded builds omit the standalone package directories `lib/cmake/qev/` and `lib/cmake/stduuid/`.
 
 #### Using qb alongside a system libev or libevent
 
@@ -76,10 +76,10 @@ that includes qb's headers; remove it.
 fork rather than after upstream: `QB_EV_H_` (`src/qb/ev/ev.h`), `QB_EVPP_H_` (`ev++.h`),
 `QB_EV_EVENT_H_` (`event.h`), `QB_EV_EVENT_COMPAT_H_` (`event_compat.h`), `QB_EV_WRAP_H`
 (`ev_wrap.h`), `QB_EV_WEPOLL_H_` (`wepoll.h`) and `QB_EV_GENERATED_CONFIG_H_` (the generated
-`ev_config.h`), so neither header's guard swallows the other's in a translation unit that includes
-both. Including both buys nothing since the link names were separated, though: the renaming
-`#define`s apply to everything that follows them, so in that unit every `ev_*` name is qb's. Drive
-the other libev from a translation unit that includes nothing of qb's.
+`ev_config.h`). These guards prevent one header from silently hiding another.
+Including both loop headers in one translation unit can still redefine C types.
+Use separate translation units for qb and system libev. The embedded loop's
+link names keep calls from those translation units separate.
 
 > Previously these guards kept upstream's spellings (`EV_H_`, `EVPP_H__`, `EVENT_H_`, …), so
 > whichever header came second in a translation unit was swallowed by the other's guard and its
@@ -105,16 +105,16 @@ provide. The fix was therefore to stop building it rather than to rename it: **`
 defaults to `OFF`**, `event.c` is left out of the archive, and `event.h`/`event_compat.h` are excluded
 from the install. Nothing in qb calls any of them (`nm -u libqb-io.a | grep -c '^ *_event_'` → 0), so
 the default costs qb nothing and makes the collision impossible rather than merely unlikely. Confirm
-on any build with `nm -g <prefix>/lib/libqev.a | grep -c '_event_'` → `0`.
+on a default static install with `nm -g /your/prefix/lib/libqb-ev.a | grep -cE ' _?event_'` → `0`.
 
 Turn the option `ON` only if you need libevent's spelling from qb's fork — and then the paragraph
 above applies again: link qb's fork or a real libevent, not both. Everything qb itself uses goes
 through the renamed `ev_*` surface and is unaffected either way.
 `QB_EV_LIBEVENT_COMPAT` is declared at `qb/src/qb/ev/CMakeLists.txt:93-95`.
 
-Note that `qb/readme/` is **not** installed, so for a `find_package(qb)` consumer the authoritative
-copy of both caveats is the comment block at the top of the installed header itself
-(`<prefix>/include/qb/ev/ev.h`). Keep the two in sync.
+The shared `ev.h` header describes standalone qev's link names. In a qb installation
+`<qb/ev/ev_config.h>` defines `QB_EV_EMBEDDED` and the native loop uses the `qb_` prefix.
+The optional `event_*` compatibility symbols remain unprefixed.
 
 ### Third-party: nlohmann/json
 

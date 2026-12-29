@@ -366,7 +366,7 @@ TEST(MpscBlockRing, RoundRobinWritersOpenAClosedRingOnceUnderItsLock) {
 TEST(MpscBlockRing, TheEnginesMailboxIsABlockWithEveryRingBuiltClosedOnWindowsOnly) {
     qb::SharedCoreCommunication::Mailbox mailbox(qb::MaxCores, 0ns, 0us);
     EXPECT_EQ(mailbox.rings(), qb::MaxCores);
-    // An open block's ring is the plain fixed ring -- develop's code, no test of the closed mark on any write; only a
+    // An open block's ring is the plain fixed ring -- writes do not check a closed mark. Only a
     // closed block's is the closable one.
     using MailboxRing            = std::remove_reference_t<decltype(mailbox.ringOf(0))>;
     constexpr std::size_t kSlots = qb::detail::max_deliverable_buckets;

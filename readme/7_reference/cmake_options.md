@@ -62,7 +62,7 @@ where the declaration writes a literal, and spelled out as a rule where it does 
 | `QB_TESTS_SHUFFLE_SEED` | `0` | The seed of that order; `0` takes it from the clock, and GoogleTest prints it. |
 | `QB_EV_USE_TIMERFD` | `OFF` | Let the event loop watch for a jump of the system clock with a Linux timerfd; it changes how long an idle loop waits (`src/qb/ev/CMakeLists.txt:81-84`). |
 | `QB_EV_USE_LINUXAIO` | `OFF` | Compile the event loop's Linux aio backend in. |
-| `QB_EV_WATCHERS_FULL` | `OFF` in qb | Build every libev watcher family; qb needs seven of the fourteen (`src/qb/ev/CMakeLists.txt:278-285`). |
+| `QB_EV_WATCHERS_FULL` | `OFF` in qb | Build every libev watcher family; qb needs seven watcher types (`src/qb/ev/CMakeLists.txt:278-285`). |
 | `QB_EV_LIBEVENT_COMPAT` | `OFF` | Build libev's libevent layer, which exports unprefixed `event_*` symbols. |
 
 Building qb standalone uses the defaults above. Building it as part of the **qb-dev superproject** is

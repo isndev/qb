@@ -7,19 +7,19 @@ described here are the ones CI enforces.
 
 ## Tiers
 
-Every test belongs to exactly one **tier** — a directory under `<module>/tests/` and a
+Tests use the `unit`, `system` and `integration` tiers. The directory normally matches the
 `tier:<name>` CTest label.
 
 | tier | directory | binds to | daemon? | parallel-safe |
 |---|---|---|---|---|
 | **unit** | `unit/` | pure logic — codecs, parsers, traits, a coroutine scheduler driven with no socket | no | yes |
-| **system** | `system/` | in-process event loop + kernel objects: fds, signals, a loopback `127.0.0.1` client+server, a local TLS/QUIC handshake, a `qb::Main` engine | no (in-process) | mostly (ephemeral ports) |
+| **system** | `system/` | in-process servers, kernel objects, engines and transport tests | Redis Unix socket only among the module suites | mostly (ephemeral ports) |
 | **integration** | `integration/` | an **external daemon** (`postgres:5432`, `redis:6379`) — **qbm-pgsql / qbm-redis only** | **yes** | no (shared daemon) |
 | **benchmark** | `benchmark/` | google-benchmark harness; daemon-free unless explicitly `live` | usually no | run alone |
 | **shared** | `shared/` | header-only test support (fixtures, mocks, corpora) — no `TEST()` | — | — |
 
-> `integration/` means "an external daemon must be running" — nothing else. A loopback
-> client+server is **system**, not integration. This is what keeps a daemon-free CI lane green.
+> Redis also runs a system test against `REDIS_UNIX_SOCKET`. HTTP marks its loopback tests
+> `live` because they bind ports, even though the tests start their own servers.
 
 ## Labels & how to run a lane
 
@@ -30,13 +30,13 @@ Targets carry `tier:<t>` + `module:<m>` automatically, plus feature tags (`ssl`,
 # Fastest inner loop: pure-logic, every module, in parallel.
 ctest -L 'tier:unit' --parallel "$(nproc)"
 
-# The universal daemon-free gate (CI without postgres/redis). ALWAYS green offline.
+# Exclude live tests, including HTTP loopback and the Redis Unix socket test.
 ctest -LE 'live'
 
 # One module, all tiers / just its unit lane.
 ctest -L 'module:qbm-http'
 ctest -L 'module:qbm-redis' -L 'tier:unit'
-
+# Integration tier only. Include the Redis Unix socket test separately with -L unix-socket.
 # Integration lane (needs the daemons up; auto-serialized via RESOURCE_LOCK).
 ctest -L 'tier:integration'
 
@@ -50,16 +50,16 @@ are the two load-bearing lanes.
 
 ## Daemon policy: missing daemon SKIPS, never FAILS
 
-A `REQUIRES live` test follows one skip-not-fail rule. Most derive from the module's shared
-fixture, which holds it (`qbm/redis/tests/shared/redis_integration_fixture.h`,
+If an external daemon is unreachable on the first attempt, the test can skip. Most suites use a shared
+fixture to apply this rule (`qbm/redis/tests/shared/redis_integration_fixture.h`,
 `qbm/pgsql/tests/shared/pg_integration_fixture.hpp`); a suite built on `::testing::Test` or a
 static-exit binary applies the same rule, through the fixture's macro or written out in its own
 `SetUp`. The endpoint is env-overridable (`REDIS_URI`, `QB_PG_DSN`); if the daemon is unreachable
 the `SetUp` `GTEST_SKIP`s with the sentinel `QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE` and the
-client's own error. Every case of the
-binary skips: no case ran, qb's `main()` exits `QB_TEST_NO_CASE_RAN_EXIT_CODE` (75), the entry's
-`SKIP_RETURN_CODE`, and the run reports **Skipped, not Failed** -- by the exit code. Never `throw` /
-`ASSERT` on a missing daemon. The sentinel decides no verdict: `REQUIRES live` sets no
+client's own error. If every case in a binary skips, the qb test entry point returns
+`QB_TEST_NO_CASE_RAN_EXIT_CODE` (75). CTest recognizes this code as the entry's
+`SKIP_RETURN_CODE` and reports **Skipped**. A missing daemon should never trigger `throw` or
+`ASSERT` on that first attempt. The sentinel alone cannot skip a test. `REQUIRES live` sets no
 `SKIP_REGULAR_EXPRESSION` (since 3.4: the expression outranked the exit code, and a case that
 FAILED beside one that printed the sentinel read Skipped). A binary some of whose cases run without
 the daemon reads Passed, or Failed, on them. Print the sentinel only where the binary's daemon is
@@ -91,41 +91,41 @@ the same -- saying "the daemon was unreachable", which is why the sentinel must 
 Tests are registered through **one** helper (in `qb/cmake/qbFunctions.cmake`) — never a raw
 `add_executable` + `add_test`.
 
-Core libraries (`qb-core`, `qb-io`):
+Core libraries (`qb-core`, `qb-io`). This example runs from `tests/io/unit/CMakeLists.txt`.
 
 ```cmake
 qb_add_test(
     MODULE   qb-io
-    TIER     unit                 # unit | system | benchmark
+    TIER     unit                 # use qb_add_benchmark for benchmarks
     NAME     uri-parse            # → target qb-io-test-unit-uri-parse
-    SOURCES  unit/net/uri-parse.cpp
-    LABELS   coroutine            # extra feature tags (tier:/module: auto-added)
+    SOURCES  core/uri-parse.cpp
+    DEPENDS  qb-io                # the URI parser belongs to qb-io
     # REQUIRES ssl|quic|compression|network|live   TIMEOUT <s>   RESOURCE_LOCK <name>
     # WINDOWS_EXCLUDE   (POSIX-only test: skipped, not built, on Windows)
 )
 ```
 
-qbm modules (`http`, `pgsql`, `redis`):
+qbm modules (`http`, `pgsql`, `redis`). Both examples run from `qbm-redis/tests/CMakeLists.txt`.
 
 ```cmake
 qb_register_module_test(
     MODULE_NAME redis
     TIER        integration
     TEST_NAME   string-commands   # → target qbm-redis-test-integration-string-commands
-    SOURCES     integration/commands/string-commands.cpp
-    REQUIRES    live              # → live label + integration RESOURCE_LOCK + skip-guard
+    SOURCES     integration/string/string-commands.cpp
+    REQUIRES    live    RESOURCE_LOCK qb_redis_integration    INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
 qb_register_module_benchmark(
     MODULE_NAME redis
     BENCH_NAME  resp-parse        # → target qbm-redis-bench-resp-parse
-    SOURCES     benchmark/resp-parse.cpp
+    SOURCES     benchmark/parser/resp-parse.bench.cpp    INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}
 )
 ```
 
-The helper injects `tier:`/`module:` labels, a label per `REQUIRES` token, the per-tier default
+For tests the helper adds `tier:` and `module:` labels, one label per `REQUIRES` token, the per-tier default
 `TIMEOUT` (unit 60 / system 120 / integration 300 s), the IDE `FOLDER`, and the `-Werror`
-toggle. `REQUIRES ssl|quic|compression` compile-gates on the matching `QB_HAS_*` feature
+toggle. `REQUIRES` checks `ssl`, `quic`, `compression`, `zstd` and `brotli` against the matching `QB_HAS_*` feature
 (absent → the target is silently not registered, never a build error).
 
 It links qb's `main()` (`qb-test-main`) and gives the entry its verdict rules: a binary of which
@@ -165,7 +165,7 @@ units, every CI lane configures with CMake's `-DCMAKE_COMPILE_WARNING_AS_ERROR=O
 
 Module **source tests** need a root that adds a qb source tree before adding the module:
 its CMake code calls development helpers (`qb_status_message`, `qb_register_module`,
-`qb_add_test`) that an installed qb package does not provide. Use the qb-dev root, or the
+`qb_register_module_test`) that an installed qb package omits. Use a source checkout and the
 [module CI superbuild](https://github.com/isndev/qbm-http/blob/main/.github/ci/superbuild/CMakeLists.txt)
 with `-DQBM_CI_QB_DIR=/path/to/qb` and `-DQBM_CI_MODULE_DIR=/path/to/qbm-http`.
 The module's own CI uses that shape. Consuming an **installed** module is different:

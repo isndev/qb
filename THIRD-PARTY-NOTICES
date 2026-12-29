@@ -35,17 +35,17 @@ marked "in-header" and have no separate file — the notice travels with the cod
    Upstream    http://software.schmorp.de/pkg/libev.html
    Author      Marc Alexander Lehmann <libev@schmorp.de>
    Version     fork version qb-ev 5.2.0 (src/qb/ev/CMakeLists.txt, and
-               EV_VERSION_MAJOR/MINOR = 5/2 in qev.h). The upstream libev release
-               this was forked from is NOT recorded anywhere in the tree: the
-               fork renumbered libev's own EV_VERSION macros to its 5.0, so that
-               macro no longer identifies an upstream version. Copyright years in
-               the retained notices span 2007-2020.
+               EV_VERSION_MAJOR/MINOR = 5/2 in ev.h). The fork started from
+               libev 4.33, as qev's README and CHANGELOG record; the
+               EV_VERSION macros name the fork's version, not libev's.
+               Copyright years in the retained libev notices span 2007-2020.
+               See src/qb/ev/THIRD-PARTY-NOTICES for the file list.
    License     BSD-2-Clause (upstream) / MIT (the fork as distributed)
 
    Upstream    https://github.com/piscisaureus/wepoll
    Author      Bert Belder <bertbelder@gmail.com>
-   Version     not recorded — the vendored wepoll.c/wepoll.h carry no version
-               marker. Retained copyright years are 2012-2020.
+   Version     derived from v1.5.8 with local changes, as recorded in
+               src/qb/ev/THIRD-PARTY-NOTICES. Retained copyright years are 2012-2020.
    License     BSD-2-Clause
 
    event_compat.h additionally derives from libevent,
