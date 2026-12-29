@@ -59,7 +59,7 @@ namespace qb {
  * class Writer : public qb::Actor {
  *     qb::batcher<Row> _batch{128, 50ms, [this](std::vector<Row> &&rows){ db_write(std::move(rows)); }};
  * public:
- *     void on(Row &e) { _batch.add(context(), e.row); } // flush at 128 rows or 50ms, whichever first
+ *     void on(RowEvent &e) { _batch.add(context(), e.row); } // flush at 128 rows or 50ms, whichever first
  * };
  * @endcode
  */

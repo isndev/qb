@@ -131,7 +131,7 @@ using saga_scope = SagaScope;
  * @throws Whatever a step throws — but only **after** the already-registered compensations have run
  *         in reverse order. A `cancelled_error` (actor killed) is re-thrown **without** compensation.
  * @code
- * co_await qb::run_saga(ctx, [inv, pay](qb::ScopedCoroContext ctx, qb::SagaScope &saga)
+ * co_await qb::run_saga(ctx, [inv, pay, item, amount](qb::ScopedCoroContext ctx, qb::SagaScope &saga)
  *                            -> qb::io::async::task<void> {
  *     co_await qb::ask(ctx, inv, Reserve{item}, 1s);
  *     saga.on_compensate([ctx, inv, item]() -> qb::io::async::task<void> {

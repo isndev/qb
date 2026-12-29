@@ -2774,7 +2774,7 @@ public:
 
     /**
      * @brief Checks if the input component is currently listening for read events.
-     * @return true if `EV_READ` is set in the event watcher, false otherwise.
+     * @return true if `EV_READ` is set in the event watcher, false otherwise: `stop()` and `disconnect()` leave it as it is.
      *
      * @note **Usage:** This method can be used to check the current state of the input component
      *       without modifying it. It's useful for debugging, logging, or conditional logic.
@@ -2784,7 +2784,7 @@ public:
      * if (this->is_reading()) {
      *   QB_LOG_DEBUG("Input component is actively reading");
      * } else {
-     *   QB_LOG_DEBUG("Input component is not reading (may be stopped or disconnected)");
+     *   QB_LOG_DEBUG("Input component is not reading (not started yet, or paused)");
      * }
      * @endcode
      */
@@ -2831,7 +2831,7 @@ public:
      * @note **Example Usage:**
      * @code
      * if (this->has_pending_data()) {
-     *   QB_LOG_DEBUG("Input buffer contains " << this->pendingRead() << " bytes of unprocessed data");
+     *   QB_LOG_DEBUG("Input buffer contains " << this->in().size() << " bytes of unprocessed data");
      *   // The protocol may need more data to complete a message, or there may be multiple messages
      * } else {
      *   QB_LOG_DEBUG("Input buffer is empty or all data has been processed");
@@ -3891,15 +3891,15 @@ public:
      * @code
      * class MyClient : public qb::Actor, public qb::io::use<MyClient>::tcp::client<> {
      * public:
+     *   using Protocol = qb::protocol::text::command<MyClient>; // a line of text per message
+     *   void on(Protocol::message &&) {}
+     *
      *   qb::io::async::task<bool> onInit() override {
      *     // Connect to server
      *     if (this->transport().connect_v4("127.0.0.1", 8080) < 0) {
      *       co_return false;
      *     }
-     *
-     *     // Start writing data
-     *     this->start();
-     *
+     *     this->start(); // Start writing data
      *     // Send initial message
      *     *this << "Hello, server!" << Protocol::end;
      *     co_return true;
@@ -3949,7 +3949,7 @@ public:
 
     /**
      * @brief Checks if the output component is currently listening for write events.
-     * @return true if `EV_WRITE` is set in the event watcher, false otherwise.
+     * @return true if `EV_WRITE` is set in the event watcher, false otherwise: `stop()` and `disconnect()` leave it as it is.
      *
      * @note **Usage:** This method can be used to check the current state of the output component
      *       without modifying it. It's useful for debugging, logging, or conditional logic.
@@ -3959,7 +3959,7 @@ public:
      * if (this->is_writing()) {
      *   QB_LOG_DEBUG("Output component is actively writing");
      * } else {
-     *   QB_LOG_DEBUG("Output component is not writing (may be stopped or disconnected)");
+     *   QB_LOG_DEBUG("Output component is not writing (nothing is left to write)");
      * }
      * @endcode
      */
@@ -4009,7 +4009,7 @@ public:
      * *this << "Message 2" << Protocol::end;
      *
      * if (this->has_pending_data()) {
-     *   QB_LOG_DEBUG("Output buffer contains " << this->pendingWrite() << " bytes waiting to be sent");
+     *   QB_LOG_DEBUG("Output buffer contains " << this->out().size() << " bytes waiting to be sent");
      *   // The data will be written automatically when the transport becomes writable
      * } else {
      *   QB_LOG_DEBUG("All data has been written to the transport");
@@ -5528,7 +5528,7 @@ public:
      *     this->start();
      *
      *     // Send initial message
-     *     *this << "Hello!" << Protocol::end;
+     *     *this << "Hello!" << MyProtocol::end;
      *     co_return true;
      *   }
      *
@@ -5706,7 +5706,7 @@ public:
 
     /**
      * @brief Checks if the I/O component is currently listening for read events.
-     * @return true if `EV_READ` is set in the event watcher, false otherwise.
+     * @return true if `EV_READ` is set in the event watcher, false otherwise: `stop()` and `disconnect()` leave it as it is.
      *
      * @note **Usage:** This method can be used to check the current state of the I/O component
      *       without modifying it. It's useful for debugging, logging, or conditional logic.
@@ -5716,7 +5716,7 @@ public:
      * if (this->is_reading()) {
      *   QB_LOG_DEBUG("I/O component is actively reading");
      * } else {
-     *   QB_LOG_DEBUG("I/O component is not reading (may be stopped or disconnected)");
+     *   QB_LOG_DEBUG("I/O component is not reading (not started yet, or paused)");
      * }
      * @endcode
      */
@@ -5780,7 +5780,7 @@ private:
 public:
     /**
      * @brief Checks if the I/O component is currently listening for write events.
-     * @return true if `EV_WRITE` is set in the event watcher, false otherwise.
+     * @return true if `EV_WRITE` is set in the event watcher, false otherwise: `stop()` and `disconnect()` leave it as it is.
      *
      * @note **Usage:** This method can be used to check the current state of the I/O component
      *       without modifying it. It's useful for debugging, logging, or conditional logic.
@@ -5790,7 +5790,7 @@ public:
      * if (this->is_writing()) {
      *   QB_LOG_DEBUG("I/O component is actively writing");
      * } else {
-     *   QB_LOG_DEBUG("I/O component is not writing (may be stopped or disconnected)");
+     *   QB_LOG_DEBUG("I/O component is not writing (nothing is left to write)");
      * }
      * @endcode
      */
@@ -5812,7 +5812,7 @@ public:
      * if (this->is_connected()) {
      *   // Safe to perform operations
      *   this->switch_protocol<MyProtocol>(*this);
-     *   *this << "Hello!" << Protocol::end;
+     *   *this << "Hello!" << MyProtocol::end;
      * } else {
      *   QB_LOG_WARN("Component is disconnected, cannot perform operations");
      * }
@@ -5838,7 +5838,7 @@ public:
      * @note **Example Usage:**
      * @code
      * if (this->has_pending_read()) {
-     *   QB_LOG_DEBUG("Input buffer contains " << this->pendingRead() << " bytes of unprocessed data");
+     *   QB_LOG_DEBUG("Input buffer contains " << this->in().size() << " bytes of unprocessed data");
      *   // The protocol may need more data to complete a message, or there may be multiple messages
      * } else {
      *   QB_LOG_DEBUG("Input buffer is empty or all data has been processed");
@@ -5869,7 +5869,7 @@ public:
      * *this << "Message 2" << Protocol::end;
      *
      * if (this->has_pending_write()) {
-     *   QB_LOG_DEBUG("Output buffer contains " << this->pendingWrite() << " bytes waiting to be sent");
+     *   QB_LOG_DEBUG("Output buffer contains " << this->out().size() << " bytes waiting to be sent");
      *   // The data will be written automatically when the transport becomes writable
      * } else {
      *   QB_LOG_DEBUG("All data has been written to the transport");

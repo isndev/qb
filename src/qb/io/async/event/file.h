@@ -46,22 +46,22 @@ namespace qb::io::async::event {
  *
  * Usage Example:
  * @code
- * class MyFileMonitor : public qb::io::async::file_watcher<MyFileMonitor> {
+ * class MyFileMonitor : public qb::io::use<MyFileMonitor>::file { // a file_watcher, and the file it reads
  * public:
- *   MyFileMonitor(const std::string& path_to_watch, qb::duration interval = std::chrono::seconds(1)) {
- *     this->start(path_to_watch, interval);
+ *   using Protocol = qb::protocol::text::command<MyFileMonitor>; // a message per line; with no protocol it stops watching
+ *   explicit MyFileMonitor(const std::string& path_to_watch, qb::duration interval = std::chrono::seconds(1)) {
+ *     if (this->transport().open(path_to_watch, O_RDONLY) >= 0)
+ *       this->start(path_to_watch, interval);
  *   }
+ *   void on(Protocol::message &&line) { QB_LOG_INFO("Line: " << line.text); }
  *
- *   void on(qb::io::async::event::file &&event) {
+ *   void on(qb::io::async::event::file const &event) { // then what the file gained is read
  *     if (event.attr.st_nlink == 0) {
- *       QB_LOG_INFO("File " << this->path() << " deleted or moved.");
- *       this->disconnect(); // Stop watching
+ *       QB_LOG_INFO("File " << event.path << " deleted or moved."); // the watcher stops by itself
  *       return;
  *     }
- *     if (event.attr.st_mtime != event.prev.st_mtime) {
- *       QB_LOG_INFO("File " << this->path() << " modified. New size: " << event.attr.st_size);
- *       // Process file content if needed (e.g., using this->read_all())
- *     }
+ *     if (event.attr.st_mtime != event.prev.st_mtime)
+ *       QB_LOG_INFO("File " << event.path << " modified. New size: " << event.attr.st_size);
  *     // Access other stat information through event.attr and event.prev (ev_statdata)
  *   }
  * };

@@ -47,35 +47,35 @@ namespace qb::io::async::event {
  * @code
  * #include <csignal> // For SIGINT
  *
- * // Define a handler for SIGINT
- * class InterruptHandler : public qb::io::async::listener::IRegisteredKernelEvent { // Or an actor, etc.
+ * // `base` registers the watcher with this thread's event loop, and unregisters it with the object
+ * class InterruptHandler : public qb::io::async::base<InterruptHandler, qb::io::async::event::signal<SIGINT>> {
  * public:
- *   qb::io::async::event::signal<SIGINT> sigint_watcher;
- *
- *   InterruptHandler(ev::loop_ref loop) : sigint_watcher(loop) {
- *     // Register this handler with the listener for the sigint_watcher
- *     // In a real scenario, this would be done via listener::current.registerEvent(*this, ... for the watcher)
- *     // For simplicity, assume registration happens elsewhere or use a base class like qb::io::async::io
- *     sigint_watcher.set<&InterruptHandler::on_signal_event_cb>(this); // Simplified libev callback setup
- *     sigint_watcher.start();
+ *   InterruptHandler() {
+ *     this->_async_event.start();
  *   }
  *
- *   // This is a simplified libev-style callback, not the qb::io::async::io on() signature
- *   void on_signal_event_cb(ev::sig &watcher, int revents) {
- *     if (watcher.signum == SIGINT) {
- *        QB_LOG_INFO("SIGINT received, shutting down gracefully...");
- *        // application_is_running = false; // Signal main loop to exit
- *        watcher.loop.break_loop(ev::ALL); // Stop the event loop
- *     }
+ *   void on(qb::io::async::event::signal<SIGINT> const &event) {
+ *     QB_LOG_INFO("SIGINT (" << event.signum << ") received, shutting down gracefully...");
+ *     qb::io::async::break_parent(); // Ends the run() of main()
  *   }
- *
- *   // If using qb::io::async::io or similar base, you'd implement:
- *   // void on(qb::io::async::event::signal<SIGINT>& event) {
- *   //   QB_LOG_INFO("SIGINT received via qb event system, signum: " << event.signum);
- *   //   // application_is_running = false;
- *   //   event.loop.break_loop(ev::ALL);
- *   // }
  * };
+ *
+ * // A signal chosen at run time: `signal<>`, whose watcher is given its number as it starts
+ * class SignalHandler : public qb::io::async::base<SignalHandler, qb::io::async::event::signal<>> {
+ * public:
+ *   explicit SignalHandler(int signum) {
+ *     this->_async_event.start(signum);
+ *   }
+ *
+ *   void on(qb::io::async::event::signal<> const &event) {
+ *     QB_LOG_INFO("Signal " << event.signum << " received");
+ *   }
+ * };
+ *
+ * int main() {
+ *   InterruptHandler handler;
+ *   qb::io::async::run(); // Until the handler ends it. An actor overrides on(qb::SignalEvent const &) instead
+ * }
  * @endcode
  */
 template <int _SIG = -1>

@@ -318,8 +318,8 @@ concept event_qos0_type = std::is_base_of_v<EventQOS0, T>;
  *     }
  * };
  *
- * // In a VirtualCore or Main context:
- * auto actor_id = addActor<MyActor>();
+ * // Added to the engine (`qb::Main main;`) before it starts, then sent an event from a handler of another actor:
+ * auto actor_id = main.addActor<MyActor>(0);
  * to(actor_id).push<MyActor::IncrementEvent>(5);
  * @endcode
  */
@@ -1261,7 +1261,7 @@ public:
      * //   co_return true;
      * // }
      * // void on(qb::RequireEvent& event) {                 // override for the legacy path
-     * //   if (qb::is<ServiceA>(event)) _service_a_id = event.getSource();
+     * //   if (is<ServiceA>(event)) _service_a_id = event.getSource();
      * // }
      * @endcode
      * @see qb::require, qb::ping, qb::PingEvent, qb::RequireEvent
@@ -1619,7 +1619,7 @@ public:
      * exchange has ended, its remaining arrivals are consumed without user processing,
      * including a self-request that first arrives after its operation already ended.
      * @code
-     * void on(MyExchange &e) { if (resolve_ask(e)) return; // ... unsolicited handling ... }
+     * void on(MyExchange &e) { if (!resolve_ask(e)) handle_unsolicited(e); }
      * @endcode
      */
     template <typename E>
@@ -2640,7 +2640,7 @@ public:
      * @details Lets a parent block on an async-init child before using it:
      * @code
      * auto child = addRefActor<DbWorker>(dsn);
-     * push(child.id(), Warmup{});           // safe now — stashed until active
+     * push<Warmup>(child.id());             // safe now — stashed until active
      * if (co_await child.ready_async(context())) child->serve();
      * @endcode
      *          Event-driven (Huly QB-62): the waiting coroutine is resumed by the core pass that
@@ -2913,10 +2913,10 @@ actor_factory_forward(T &&val) {
  * @return Pointer to a newly constructed `_Actor`, owned by the caller.
  *
  * @details
- * The default implementation simply calls `new _Actor(args...)`. Users may provide
- * their own specialization (for a specific actor type) or replace this function via
- * an overload discoverable by ADL to plug in a memory pool, arena, or
- * `std::pmr::polymorphic_allocator` for hot-path actor factories.
+ * The default implementation simply calls `new _Actor(args...)`. Users may provide their own specialization for an actor
+ * type -- not an overload: the engine names `qb::allocate_actor` -- to plug in a memory pool, an arena or a
+ * `std::pmr::polymorphic_allocator` for hot-path actor factories. `_Args` are as the engine passes them: `T &` from
+ * `Main::addActor()`, which stores its arguments, `T` or `T &` from `addRefActor()`, which forwards its caller's.
  *
  * The returned pointer **must be destructible via `delete` using the matching deallocator**
  * for whatever allocation strategy the override uses, because `std::unique_ptr<Actor>`
@@ -2925,9 +2925,9 @@ actor_factory_forward(T &&val) {
  * customization beyond this hook.
  *
  * @code
- * // Example: specialize for a specific actor to use a pool.
+ * // Example: the objects of `main.addActor<MyHotActor>(core, MyHotActor::Args{...})` come from a pool.
  * template <>
- * MyHotActor* qb::allocate_actor<MyHotActor>(MyHotActor::Args args) {
+ * MyHotActor* qb::allocate_actor<MyHotActor, MyHotActor::Args &>(MyHotActor::Args &args) {
  *     return my_pool<MyHotActor>::acquire(std::move(args));
  * }
  * @endcode
