@@ -17,8 +17,8 @@
  *
  * 2. Spawn it on the scheduler:
  * @code
- * auto t = fetch_data();
- * qb::io::async::coro_scheduler().spawn(std::move(t));
+ * auto run = []() -> qb::io::async::task<void> { std::printf("%d\n", co_await fetch_data()); };
+ * qb::io::async::coro_scheduler().spawn(run);  // it takes a task<void>, or a callable that returns one
  * @endcode
  *
  * 3. Run the event loop:

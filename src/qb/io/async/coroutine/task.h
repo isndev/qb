@@ -35,7 +35,7 @@
  *        co_await sleep(100ms);
  *        use(data);
  *    };
- *    auto t = coro_fn();  // Lambda stays alive
+ *    auto t = coro_fn();  // keep coro_fn until t has ended
  *    @endcode
  *
  *    BEST - Use regular functions or capture by pointer:
@@ -542,8 +542,8 @@ inline constexpr bool operand_by_reference = false;
  *
  * Spawning Tasks:
  * @code
- * auto t = fetch_data();
- * qb::io::async::coro_scheduler().spawn(std::move(t));  // Note: std::move required
+ * auto run = []() -> qb::io::async::task<void> { std::printf("%d\n", co_await fetch_data()); };
+ * qb::io::async::coro_scheduler().spawn(run);  // a task<void>, moved in, or a callable that returns one
  * @endcode
  *
  * Awaiting Tasks:

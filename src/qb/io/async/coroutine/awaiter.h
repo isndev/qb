@@ -697,7 +697,7 @@ struct socket_awaiter : awaiter_base {
  * @code
  * qb::io::async::task<int> legacy_call() {
  *     auto awaiter = qb::io::async::async_awaiter<int>([](auto cb) {
- *         legacy_async_function([](int result) {
+ *         legacy_async_function([cb](int result) {
  *             cb(result);
  *         });
  *     });
