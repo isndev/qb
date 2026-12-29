@@ -70,6 +70,12 @@ if(DEFINED CASE_SSL) # one consumer's find_package(qb), run by the loop below in
 endif()
 
 file(REMOVE_RECURSE "${WORK_DIR}")
+# Nothing of the environment the suite runs in may steer the projects' searches: where OPENSSL_ROOT_DIR is set, the remedy
+# qb itself prints, FindOpenSSL searches there alone; a <package>_ROOT is searched before any planted prefix; and every
+# fresh build tree takes a toolchain file (3.21 on). The test is registered with all of them set (Huly QB-1484).
+foreach(_env OPENSSL_ROOT_DIR OpenSSL_ROOT OPENSSL_ROOT Ngtcp2_ROOT NGTCP2_ROOT CMAKE_TOOLCHAIN_FILE)
+    unset(ENV{${_env}})
+endforeach()
 include(CMakePackageConfigHelpers)
 # The libngtcp2 floor of qb's configure, as an install substitutes it into qbConfig.cmake: read from its one definition.
 file(STRINGS "${QB_CMAKE_MODULE_DIR}/qbOpenSSL.cmake" _floor REGEX "^set\\(_QB_NGTCP2_FLOOR [0-9.]+\\)")

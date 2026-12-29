@@ -46,8 +46,12 @@ foreach(_required QB_CMAKE_MODULE_DIR WORK_DIR GENERATOR)
 endforeach()
 set(_fixture "${CMAKE_CURRENT_LIST_DIR}/fixture")
 file(REMOVE_RECURSE "${WORK_DIR}")
-unset(ENV{OPENSSL_ROOT_DIR}) # FindOpenSSL would search there, and only there
-unset(ENV{CMAKE_TOOLCHAIN_FILE}) # every fresh build tree takes it (3.21 on): a cross one makes each a cross build
+# FindOpenSSL would search OPENSSL_ROOT_DIR and nothing else, and every search a <package>_ROOT before a planted prefix;
+# every fresh build tree takes a toolchain file (3.21 on): a cross one makes each a cross build. The test is registered
+# with all of them set (Huly QB-1484).
+foreach(_env OPENSSL_ROOT_DIR OpenSSL_ROOT OPENSSL_ROOT Ngtcp2_ROOT NGTCP2_ROOT CMAKE_TOOLCHAIN_FILE)
+    unset(ENV{${_env}})
+endforeach()
 set(_env "") # an environment for the fixture's configures and builds: `cmake -E env` arguments
 
 file(MAKE_DIRECTORY "${WORK_DIR}")

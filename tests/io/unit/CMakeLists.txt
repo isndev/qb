@@ -587,6 +587,25 @@ add_test(NAME qb-io-test-unit-ngtcp2-openssl-listing
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/ngtcp2-openssl-listing"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/ngtcp2-openssl-listing/check.cmake")
 set_tests_properties(qb-io-test-unit-ngtcp2-openssl-listing PROPERTIES LABELS "tier:unit;module:qb-io" TIMEOUT 60)
+# What a user's shell may hold, set for the three tests below that plant libraries and search for them (Huly QB-1484): the
+# prefixes this configure found, the remedy qb prints for two OpenSSL majors, and a toolchain file that does not exist.
+# Each test takes them out of its environment first; one that steers a search, left in, turns it red.
+set(_qb_search_environment "OPENSSL_ROOT_DIR=${CMAKE_CURRENT_BINARY_DIR}/no-such-prefix"
+                           "CMAKE_TOOLCHAIN_FILE=${CMAKE_CURRENT_BINARY_DIR}/no-such-toolchain.cmake")
+foreach(_qb_search_package IN ITEMS "OPENSSL|OpenSSL" "NGTCP2|Ngtcp2")
+    string(REPLACE "|" ";" _qb_search_names "${_qb_search_package}")
+    list(GET _qb_search_names 0 _qb_search_name)
+    if(${_qb_search_name}_INCLUDE_DIR)
+        get_filename_component(_qb_search_prefix "${${_qb_search_name}_INCLUDE_DIR}" DIRECTORY)
+        foreach(_qb_search_name IN LISTS _qb_search_names)
+            list(APPEND _qb_search_environment "${_qb_search_name}_ROOT=${_qb_search_prefix}")
+        endforeach()
+    endif()
+endforeach()
+unset(_qb_search_package)
+unset(_qb_search_names)
+unset(_qb_search_name)
+unset(_qb_search_prefix)
 # quic-openssl-verdict (Huly QB-1185, QB-1190, QB-1213): the OpenSSL and QUIC decisions of qbDependencies.cmake
 # (cmake/qbOpenSSL.cmake) on libraries planted in a scratch root, through a languageless fixture: qb's headers, libssl
 # and libcrypto not one major, or older than 3.0, stop the configure; two OpenSSL majors between libngtcp2's and qb's
@@ -607,7 +626,8 @@ add_test(NAME qb-io-test-unit-quic-openssl-verdict
 # core: 19 s here, 6 s there before QB-1201's consumer cases). A bound that a slow pass reaches reports a hang where
 # there is none (Huly QB-1284). Not serial: they share no file, port or lock, and contend for the processor only,
 # which those passes measure.
-set_tests_properties(qb-io-test-unit-quic-openssl-verdict PROPERTIES LABELS "tier:unit;module:qb-io${_qb_quic_label_tail}" TIMEOUT 300)
+set_tests_properties(qb-io-test-unit-quic-openssl-verdict PROPERTIES LABELS "tier:unit;module:qb-io${_qb_quic_label_tail}" TIMEOUT 300
+                                                                     ENVIRONMENT "${_qb_search_environment}")
 unset(_qb_quic_verdict_args)
 # found-libraries (Huly QB-1192): the searches qbDependencies.cmake runs for Argon2, zlib, zstd and brotli
 # (cmake/qbFoundLibraries.cmake) on libraries planted in a scratch root, through a languageless fixture: a library found
@@ -663,7 +683,8 @@ unset(_qb_found_inputs)
 add_test(NAME qb-io-test-unit-found-libraries
          COMMAND "${CMAKE_COMMAND}" ${_qb_found_libraries_args}
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/found-libraries/check.cmake")
-set_tests_properties(qb-io-test-unit-found-libraries PROPERTIES LABELS "tier:unit;module:qb-io" TIMEOUT 300)
+set_tests_properties(qb-io-test-unit-found-libraries PROPERTIES LABELS "tier:unit;module:qb-io" TIMEOUT 300
+                                                                ENVIRONMENT "${_qb_search_environment}")
 unset(_qb_found_libraries_args)
 # installed-quic-openssl (Huly QB-1183, QB-1256): qbConfig.cmake, generated from cmake/qbConfig.cmake.in as an install
 # does with a QUIC build's values, reports qb not found to a consumer whose OpenSSL, or whose libngtcp2's, is another
@@ -673,7 +694,9 @@ add_test(NAME qb-io-test-unit-installed-quic-openssl
          COMMAND "${CMAKE_COMMAND}" "-DQB_CMAKE_MODULE_DIR=${QB_ROOT_DIR}/cmake" "-DGENERATOR=${CMAKE_GENERATOR}"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/installed-quic-openssl" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/build-contracts/installed-quic-openssl/check.cmake")
-set_tests_properties(qb-io-test-unit-installed-quic-openssl PROPERTIES LABELS "tier:unit;module:qb-io${_qb_quic_label_tail}" TIMEOUT 60)
+set_tests_properties(qb-io-test-unit-installed-quic-openssl PROPERTIES LABELS "tier:unit;module:qb-io${_qb_quic_label_tail}" TIMEOUT 60
+                                                                       ENVIRONMENT "${_qb_search_environment}")
+unset(_qb_search_environment)
 # installed-windows-trust (Huly QB-1284): a static qb-io asks Windows which authorities it trusts, through crypt32, and
 # only its consumer's link can say that library is missing. What the target asks a consumer to link, and what an install
 # of qb writes for find_package(qb), both name it; the private header beside that code is not installed.
