@@ -51,10 +51,10 @@ namespace qb::io::async {
  * @code
  * auto stream = async_stream<packet>::from_channel(ch)
  *     .filter([](auto& p) { return p.valid(); })
- *     .map([](auto& p) { return decrypt(p); })
+ *     .map([](auto p) { return decrypt(p); })  // the value is moved in: not an `auto&`
  *     .take(100);
  *
- * co_await stream.for_each([](auto& p) {
+ * co_await stream.for_each([](auto p) {
  *     process(p);
  * });
  * @endcode
@@ -476,7 +476,7 @@ public:
      *
      * @code
      * auto sum   = co_await range_stream(1, 5).reduce(0, std::plus<int>{});
-     * auto joined = co_await from_vector({1, 2, 3}).reduce(std::string{},          // Acc != T
+     * auto joined = co_await async_stream<int>::from_vector({1, 2, 3}).reduce(std::string{},  // Acc != T
      *                   [](std::string s, int v) { return s + std::to_string(v); });
      * @endcode
      *

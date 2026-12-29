@@ -441,7 +441,7 @@ private:
  * }
  *
  * // Or with RAII:
- * task<void> protected_op() {
+ * task<void> scoped_op() {
  *     auto lock = co_await mtx.scoped_lock();
  *     // Critical section - auto-unlocked on scope exit
  * }
@@ -1179,10 +1179,10 @@ private:
  *
  * With cancellation:
  * @code
- * async_event ev;
- * task<void> consumer(cancellation_token tok) {
- *     co_await when_any(ev.wait(), check_cancelled(tok));
- * }
+ * task<void> is_set(async_event& ready) { co_await ready.wait(); }  // when_any() takes tasks, not bare awaiters
+ * task<void> is_cancelled(cancellation_token tok) { co_await check_cancelled(tok); }
+ * // In a coroutine: `index` is 0 once the event is set, 1 when `tok` is cancelled first
+ * auto first = co_await when_any(is_set(ready), is_cancelled(tok));
  * @endcode
  */
 class async_event {
@@ -1368,10 +1368,10 @@ private:
  * }
  *
  * task<void> orchestrator() {
- *     scope.spawn(worker(latch));
- *     scope.spawn(worker(latch));
- *     scope.spawn(worker(latch));
- *     co_await latch.wait();   // waits until all three decremented
+ *     coroutine_scope scope;
+ *     for (int i = 0; i < 3; ++i) scope.spawn(worker(latch));
+ *     co_await latch.wait();       // waits until all three decremented
+ *     co_await scope.join_all();   // and until they have ended
  * }
  * @endcode
  */

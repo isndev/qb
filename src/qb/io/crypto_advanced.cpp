@@ -189,7 +189,7 @@ crypto::derive_key(const std::string &password, const std::vector<unsigned char>
                    int iterations, const Argon2Params &argon2_params) {
     switch (algorithm) {
         case KdfAlgorithm::PBKDF2: {
-            // Utiliser PKCS5_PBKDF2_HMAC au lieu de l'API EVP_PKEY
+            // PKCS5_PBKDF2_HMAC, in place of the EVP_PKEY API
             std::vector<unsigned char> output(key_length, 0);
 
             // PKCS5_PBKDF2_HMAC's lengths are ints: a key_length past INT_MAX used to wrap and derive

@@ -1191,7 +1191,7 @@ connect(Socket_ &&existing_socket, std::vector<qb::io::endpoint> endpoints, std:
  * (it owns the wire format — PostgreSQL SSLRequest, SMTP/IMAP `STARTTLS`, …), and,
  * if the peer agrees, completes a TLS client handshake — all asynchronously on the
  * event loop, reusing the same watcher/deadline/lifetime machinery as `connect()`.
- * The callback receives a ready @p Socket_ (secure when the upgrade happened) or an
+ * The callback receives a ready @p Socket_ (secure when the upgrade happened) or a
  * socket never open on failure, exactly like `connect()`. A negotiator that throws
  * fails the connect (since 3.4, Huly QB-1353).
  *
