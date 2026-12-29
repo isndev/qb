@@ -375,8 +375,8 @@ auto h = co_await ctx.offload([](std::uint64_t x) { return x * 63641362238467930
 - **`qb::io::uri` retains scheme case, but default ports do not depend on it.** `hTtP://host/`
   and `HtTpS://host/` resolve to 80 and 443 when no port is written; a written port wins, and an
   unregistered scheme has no implicit port (`u_port() == 0`). A `uri` may have static storage: the table
-  of default ports is a constant. _(uri.cpp:878-896; uri.cpp:1296-1304; uri.h:599-609)_
-- **An empty URI query is still present.** `has_query()` reports the delimiter: `/p?` is true and `/p` false even though `encoded_queries()` is empty in both. Presence survives copy/move and is independent of edits to `queries()`; assigning new text recomputes it. _(uri.h:632-634; uri.cpp:1241-1249; uri.cpp:1313-1324)_
+  of default ports is a constant. _(uri.cpp:878-896; uri.cpp:1296-1304; uri.h:594-604)_
+- **An empty URI query is still present.** `has_query()` reports the delimiter: `/p?` is true and `/p` false even though `encoded_queries()` is empty in both. Presence survives copy/move and is independent of edits to `queries()`; assigning new text recomputes it. _(uri.h:627-629; uri.cpp:1241-1249; uri.cpp:1313-1324)_
 
 ```cpp
 auto eps = co_await qb::io::async::offload([](std::string h) {
@@ -424,7 +424,7 @@ auto s = co_await qb::io::async::tcp::connect<qb::io::transport::stcp>(std::move
   readability: the peer, waiting for that message, sent nothing more and the connection stalled until a timeout (an
   `ENOBUFS` there ended it); a write waiting for the peer kept writability watched and the loop dispatched it on every
   pass. A TLS 1.3 KeyUpdate the peer requests is answered by the next `write()`, never by a read.
-  _(ssl/socket.h:847-866, :869-880, :882-896; ssl/socket.cpp:1482-1547, :1568-1627, :958-988, :1323-1332; io.h:6943-6944, :5064-5072, :5339-5364, :5775-5776, :7055-7060, :5137-5143, :5590-5591, :5617-5623)_
+  _(ssl/socket.h:847-866, :869-880, :882-896; ssl/socket.cpp:1481-1546, :1567-1626, :957-987, :1322-1331; io.h:6943-6944, :5064-5072, :5339-5364, :5775-5776, :7055-7060, :5137-5143, :5590-5591, :5617-5623)_
 
 ### What a parked coroutine waits on — `dump()` (3.3)
 
@@ -1281,7 +1281,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
   after `buffer_overflow` (a write) it reads once first, after `message_too_large` the rest of the oversized message
   is unread and the close resets whatever it does; and it is not destroyed while connected -- `disconnect()`, then a
   loop pass, which hands the descriptor to the loop, before the object dies.
-  _(teardown.h:292, :463-469, :361-365, :329-334; io.h:4899-4903, :7251; ssl/socket.cpp:1382-1421, :1426-1436)_
+  _(teardown.h:292, :463-469, :361-365, :329-334; io.h:4899-4903, :7251; ssl/socket.cpp:1381-1420, :1425-1435)_
 - **A handler that closes its object's transport ends the object** (since 3.4, Huly QB-1424). `close()` or
   `transport().close()` in `on(message)`, `on(pending_read)`, `on(eof)`, `on(pending_write)`, `on(eos)` or the
   `with_timeout` timer: `on(event::disconnected&&)` once as the handler returns, reason `user_initiated`, no error; what

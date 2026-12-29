@@ -203,7 +203,7 @@ llm/qb.llm.api.md	src/qb/io/quic.cpp:879-912	b0d127f957c1	extend_stream_credit(s
 llm/qb.llm.api.md	src/qb/io/quic/backend.h:109-113	19f80fbc9984	/// The named connection's smoothed RTT estimate, or no value when un...
 llm/qb.llm.api.md	src/qb/io/quic/backend.h:115-123	cbc5dcc7cbbf	/// How many streams of `direction` this side may still open on the n...
 llm/qb.llm.api.md	src/qb/io/quic/backend.h:88-107	ec2d3314ea37	virtual void on_udp_datagram(packet_view datagram)                 = 0;
-llm/qb.llm.api.md	src/qb/io/quic/types.h:93-109	a8fbf3a1d458	struct stats {
+llm/qb.llm.api.md	src/qb/io/quic/types.h:93-109	31767ad8995d	struct stats {
 llm/qb.llm.api.md	src/qb/io/system/sys__socket.cpp:1426-1463	b855eda938a5	socket::peer_endpoint(void) const {
 llm/qb.llm.api.md	src/qb/io/system/sys__socket.h:1316-1327	d3c84ce551f8	/**
 llm/qb.llm.api.md	src/qb/system/lockfree/spsc.h:415-440	c921a75d78cd	// Synchronous producer transaction: fill the two writable runs, then...
@@ -219,7 +219,7 @@ llm/qb.llm.api.md	thread_arena.h:94-216	ea8135f03b7e	class thread_arena {
 llm/qb.llm.api.md	tracking.cpp:330-418	98750eaca6e4	std::vector<parked_coroutine>
 llm/qb.llm.api.md	tracking.h:209-209	11314daa4143	track_suspension(std::coroutine_handle<> h, char const *kind) noexcept {
 llm/qb.llm.api.md	uri.cpp:1296-1304	5ce7bce0319e	if (port_begin && port_begin < port_end) {
-llm/qb.llm.api.md	uri.h:632-632	ad1019a20273	has_query() const noexcept {
+llm/qb.llm.api.md	uri.h:627-627	ad1019a20273	has_query() const noexcept {
 llm/qb.llm.md	Actor.cpp:668-673	df9e20a73808	Actor::Actor() noexcept
 llm/qb.llm.md	Actor.cpp:668-683	6e87f36f759e	Actor::Actor() noexcept
 llm/qb.llm.md	Actor.cpp:860-877	846f083df48d	Actor::reply(Event &event) const noexcept {
@@ -393,7 +393,7 @@ llm/qb.llm.md	scheduler.h:1030-1030	1ef3f88ff236	[[nodiscard]] std::vector<parke
 llm/qb.llm.md	scheduler.h:579-579	9764932307e8	struct parked_coroutine {
 llm/qb.llm.md	scheduler.h:951-987	3ba146f7cd6c	/**
 llm/qb.llm.md	scheduler.h:994-994	7dc21eb4cb92	void spawn(std::string_view name, task<void> &&t);
-llm/qb.llm.md	socket.cpp:1441-1448	431f09f97668	socket::release_handle() noexcept {
+llm/qb.llm.md	socket.cpp:1441-1448	f154c0c362fb	if (_ssl_handle)
 llm/qb.llm.md	src/qb/core/ActorId.h:414-420	8cdd532fc651	valid_raw(std::uint64_t raw) noexcept {
 llm/qb.llm.md	src/qb/core/ActorId.h:435-478	4b567f72bffc	static constexpr std::uint64_t NotFound        = 0;
 llm/qb.llm.md	src/qb/core/ActorId.h:479-542	572c5de39c0d	[[nodiscard]] constexpr std::uint64_t
@@ -428,12 +428,12 @@ llm/qb.llm.md	ssl/context.h:238-246	77b1eca342a4	// --- typed callbacks (no raw 
 llm/qb.llm.md	ssl/context.h:255-266	8f8ec340851e	/**
 llm/qb.llm.md	ssl/listener.cpp:285-285	2f35dcaa0759	listener::set_supported_alpn_protocols(const std::vector<std::string>...
 llm/qb.llm.md	ssl/listener.h:123-151	568219875e9c	/**
-llm/qb.llm.md	ssl/socket.cpp:1323-1332	c2b11ad4ef75	socket::handshake_wants_write() const noexcept {
-llm/qb.llm.md	ssl/socket.cpp:1382-1421	44b05532a386	socket::end_session_(session_end how) noexcept {
-llm/qb.llm.md	ssl/socket.cpp:1426-1436	c8ee58ce5bff	socket::close_notify() noexcept {
-llm/qb.llm.md	ssl/socket.cpp:1482-1547	0c8a47103f1d	case SSL_ERROR_WANT_READ:
-llm/qb.llm.md	ssl/socket.cpp:1568-1627	332f5a9f3a53	case SSL_ERROR_WANT_WRITE:
-llm/qb.llm.md	ssl/socket.cpp:958-988	4868fd754a64	_handshake_retry  = false;
+llm/qb.llm.md	ssl/socket.cpp:1322-1331	c2b11ad4ef75	socket::handshake_wants_write() const noexcept {
+llm/qb.llm.md	ssl/socket.cpp:1381-1420	44b05532a386	socket::end_session_(session_end how) noexcept {
+llm/qb.llm.md	ssl/socket.cpp:1425-1435	c8ee58ce5bff	socket::close_notify() noexcept {
+llm/qb.llm.md	ssl/socket.cpp:1481-1546	0c8a47103f1d	case SSL_ERROR_WANT_READ:
+llm/qb.llm.md	ssl/socket.cpp:1567-1626	332f5a9f3a53	case SSL_ERROR_WANT_WRITE:
+llm/qb.llm.md	ssl/socket.cpp:957-987	4868fd754a64	_handshake_retry  = false;
 llm/qb.llm.md	ssl/socket.h:104-104	111eae84930c	SSL_CTX *create_client_context(const SSL_METHOD *method);
 llm/qb.llm.md	ssl/socket.h:116-116	c1d7b0697db7	SSL_CTX *create_server_context(const SSL_METHOD *method, std::filesys...
 llm/qb.llm.md	ssl/socket.h:1331-1331	0e2c7a135bf8	void set_insecure() noexcept;
@@ -472,5 +472,5 @@ llm/qb.llm.md	uri.cpp:1241-1249	7bcfaab8cb54	if (p < p_end && *p == '?') {
 llm/qb.llm.md	uri.cpp:1296-1304	5ce7bce0319e	if (port_begin && port_begin < port_end) {
 llm/qb.llm.md	uri.cpp:1313-1324	86bcc9fddf26	if (query_begin
 llm/qb.llm.md	uri.cpp:878-896	9df4522a8659	static QB_NOINLINE std::string_view
-llm/qb.llm.md	uri.h:599-609	53630c7d95ca	[[nodiscard]] uint16_t
-llm/qb.llm.md	uri.h:632-634	35a2f12f3a9a	has_query() const noexcept {
+llm/qb.llm.md	uri.h:594-604	53630c7d95ca	[[nodiscard]] uint16_t
+llm/qb.llm.md	uri.h:627-629	35a2f12f3a9a	has_query() const noexcept {

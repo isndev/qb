@@ -207,11 +207,6 @@ class uri {
 
     constexpr static const char no_path[] = "/"; /**< Default path */
 
-    bool parse_queries(std::size_t pos) noexcept; /**< Parse query parameters */
-    // parse() reads the host directly from the authority.
-    // For a bracketed address it looks for the closing bracket
-    // before it tries to split off a port.
-
     /// How parse() reads the source: as a URI reference (the constructors), or as one of the HTTP request-target
     /// forms a server receives (origin_form(), absolute_form(), authority_form()).
     enum class reading : std::uint8_t { reference, origin_form, absolute_form, authority_form };
@@ -711,9 +706,9 @@ public:
     static bool is_valid_scheme(std::string_view scheme) noexcept;
 
     /**
-     * @brief Validates if a string is a valid URI host
-     * @param host The host to validate
-     * @return true if valid, false otherwise
+     * @brief Tells whether each character of a text can stand in a URI host
+     * @param host The host to read; what is between the brackets of an IP literal is not checked to be an IPv6 address
+     * @return true if it is not empty and holds only such characters, false otherwise
      */
     static bool is_valid_host(std::string_view host) noexcept;
 

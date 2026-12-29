@@ -245,7 +245,7 @@ public:
 
     /**
      * @brief Enable and configure server-side SSL session caching for this listener.
-     * @param cache_size Max number of sessions in cache. (OpenSSL default: SSL_SESSION_CACHE_MAX_SIZE_DEFAULT).
+     * @param cache_size Maximum sessions to cache. Omit for the OpenSSL default. Pass 0 to remove the limit.
      * @return true on success, false on failure or if context is not initialized.
      */
     bool enable_session_caching(long cache_size = SSL_SESSION_CACHE_MAX_SIZE_DEFAULT);

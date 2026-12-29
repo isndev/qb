@@ -63,7 +63,7 @@ enum class stream_origin : std::uint8_t { local, remote };
 struct settings {
     qb::duration  handshake_timeout           = std::chrono::seconds(10);
     qb::duration  idle_timeout                = std::chrono::seconds(30);
-    std::uint64_t stream_recv_window          = 1024 * 1024;
+    std::uint64_t stream_recv_window          = 1024 * 1024; ///< The built-in backend ignores this setting.
     std::uint64_t connection_recv_window      = 16 * 1024 * 1024;
     std::uint64_t max_stream_data_bidi_local  = 1024 * 1024;
     std::uint64_t max_stream_data_bidi_remote = 1024 * 1024;
@@ -80,7 +80,7 @@ struct settings {
     std::uint64_t udp_tx_batch_size           = 256;
     bool          enable_stateless_retry      = true;
     bool          enable_datagrams            = false;
-    bool          enable_keylog               = false;
+    bool          enable_keylog               = false; ///< The built-in backend ignores this setting.
 };
 
 struct tls_config {
@@ -96,7 +96,7 @@ struct stats {
     std::uint64_t packets_sent       = 0;
     std::uint64_t packets_received   = 0;
     std::uint64_t packets_lost       = 0;
-    std::uint64_t retransmits        = 0;
+    std::uint64_t retransmits        = 0; ///< The built-in backend leaves this counter at zero.
     std::uint64_t datagrams_sent     = 0;
     std::uint64_t datagrams_received = 0;
     std::uint64_t datagrams_lost     = 0;

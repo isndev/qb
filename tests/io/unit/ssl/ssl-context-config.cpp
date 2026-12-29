@@ -187,6 +187,10 @@ TEST(SSLContextConfig, ConfiguresClientAndServerContexts) {
     EXPECT_TRUE(qb::io::ssl::set_alpn_selection_callback_server(server, select_first_alpn, nullptr));
     EXPECT_FALSE(qb::io::ssl::set_alpn_selection_callback_server(server, nullptr, nullptr));
     EXPECT_TRUE(qb::io::ssl::enable_server_session_caching(server, 32));
+    EXPECT_EQ(SSL_CTX_sess_get_cache_size(server), 32);
+    EXPECT_TRUE(qb::io::ssl::enable_server_session_caching(server, 0));
+    EXPECT_EQ(SSL_CTX_sess_get_cache_size(server), 0);
+    EXPECT_EQ(SSL_CTX_get_session_cache_mode(server), SSL_SESS_CACHE_SERVER);
     EXPECT_TRUE(qb::io::ssl::set_ocsp_stapling_responder_server(server, ocsp_callback, nullptr));
     EXPECT_TRUE(qb::io::ssl::set_sni_hostname_selection_callback_server(server, sni_callback, nullptr));
     EXPECT_TRUE(qb::io::ssl::configure_ecdh_curves_server(server, "prime256v1"));
@@ -277,7 +281,12 @@ TEST(SSLListenerConfig, LiveContextExposesAndRoundTripsConfiguration) {
     EXPECT_NE(listener.get_verify_mode(), -1);
     EXPECT_TRUE(listener.set_alpn_selection_callback(select_first_alpn, nullptr));
     EXPECT_TRUE(listener.enable_session_caching(64));
-    EXPECT_GT(listener.get_session_cache_size(), 0);
+    EXPECT_EQ(listener.get_session_cache_size(), 64);
+    EXPECT_TRUE(listener.enable_session_caching(0));
+    EXPECT_EQ(listener.get_session_cache_size(), 0);
+    EXPECT_EQ(listener.get_session_cache_mode(), SSL_SESS_CACHE_SERVER);
+    EXPECT_TRUE(listener.enable_session_caching());
+    EXPECT_EQ(listener.get_session_cache_size(), SSL_SESSION_CACHE_MAX_SIZE_DEFAULT);
     EXPECT_TRUE(listener.set_custom_client_verify_callback(always_verify, SSL_VERIFY_PEER));
     EXPECT_TRUE(listener.set_ocsp_stapling_responder_callback(ocsp_callback, nullptr));
     EXPECT_TRUE(listener.set_sni_selection_callback(sni_callback, nullptr));

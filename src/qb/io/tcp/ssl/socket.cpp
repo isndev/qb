@@ -371,9 +371,8 @@ enable_server_session_caching(SSL_CTX *ctx, long cache_size) {
     if (!ctx)
         return false;
     SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_SERVER);
-    if (cache_size != 0) { // 0 means unlimited for SSL_CTX_sess_set_cache_size, OpenSSL default is SSL_SESSION_CACHE_MAX_SIZE_DEFAULT
-        SSL_CTX_sess_set_cache_size(ctx, cache_size);
-    }
+    // OpenSSL reads a size of 0 as no limit: passed on as any other, it takes away the limit set before it.
+    SSL_CTX_sess_set_cache_size(ctx, cache_size);
     // Keep the session timeout already set on this context.
     return true; // These functions typically return the previous value, not direct success/failure. Assuming success.
 }

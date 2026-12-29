@@ -239,7 +239,7 @@ Not every field is wired in the shipped backend. The verified enforcement points
 The tokens are keyed by a 32-byte secret the listener draws from the CSPRNG at its first Retry. A failed draw keeps no secret: that Initial is dropped — no Retry, no connection, since nothing could be minted or verified — and the next Initial (the client retransmits) draws again. A listener never mints or verifies tokens under a zeroed key.
 <!-- src: qb/src/qb/io/quic.cpp:1211-1215 (ensure_retry_secret: ready only after a successful fill), :1226-1227 (the Initial dropped while it is missing) -->
 
-The following fields are carried in the struct but have **no observed effect** in the shipped native backend, so do not rely on them: `stream_recv_window` is not read anywhere; `enable_keylog` has no TLS keylog wiring. Treat both as reserved until the backend implements them.
+The built-in backend ignores `stream_recv_window` and `enable_keylog`. It leaves `stats::retransmits` at zero even when it retransmits packets.
 
 Apply settings through the constructor or `set_settings(...)` before `listen` / `connect`:
 

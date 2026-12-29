@@ -230,7 +230,7 @@ bool set_alpn_protos_server(SSL_CTX *ctx, const std::vector<std::string> &protoc
  * @param ctx The server SSL_CTX to configure.
  * @param cache_size The maximum number of sessions to store in the cache.
  *                   OpenSSL's default is SSL_SESSION_CACHE_MAX_SIZE_DEFAULT.
- *                   A size of 0 means unlimited (not recommended).
+ *                   A size of 0 removes any previous limit and keeps caching enabled.
  * @return true if session caching was successfully configured, false otherwise.
  * @note This function enables the internal OpenSSL session cache (SSL_SESS_CACHE_SERVER).
  */

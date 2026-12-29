@@ -1619,12 +1619,7 @@ uri::is_valid_host(std::string_view host) noexcept {
     if (host.empty())
         return false;
 
-    // Check if IPv6 format
-    if (host.size() >= 2 && host[0] == '[' && host.back() == ']') {
-        // Would add IPv6 validation logic here
-    }
-
-    // For regular hostname or IPv4, validate each character
+    // The characters only, as parse() reads an authority: an IP literal is not checked to be an address there either.
     for (char c : host) {
         if (!is_authority_character(c))
             return false;
