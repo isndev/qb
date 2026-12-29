@@ -1225,6 +1225,12 @@ policy.
   (Huly QB-1460). There, to await a child that ends at once takes 5 % less time than in 3.3.0 when it gives a value,
   and 35 % less when it gives none (19.51 on an i9-12900K).
 
+- **The zlib that qb builds when the system has none is 1.4 (Huly QB-1464).** It was 1.3.1. A program changes nothing:
+  gzip and deflate streams are the same, and a zlib of the system is used as before. The library built is of the kind
+  qb is, static or shared, and none of zlib's tests and install rules join your build. `QB_ZLIB_GIT_TAG` may be set to
+  `v1.3.2` or `v1.3.1`, which build the same way. A build directory that exists keeps the tag it was configured with:
+  configure it with `-DQB_ZLIB_GIT_TAG=v1.4`, or `--fresh`.
+
 ### Fixed
 
 - **A handler that closes its object's transport ends the object (Huly QB-1424).** `close()` or `transport().close()`,

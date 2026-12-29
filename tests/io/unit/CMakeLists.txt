@@ -170,7 +170,7 @@ qb_add_test(MODULE qb-io TIER unit NAME crypto-refused-allocation SOURCES crypto
 # --- compression (zlib gzip/deflate, link-gated on QB_HAS_COMPRESSION) ---
 qb_add_test(MODULE qb-io TIER unit NAME compression-codec SOURCES compression/compression-codec.cpp DEPENDS ${PROJECT_NAME} REQUIRES compression)
 qb_add_test(MODULE qb-io TIER unit NAME compression-static-storage SOURCES compression/compression-static-storage.cpp DEPENDS ${PROJECT_NAME} REQUIRES compression) # Huly QB-1284
-
+qb_add_test(MODULE qb-io TIER unit NAME compression-exact-buffer SOURCES compression/compression-exact-buffer.cpp DEPENDS ${PROJECT_NAME} REQUIRES compression) # Huly QB-1464
 # --- ssl (SSL_CTX config, no socket) / async (transport traits) / quic (FakeBackend adapter) ---
 qb_add_test(MODULE qb-io TIER unit NAME ssl-context-config     SOURCES ssl/ssl-context-config.cpp     DEPENDS ${PROJECT_NAME} REQUIRES ssl)
 qb_add_test(MODULE qb-io TIER unit NAME ssl-context-value      SOURCES ssl/ssl-context-value.cpp      DEPENDS ${PROJECT_NAME} REQUIRES ssl)
