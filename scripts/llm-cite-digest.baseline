@@ -359,6 +359,7 @@ llm/qb.llm.md	lingering_close.cpp:46-46	3fb443641aec	constexpr std::size_t socke
 llm/qb.llm.md	lingering_close.cpp:58-58	7f93e02c4e88	constexpr std::size_t byte_budget = std::size_t{16} << 20;
 llm/qb.llm.md	lingering_close.h:63-63	b48d08454e5a	void close_after_peer(::socket_type socket, qb::duration bound, bool ...
 llm/qb.llm.md	lingering_close.h:85-85	39764eb52022	std::size_t release_closing_sockets() noexcept;
+llm/qb.llm.md	listener.h:1883-1894	c95a46bccaef	* A deferred callback may RUN THE LOOP -- `run_sync()`, `run_until()`...
 llm/qb.llm.md	listener.h:2469-2481	9bb119dec73f	inline void
 llm/qb.llm.md	listener.h:2489-2503	614075d9b9a2	inline void
 llm/qb.llm.md	listener.h:2547-2547	cc6b74b785e4	defer(_Func &&func) {

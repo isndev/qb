@@ -124,15 +124,15 @@ spawn([this](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
 
 What a `kill()` does to a coroutine that is already parked is on [Writing actors](../4_qb_core/actor.md#killed-while-parked) (the actor-lifecycle half) and [C++20 coroutines](../3_qb_io/coroutines.md#safe-integration-with-qbactor) (which awaiters are cancellation-aware).
 
-## `defer` — continue after the handler unwinds
+## How `defer` queues a callback
 
-`qb::io::async::defer(func)` queues `func` to run **once, at the tail of the current loop turn**, after every watcher for that turn has returned. It is the primitive an actor uses to move work off the current handler frame without a timer — and the only one guaranteed never to run re-entrantly. Use it whenever a handler must destroy or replace the object it is running on; a reconnect that frees and recreates its connection is the canonical case.
+`qb::io::async::defer(func)` only queues `func`. A nested run of the loop, even inside a helper such as `run_sync()`, runs queued callbacks before the outer handler returns. If the callback will destroy or replace the object the handler uses, return without running the loop again.
 
 ```cpp
 // Declared in qb/src/qb/io/async/listener.h
 namespace qb::io::async {
     template <typename _Func>
-    void defer(_Func &&func);          // tail of this loop turn — never re-entrant
+    void defer(_Func &&func);          // queues func without calling it inline
 }
 ```
 <!-- src: qb/src/qb/io/async/listener.h:2547 (async::defer); qb/src/qb/io/async/listener.h:1907 (listener::defer) -->
@@ -157,7 +157,7 @@ namespace qb::io::async {
 Key facts, each verified against the header:
 
 - **The delay is a `std::chrono` duration, not a `double`.** Pass `200ms`, `std::chrono::seconds(5)`, or any `std::chrono::duration`. There is no seconds-as-`double` overload. <!-- src: qb/src/qb/io/async/io.h:1959-1961 -->
-- **A non-positive (or absent) delay fires inline, immediately.** `callback(f)` and `callback(f, d)` with `d <= 0` invoke `func()` synchronously at the call site — they do *not* defer to the next iteration. To run after the current handler unwinds, use `defer(f)`; do not reach for `callback(f, 1ms)`, which only hides the re-entrancy behind a timer. <!-- src: qb/src/qb/io/async/io.h:1925-1941,1945-1946,1967-1969 -->
+- **A non-positive or absent delay fires inline.** `callback(f)` and `callback(f, d)` with `d <= 0` call `f()` immediately. To queue it without a timer, use `defer(f)`. <!-- src: qb/src/qb/io/async/io.h:1925-1941,1945-1946,1967-1969 -->
 - **The callback runs on the same `VirtualCore`** that scheduled it. This does not extend the actor's lifetime: touch actor state only through a timer owned by the actor, or use an actor-scoped coroutine and a context event.
 - **Fire-and-forget.** The scheduled `Timeout<F>` is heap-allocated and deletes itself after firing; there is no handle to cancel it. When you need cancellation, use `scoped_callback`.
 
@@ -411,7 +411,7 @@ public:
 
 | You want | Use | Because |
 |---|---|---|
-| to continue after this handler returns | `defer(f)` | tail of this turn, never re-entrant, safe to destroy the object you are running on |
+| to queue a callback without a timer | `defer(f)` | a nested run can call it before this handler returns |
 | to run something T from now, once | `callback(f, T)` | a real timer; `T` must be strictly positive |
 | the same, but cancellable | `scoped_callback(f, T)` | you own the handle; `reset()` cancels |
 | to act after a span of *silence* | `with_timeout<T>` | resets on activity, re-arms itself |

@@ -365,7 +365,7 @@ Errors from the underlying `read`/`write` syscalls are handled inside the transp
 
 ## The `async::callback` lifetime footgun
 
-`qb::io::async::callback` (`src/qb/io/async/io.h`) schedules work on the loop thread. Despite the name it does **not** always defer: `callback(fn)` and `callback(fn, delay <= 0)` run `fn` **inline, right now**; only `callback(fn, delay > 0)` defers, via a heap timer. For "run after the current handler unwinds, on the next loop turn" (no delay), use **`qb::io::async::defer(fn)`** instead (see below). `callback` has two sharp edges that cause use-after-free in practice.
+`qb::io::async::callback(fn)` and `callback(fn, delay)` with `delay <= 0` run `fn` **inline** (`src/qb/io/async/io.h`). A positive delay arms a timer on the loop thread. To queue work without a timer, use `qb::io::async::defer(fn)` (see below). Two mistakes with `callback` can lead to use-after-free.
 
 ### Exceptions in callbacks are contained, and logged
 
@@ -420,11 +420,11 @@ This uses the `scoped_callback` helper the framework provides for exactly this c
 
 > **Note.** `callback(func)` with no timeout, and `callback(func, d)` with `d <= 0`, run `func()` *inline, immediately* — not on a later iteration. The lifetime hazard above applies only to the positive-timeout path that defers execution.
 
-### Deferring to the next loop turn: `defer()`
+### Queueing work with `defer()`
 
-The correct primitive for "continue **after the current event handler returns**, on the next loop turn, with no delay" is `qb::io::async::defer(fn)` — **not** a bare `callback(fn)` (which runs inline) and **not** a `callback(fn, tiny_delay)` timer hack. `defer` posts `fn` to the tail of the current loop turn: it runs once every libev watcher for this turn has unwound, so it never executes re-entrantly from inside a handler.
+`qb::io::async::defer(fn)` only queues `fn`. A nested run of the loop runs queued callbacks. Even a helper such as `run_until()` can run `fn` before this handler returns.
 
-Use it when a handler must do something that is unsafe inline — above all, destroy or replace the very object it is running on:
+If `fn` will destroy or replace the object the handler uses, queue it and return without running the loop again.
 
 ```cpp
 // src: qb/src/qb/io/async/listener.h:2547 (qb::io::async::defer), :1907 (listener::defer)
@@ -433,7 +433,7 @@ Use it when a handler must do something that is unsafe inline — above all, des
 void on(event::disconnected const &) {
     // Reconnect = destroy the current connection and build a new one. Doing it
     // inline here (still inside this handler's dispatch) frees `this` mid-call —
-    // a use-after-free. Defer it: it runs after the dispatch has fully unwound.
+    // a use-after-free. Queue it and return without running the loop again.
     auto weak = weak_from_this();
     qb::io::async::defer([weak]() {
         if (auto self = weak.lock()) self->reconnect();
@@ -447,7 +447,7 @@ Decision table:
 
 | You want to… | Use |
 |---|---|
-| Continue after this handler unwinds (next turn, no delay) | `defer(fn)` |
+| Queue work without a timer | `defer(fn)` |
 | Run after a real timed delay (timeout / deadline) | `callback(fn, delay)` with `delay > 0` (or `scoped_callback` for actor-owned timers) |
 | Run inline, right now | just call `fn()` (or `callback(fn)`) |
 

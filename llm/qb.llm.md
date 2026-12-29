@@ -322,11 +322,11 @@ spawn([d = 100ms](qb::ScopedCoroContext ctx) -> qb::io::async::task<void> {
 
 // Three distinct primitives — pick by intent:
 //   callback(fn, delay>0)  -> run after a REAL timed delay (timeout / deadline).
-//   defer(fn)              -> run at the TAIL of the current loop turn (next tick, no delay,
-//                             no timer). THE way to continue after the current handler unwinds,
-//                             e.g. a handler that must destroy/replace the object it runs on.
-//                             A deferred fn that itself runs the loop (run_sync, run_until)
-//                             lets the OTHER deferred callbacks run inside that loop (3.4).
+//   defer(fn)              -> queue fn without a timer. The call itself never runs fn.
+//                             A nested run of the loop runs queued callbacks, even inside
+//                             a helper such as run_sync() or run_until(). If fn replaces
+//                             the object the handler uses, return without running the
+//                             loop again.
 //   callback(fn) / fn()    -> run INLINE, right now (callback(fn) is NOT deferred).
 // An actor's deferred closure must own its captures; defer does not extend actor lifetime.
 // Never capture `this` and then call is_alive() from the deferred closure.
@@ -1041,7 +1041,7 @@ Introspection: `has_active_coroutines()`, `active_coroutine_count()`, `has_coro_
 - **`async::init()` is a no-op** (the listener is a self-initializing `thread_local`). Do **not**
   `listener::current.clear()` to "re-init" — it destroys live objects' kernel watchers and dangles
   them. _(listener.h:2469-2481)_
-- **`callback(fn)` and `callback(fn, delay<=0)` run `fn` inline immediately,** not next iteration — despite the name they do NOT defer. To break re-entrancy (run after the current handler unwinds) use **`qb::io::async::defer(fn)`**, never a bare `callback` or a magic tiny-delay timer. _(io.h:1930-1970)_ _(listener.h:2547)_
+- **`callback(fn)` and `callback(fn, delay<=0)` call `fn` inline.** `qb::io::async::defer(fn)` only queues it. A nested run of the loop can run it before the handler returns. _(io.h:1930-1970)_ _(listener.h:1883-1894,2547)_
 - **Coroutine lambdas with reference/loop-variable captures dangle after the first suspension.** Store
   the lambda in a variable, pass loop vars by value, and pass `spawn_detached`/`spawn` the callable
   without trailing `()` so its closure is moved into an owning frame. _(scheduler.h:951-987)_

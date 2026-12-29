@@ -198,9 +198,9 @@ QB-114), of qbm-redis's `stats()` (Huly QB-129, QB-902), or of qbm-http's `Http2
 
 ### Approved 3.4 exception: the parts of a temporary reply are values
 
-In qbm-pgsql what `result()` gives of a temporary reply is the value itself (Huly QB-1307), and in qbm-redis so are
-`error()`, `result()`, `value()`, `raw()` and `attributes()` (Huly QB-1308): each was a reference into a reply that ends
-with the expression. A non-const reference bound to one no longer compiles: the reply is named first.
+In qbm-pgsql, `result()`, `error()` and `*` on a temporary return a value (Huly QB-1307, QB-1472). In qbm-redis, so do
+`error()`, `result()` and `value()` (Huly QB-1308). Redis `raw()` and `attributes()` return values on a non-const
+temporary and are deleted on a const one. Name the reply first to borrow a reference or read its metadata.
 
 The member `_err` of a reply of qbm-pgsql holds an error only where there is one: `r.error().code` replaces
 `r._err.code` (Huly QB-1284). `qb::pg::detail::message_tag` is an `int` with every compiler, where g++ and clang had

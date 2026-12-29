@@ -192,9 +192,9 @@ So a handler that calls `callback([this]{ delete this; })` to "schedule cleanup"
 
 The delayed path refreshes libev's cached "now" before arming — every `event::timer::start()` does (`src/qb/io/async/event/timer.h:84`), and `with_timeout`'s constructor, which `callback(f, delay)` goes through, arms that way. It matters more than it sounds: libev caches the monotonic time at loop-iteration boundaries, and since 3.2 a core that has nothing to fire does not run the loop at all (QB-190), so a thread that has been out of the loop for a while — one that just returned from a blocking `sleep_for`, or simply a core whose last timer fired a minute ago — would otherwise compute the expiry against a stale base and fire the timer on the very next `ev_run`.
 
-### `defer(f)` is the one that breaks re-entrancy
+### How `defer(f)` queues work
 
-`defer(func)` queues `func` to run **once, at the tail of the current loop turn** — after every libev watcher for that turn has returned, never inline from the call: once the handler that deferred it has unwound, or, if that handler pumps the loop itself, at the tail of a turn it runs. It is the correct primitive whenever a handler must **destroy or replace the object it is currently running on**, the canonical case being a reconnect that frees and recreates its own connection.
+`defer(func)` only queues `func`. The loop runs it once at the end of a turn. A nested run of the loop starts its own turn and can run `func` before the handler returns. If `func` destroys or replaces the object the handler uses, return without running the loop again.
 
 The deferred closure must retain any object it will touch. A raw `this` capture can dangle if
 the handler destroys or replaces that object before the tail of the turn. For a connection
@@ -434,7 +434,7 @@ Both counters include deferred callbacks and coroutine resumes, not just libev w
 ## Pitfalls
 
 - **`init()` does not reset anything.** It is a no-op by design (`src/qb/io/async/listener.h:2470`). For a clean loop — tests, restarts — call `listener::current.clear()`.
-- **`callback(func)` runs `func` inline.** So does `callback(func, d)` with `d <= 0`. If a handler must continue *after it unwinds* — above all if it must destroy or replace the object it is running on — that is `defer()`, not `callback()`, and not `callback(func, 1ms)`.
+- **`callback(func)` runs `func` inline.** So does `callback(func, d)` with `d <= 0`. Use `defer(func)` to queue work. If it must wait until the handler returns, avoid a nested run of the loop.
 - **Timer callbacks contain exceptions, and log them.** `Timeout` and `ScopedTimeout` wrap the callable in `catch (...)`; so does the deferred drain, and so does the watcher dispatch boundary. An error that escapes your callable is logged at WARN with its `what()` -- with `QB_WITH_LOGGING`, the default (on stdout with `QB_STDOUT_LOGGING` instead; with neither, nothing is written) -- (until 3.4: the timers and the drain dropped it without a word), never propagated -- but for `callback()` run inline, which lets it reach its caller.
 - **`run_sync` / `run_for` block the thread that calls them.** Legitimate in a `main()`, a test or a CLI; a defect inside an actor handler, where the thread is the `VirtualCore` and the framework's guard does not fire. See [the rule above](#the-rule).
 - **`on(event::X&)` silently never fires.** Use `on(event::X&&)` or `on(event::X const&)` for everything except the `with_timeout` timer, which is delivered as an lvalue.
