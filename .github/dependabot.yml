@@ -1,0 +1,19 @@
+# Keeps the pinned action commits current. Pinning without this is how a supply-chain measure turns
+# into a stale dependency: the pin stops the action changing under us, and Dependabot is what
+# still lets it move deliberately.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # develop is where every commit lands; main moves only at a release. Without this line the bumps
+    # target the default branch, which is main.
+    target-branch: develop
+    # One request a week holding every bump, instead of one request an action.
+    groups:
+      actions:
+        patterns: [ "*" ]
+    commit-message:
+      prefix: ci
+    labels: [ dependencies, ci ]

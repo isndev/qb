@@ -161,7 +161,7 @@ jobs:
             benchmarks: 'OFF'
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
 
@@ -721,7 +721,7 @@ jobs:
         qb-core-test-unit-program-function-names
         qb-core-test-unit-program-using-names
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
 
@@ -767,7 +767,7 @@ jobs:
     env:
       LLVM_VERSION: "22"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
 
@@ -793,7 +793,7 @@ jobs:
 
       - name: Keep the measured rows
         if: failure()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: abi-layout-floors-measured
           path: ${{ runner.temp }}/floors-measured.txt
@@ -844,7 +844,7 @@ jobs:
     env:
       LLVM_VERSION: "22"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
 
@@ -953,7 +953,7 @@ jobs:
     name: ubuntu-installer-check
     runs-on: ubuntu-24.04 # a named image (Huly QB-1283), the organisation's runners' release: an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Check the Linux dependency installer
         run: python3 scripts/test-ci-linux-dependencies.py

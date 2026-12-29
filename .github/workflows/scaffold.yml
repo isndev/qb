@@ -75,7 +75,7 @@ jobs:
         default_branch: [ master, main ]
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # THE VERSION BINDING, checked before anything is scaffolded. Each scaffolder carries the qb
       # version it ships with as a literal, and writes the matching ref into every tree it
@@ -493,7 +493,7 @@ jobs:
     timeout-minutes: 40
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # See the module job: `runner` is not available to `jobs.<id>.env`, so the isolated global
       # config is exported through GITHUB_ENV instead.

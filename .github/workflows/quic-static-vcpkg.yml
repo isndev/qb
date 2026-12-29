@@ -48,21 +48,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Read pinned vcpkg baseline
         id: baseline
         run: |
           echo "sha=$(python3 -c 'import json; print(json.load(open(".github/ci/quic-static/vcpkg.json"))["builtin-baseline"])')" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: microsoft/vcpkg
-          ref: ${{ steps.baseline.outputs.sha }}
+          ref: a900048467b8199f82c31411e0f1597c267fdada # the builtin-baseline read above; compared below
           path: _vcpkg
 
       - name: Restore vcpkg binary archives
-        uses: actions/cache@a7833574556fa59680c1b7cb190c1735db73ebf0 # v5.0.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/vcpkg/archives
           key: quic-static-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/ci/quic-static/vcpkg.json') }}

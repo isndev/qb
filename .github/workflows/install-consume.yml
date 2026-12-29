@@ -27,7 +27,7 @@ jobs:
     name: install + find_package
     runs-on: ubuntu-24.04 # a named image (Huly QB-1283), the organisation's runners' release: an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
 
@@ -265,7 +265,7 @@ jobs:
       LLVM_VERSION: "22"
       PFX: ${{ github.workspace }}/_prefix_gates
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
 
@@ -329,7 +329,7 @@ jobs:
     name: QB_REQUIRE_FEATURES + QB_USE_SYSTEM_NLOHMANN + abi-fingerprint
     runs-on: ubuntu-24.04 # a named image (Huly QB-1283), the organisation's runners' release: an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
 
@@ -566,7 +566,7 @@ jobs:
       run:
         shell: bash # bash -eo pipefail: the default is bash -e without pipefail (sh where an image has no bash)
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install dependencies (gcc-14, libngtcp2 and its OpenSSL helper)
         run: ./scripts/ci-install-linux-dependencies.sh --gcc-14 --quic
