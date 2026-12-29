@@ -54,8 +54,8 @@ namespace qb::io::async {
 /**
  * @brief Manages a collection of coroutines with structured concurrency
  *
- * A coroutine_scope owns spawned coroutines and ensures they complete
- * before the scope is destroyed. It supports cancellation and cleanup.
+ * A coroutine_scope keeps track of the coroutines it spawns: `co_await join_all()` waits for them to
+ * complete. Its destructor cannot wait: it applies the scope's cleanup_policy, and returns.
  *
  * Single-thread: all methods and spawned tasks run on the same thread
  * as the scheduler; do not share a scope across threads.
@@ -80,7 +80,7 @@ public:
      * @brief Policy for scope cleanup
      */
     enum class cleanup_policy {
-        join_all,   // Wait for all on destruction (best-effort)
+        join_all,   // The program awaits join_all() itself: destruction does not wait, a Debug build warns
         cancel_all, // Cancel all on destruction (default)
         detach      // Let coroutines run independently
     };
@@ -708,14 +708,14 @@ private:
 };
 
 /**
- * @brief Scope guard that automatically joins on destruction
+ * @brief Scope of the `join_all` policy, which is best-effort: a destructor cannot wait, so `co_await join_all()` before it goes
  *
  * Usage:
  * @code
  * task<void> parent() {
  *     joining_scope scope;
  *     scope.spawn(worker());
- *     // Automatically joins when scope goes out of scope
+ *     co_await scope.join_all();  // without it, worker() goes on after parent() has returned
  * }
  * @endcode
  */

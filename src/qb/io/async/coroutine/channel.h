@@ -161,13 +161,13 @@ struct channel_waiter_census {
  * // Consumer
  * task<void> consumer() {
  *     while (true) {
- *         try {
- *             auto val = co_await ch.recv();
- *             process(val);
- *         } catch (channel_closed&) {
- *             break;
+ *         auto val = co_await ch.recv();  // a std::optional<int>
+ *         if (!val) {
+ *             break;  // empty: the channel is closed, and every value sent has been read
  *         }
+ *         process(*val);
  *     }
+ *     // It is send() that throws `channel_closed`, never recv()
  * }
  * @endcode
  */

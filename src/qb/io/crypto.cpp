@@ -346,10 +346,10 @@ crypto::base64_decode(const std::string &input) {
     decoded.resize(total);
     return decoded;
 }
-// HMAC-SHA256 en using modern openssl api
+// HMAC-SHA256, by the EVP_MAC API of OpenSSL 3
 std::vector<unsigned char>
 crypto::hmac_sha256(const std::vector<unsigned char> &key, const std::string &data) {
-    // Récupération de l'algorithme "HMAC"
+    // The "HMAC" algorithm
     const detail::openssl_error_drain  errors;
     const detail::openssl_ptr<EVP_MAC> mac{EVP_MAC_fetch(nullptr, "HMAC", nullptr)};
     if (!mac) {
@@ -359,7 +359,7 @@ crypto::hmac_sha256(const std::vector<unsigned char> &key, const std::string &da
     if (!ctx) {
         throw std::runtime_error(errors.refused("EVP_MAC_CTX_new failed")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
-    // Spécifier l'algorithme de hachage à utiliser : "SHA256"
+    // The digest it runs: "SHA256"
     OSSL_PARAM params[2];
     params[0] = OSSL_PARAM_construct_utf8_string("digest", const_cast<char *>("SHA256"), 0);
     params[1] = OSSL_PARAM_construct_end();
@@ -370,7 +370,7 @@ crypto::hmac_sha256(const std::vector<unsigned char> &key, const std::string &da
         throw std::runtime_error(errors.refused("EVP_MAC_update failed")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
     size_t                     out_len = 0;
-    std::vector<unsigned char> result(EVP_MAX_MD_SIZE); // taille maximale possible
+    std::vector<unsigned char> result(EVP_MAX_MD_SIZE); // the longest a digest can be
     if (EVP_MAC_final(ctx.get(), result.data(), &out_len, result.size()) != 1) {
         throw std::runtime_error(errors.refused("EVP_MAC_final failed")); // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }

@@ -1003,9 +1003,9 @@ public:
     /**
      * @brief Sign data using Ed25519 with raw private key bytes
      *
-     * Signe des données avec l'algorithme Ed25519.
+     * Signs data with the Ed25519 algorithm.
      *
-     * @param data Données à signer
+     * @param data Data to sign
      * @param private_key Raw Ed25519 private-key bytes
      * @return Signature
      */
@@ -1027,12 +1027,12 @@ public:
     /**
      * @brief Verify Ed25519 signature with raw public key bytes
      *
-     * Vérifie une signature Ed25519.
+     * Verifies an Ed25519 signature.
      *
-     * @param data Données qui ont été signées
-     * @param signature Signature à vérifier
+     * @param data Data that was signed
+     * @param signature Signature to verify
      * @param public_key Raw Ed25519 public-key bytes
-     * @return Vrai si la signature est valide
+     * @return True if the signature is valid
      */
     static bool ed25519_verify(const std::vector<unsigned char> &data, const std::vector<unsigned char> &signature,
                                const std::vector<unsigned char> &public_key);
@@ -1049,8 +1049,8 @@ public:
     /**
      * @brief Generate X25519 keypair returning raw byte vectors
      *
-     * Génère une paire de clés X25519 pour l'échange de clés
-     * Diffie-Hellman sur courbe elliptique.
+     * Generates an X25519 key pair for the Elliptic Curve
+     * Diffie-Hellman (ECDH) key exchange.
      *
      * @return Raw private-key and public-key byte vectors, in that order
      */
