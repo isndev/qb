@@ -173,20 +173,21 @@ if(QB_WITH_COMPRESSION)
     elseif(QB_DEPS_FETCH_FALLBACK)
         qb_status_message("ZLIB not found on system - building from source (tag ${QB_ZLIB_GIT_TAG})")
         include(FetchContent)
-        set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-        FetchContent_Declare(
-            zlib
-            GIT_REPOSITORY https://github.com/madler/zlib.git
-            GIT_TAG ${QB_ZLIB_GIT_TAG}
-            GIT_SHALLOW TRUE
-        )
+        # zlib's switches, as variables of this directory, which its option() calls keep: the kind of library qb is, none
+        # of zlib's tests, programs and install rules, and its functions' own names -- 1.3.2 leaves ZLIB_PREFIX=OFF in the
+        # cache, and 1.4 takes that OFF for a prefix. 1.3.1 reads the last two alone, 1.3.2 and later the others.
+        set(ZLIB_BUILD_SHARED ${QB_BUILD_SHARED_LIBS})
+        set(ZLIB_BUILD_STATIC ON)
+        set(ZLIB_BUILD_TESTING OFF)
+        set(ZLIB_INSTALL OFF)
+        set(ZLIB_PREFIX "")
+        set(ZLIB_BUILD_EXAMPLES OFF)
+        set(SKIP_INSTALL_ALL ON)
+        FetchContent_Declare(zlib GIT_REPOSITORY https://github.com/madler/zlib.git GIT_TAG ${QB_ZLIB_GIT_TAG} GIT_SHALLOW TRUE)
         FetchContent_MakeAvailable(zlib)
-        # madler/zlib exposes `zlib` (shared) and `zlibstatic` but no ZLIB::ZLIB target;
-        # normalize so the rest of the build (and qb-io) can link ZLIB::ZLIB uniformly.
+        # zlib names its shared library ZLIB::ZLIB from 1.3.2 on, its static one never: qb-io links that name for both.
         if(NOT TARGET ZLIB::ZLIB)
-            if(QB_BUILD_SHARED_LIBS AND TARGET zlib)
-                add_library(ZLIB::ZLIB ALIAS zlib)
-            elseif(TARGET zlibstatic)
+            if(TARGET zlibstatic AND NOT (QB_BUILD_SHARED_LIBS AND TARGET zlib))
                 add_library(ZLIB::ZLIB ALIAS zlibstatic)
             elseif(TARGET zlib)
                 add_library(ZLIB::ZLIB ALIAS zlib)
@@ -195,7 +196,6 @@ if(QB_WITH_COMPRESSION)
         if(TARGET ZLIB::ZLIB)
             set(ZLIB_FOUND TRUE)
         endif()
-
         # A source-built zlib cannot be exported, and the failure it produced was unreadable.
         # qb-io links ZLIB::ZLIB, which here aliases madler/zlib's own `zlibstatic` target --
         # a target in NO export set. install(EXPORT qbTargets) then aborts at GENERATE time with
