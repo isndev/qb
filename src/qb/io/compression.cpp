@@ -197,6 +197,7 @@ class zlib_decompressor_base : public decompress_provider {
 public:
     zlib_decompressor_base(int windowBits)
         : m_state{Z_STREAM_ERROR}
+        , m_window_bits{windowBits}
         , m_algorithm(windowBits >= 16 ? gzip_name() : deflate_name())
         , m_initialized{false} {
         // Initialize the z_stream structure to zero before use
@@ -262,7 +263,9 @@ public:
         if (!m_initialized) {
             throw std::runtime_error("Decompressor not properly initialized");
         }
-        m_state = inflateReset(&m_stream);
+        // The window asked for at the start: inflateReset() keeps, before zlib 1.4, the one the last header named when 0
+        // was asked for, and a stream of a larger window is then refused (Huly QB-1476).
+        m_state = inflateReset2(&m_stream, m_window_bits);
         if (m_state != Z_OK) {
             throw std::runtime_error("Failed to reset zlib decompressor " + std::to_string(m_state));
         }
@@ -277,6 +280,7 @@ public:
 
 private:
     int                m_state;
+    const int          m_window_bits;
     z_stream           m_stream;
     const std::string &m_algorithm;
     bool               m_initialized;

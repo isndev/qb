@@ -444,6 +444,32 @@ TEST(Compression, ProvidersHandleStreamingResetAndFinishedState) {
     EXPECT_TRUE(done);
 }
 
+// The deflate decompressor takes the window the stream's header names. After reset() it takes the next header's, a larger
+// window than the last stream's included (Huly QB-1476).
+TEST(Compression, AResetDecompressorReadsAStreamOfALargerWindow) {
+    const std::string body = qb::io::test::codec_contract::random_bytes(3000, 1464);
+    std::string       narrow, wide;
+    qb::compression::compress(narrow, body.data(), body.size(), 6, 9);
+    qb::compression::compress(wide, body.data(), body.size(), 6, 15);
+    ASSERT_EQ(static_cast<unsigned char>(narrow[0]), 0x18); // 2^9 octets
+    ASSERT_EQ(static_cast<unsigned char>(wide[0]), 0x78);   // 2^15
+
+    auto                     decompressor = qb::compression::builtin::make_decompressor("deflate");
+    const std::string *const streams[]    = {&narrow, &wide, &narrow, &wide};
+    for (const std::string *packed : streams) {
+        std::string out(body.size() + 1, '\0');
+        std::size_t taken = 0, made = 0;
+        bool        done = false;
+        ASSERT_NO_THROW(made = decompressor->decompress(reinterpret_cast<const std::uint8_t *>(packed->data()), packed->size(),
+                                                        reinterpret_cast<std::uint8_t *>(&out[0]), out.size(), qb::compression::is_last, taken,
+                                                        done))
+            << (packed == &wide ? "the wide window" : "the narrow window");
+        EXPECT_TRUE(done);
+        EXPECT_TRUE(out.substr(0, made) == body);
+        decompressor->reset();
+    }
+}
+
 TEST(Compression, ErrorAndDetectionContracts) {
     namespace builtin = qb::compression::builtin;
 
