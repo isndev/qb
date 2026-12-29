@@ -27,7 +27,7 @@
  * Toolchain note: on this build (Apple clang / libc++) `std::format` supports
  * chrono but `std::chrono::from_stream`/`parse` and the time-zone database are
  * NOT available — hence formatting is written here, but for the names `strftime`
- * holds, and parsing uses `std::get_time` + `qb::safe_timegm`, all in UTC.
+ * holds, and only caller-supplied formats use `std::get_time` to parse UTC.
  *
  * UTC calendar conversion (`safe_gmtime`/`safe_timegm`) is done with pure integer
  * arithmetic rather than the C library: `gmtime_s`/`_mkgmtime` reject a negative
@@ -809,9 +809,9 @@ to_iso8601(wall_time tp) {
     return format_utc(tp, "%Y-%m-%dT%H:%M:%SZ");
 }
 
-/// Parse a UTC time string with a get_time-compatible format. The broken-down
-/// time is interpreted as UTC (timegm / _mkgmtime), never local time. Returns
-/// std::nullopt on any parse error, and for a date the wall clock does not hold.
+/// Parse UTC with a caller's format. std::get_time may accept a prefix or stop at early EOF.
+/// safe_timegm normalizes dates such as February 30. A reported parse error or a second outside
+/// the wall clock gives std::nullopt. Use from_iso8601 for a complete, checked timestamp.
 [[nodiscard]] inline std::optional<wall_time>
 parse_utc(std::string_view str, std::string_view fmt) noexcept {
     try {
@@ -833,10 +833,34 @@ parse_utc(std::string_view str, std::string_view fmt) noexcept {
     }
 }
 
-/// Parse an ISO-8601 UTC string ("YYYY-MM-DDTHH:MM:SSZ"); std::nullopt like parse_utc.
+/// Read the whole UTC text of to_iso8601. Second 60 carries into the next minute.
 [[nodiscard]] inline std::optional<wall_time>
 from_iso8601(std::string_view iso8601) noexcept {
-    return parse_utc(iso8601, "%Y-%m-%dT%H:%M:%SZ");
+    // put_year writes at least four characters, including the sign of a negative year ("-043").
+    if (iso8601.size() < 20)
+        return std::nullopt;
+    const auto text = iso8601.substr(0, iso8601.size() - 16);
+    const auto year = qb::to_number<int>(text);
+    if (!year || (*year == 0 && text.front() == '-') || (text.size() > 4 && text[*year < 0 ? 1 : 0] == '0'))
+        return std::nullopt;
+
+    const auto tail = iso8601.substr(text.size());
+    if (tail[0] != '-' || tail[3] != '-' || tail[6] != 'T' || tail[9] != ':' || tail[12] != ':' || tail[15] != 'Z')
+        return std::nullopt;
+    const auto two = [tail](std::size_t pos) {
+        return qb::to_number<unsigned>(tail.substr(pos, 2)).value_or(100);
+    };
+    const auto month = two(1), day = two(4), hour = two(7), minute = two(10), second = two(13);
+    if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60)
+        return std::nullopt;
+
+    const auto days = detail::days_from_civil(*year, month, day);
+    if (detail::civil_from_days(days).day != day)
+        return std::nullopt;
+    const auto secs = days * 86400 + hour * 3600 + minute * 60 + second;
+    if (!detail::wall_holds<std::chrono::seconds>(secs))
+        return std::nullopt;
+    return wall_from_unix_seconds(secs);
 }
 
 // ---------------------------------------------------------------------------

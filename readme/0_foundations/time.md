@@ -136,16 +136,16 @@ std::string              to_iso8601(wall_time);                        // "YYYY-
 std::optional<wall_time> parse_utc(std::string_view, std::string_view fmt) noexcept;
 std::optional<wall_time> from_iso8601(std::string_view) noexcept;      // the inverse of to_iso8601
 ```
-<!-- src: qb/src/qb/system/time.h:729-840 -->
+<!-- src: qb/src/qb/system/time.h:729-864 -->
 
-`format_utc` returns an **empty string** on failure (`qb/src/qb/system/time.h:729-803`); the two parsers return `std::nullopt` on any malformed input and for a date the clock does not hold (`qb/src/qb/system/time.h:815-834`). Neither throws.
+`format_utc` returns an **empty string** on failure (`qb/src/qb/system/time.h:729-803`). Both parsers return `std::nullopt` on a reported error or a second outside the clock. With a custom format, `parse_utc` uses `std::get_time`. It can accept a prefix, stop early or let a date like February 30 roll into March (`qb/src/qb/system/time.h:812-834`).
 
 `format_utc` writes the conversions that are numbers itself, from the same calendar arithmetic, so they read the same on every platform for every instant the clock holds, a year past 9999 included, and `%z` and `%Z` are `+0000` and `UTC` whatever the machine's zone. Under a flag, a width or a modifier that the platform's `strftime` reads before them (`%-z`, `%EZ`, `%15s`), an offset, a zone's name and a `%s` are UTC's too, written as that library writes them on a machine set to UTC — Microsoft's, glibc's and Apple's; with another C library such a conversion is its own. The names of days and months and the numbers of weeks are the C library's `strftime`'s. Microsoft's ends the process for a conversion it does not document or a year past 9999: there `format_utc` does not call it and answers the empty string.
 
 Two properties of the round trip are easy to assume wrongly, and both are pinned by the unit test:
 
 - `to_iso8601` emits whole seconds, and `from_iso8601` **rejects a fractional-seconds instant**: `"2023-01-15T12:30:45.123Z"` is `std::nullopt`, `"2023-01-15T12:30:45Z"` parses (`qb/tests/core/unit/system/time.cpp:213-215`). Sub-second precision belongs to the time-of-day path below, not to the instant path.
-- The parser is `std::get_time`-based, so it **normalises** a 60th second (`12:30:60Z` becomes `12:31:00Z`) while rejecting `:61` and a 60th minute (`qb/tests/core/unit/system/time.cpp:222-228`).
+- `from_iso8601` checks the date and requires the whole time through the final `Z`. It carries second 60 into the next minute (`12:30:60Z` becomes `12:31:00Z`). It rejects second 61 and minute 60 (`qb/tests/core/unit/system/time.cpp:222-228`).
 
 ### Why qb computes the calendar itself
 
@@ -177,7 +177,7 @@ A `wall_time` is a point on the UTC timeline. A date on a form, a shop's opening
 | `qb::time_of_day_tz` | a `time_of_day` plus a fixed UTC offset in seconds **east** | a zone — an offset is not a time zone with DST rules |
 | `qb::calendar_interval` | months, days and sub-day microseconds, kept **separate** | a `qb::duration` — see below |
 
-<!-- src: qb/src/qb/system/time.h:987-1217 -->
+<!-- src: qb/src/qb/system/time.h:1011-1241 -->
 
 ```cpp
 #include <qb/system/time.h>
@@ -197,7 +197,7 @@ qb::time_of_day_tz::from_hms_offset( 8,  0,  0, 0, -18000).to_string(); // "08:0
 ```
 <!-- src: qb/tests/core/unit/system/time.cpp:442-482 -->
 
-`date` and `time_of_day` are `constexpr`-constructible, carry a defaulted `operator<=>`, and `date` supports `+= std::chrono::days`, `-= std::chrono::days` and date subtraction yielding `std::chrono::days` (`qb/src/qb/system/time.h:1067-1087`). `date::from_wall_time` floors toward negative infinity — from the instant itself, so a sub-second one too — and a pre-epoch instant lands on the day that contains it rather than the one after (`qb/src/qb/system/time.h:1018-1023`).
+`date` and `time_of_day` are `constexpr`-constructible, carry a defaulted `operator<=>`, and `date` supports `+= std::chrono::days`, `-= std::chrono::days` and date subtraction yielding `std::chrono::days` (`qb/src/qb/system/time.h:1091-1111`). `date::from_wall_time` floors toward negative infinity — from the instant itself, so a sub-second one too — and a pre-epoch instant lands on the day that contains it rather than the one after (`qb/src/qb/system/time.h:1042-1047`).
 
 ### `calendar_interval` keeps its units apart on purpose
 
@@ -210,9 +210,9 @@ struct calendar_interval {
     std::chrono::microseconds micros{};
 };
 ```
-<!-- src: qb/src/qb/system/time.h:1160-1169 -->
+<!-- src: qb/src/qb/system/time.h:1184-1193 -->
 
-`to_micros()` exists for when you *do* need a single number, and it is honest about what it costs: it applies the conventional fold PostgreSQL's `EXTRACT(EPOCH)` uses — a day is 24 h, a whole year (12 months) is 365.25 days, a residual month is 30 days — and is lossy by construction (`qb/src/qb/system/time.h:1171-1196`).
+`to_micros()` exists for when you *do* need a single number, and it is honest about what it costs: it applies the conventional fold PostgreSQL's `EXTRACT(EPOCH)` uses — a day is 24 h, a whole year (12 months) is 365.25 days, a residual month is 30 days — and is lossy by construction (`qb/src/qb/system/time.h:1195-1220`).
 
 ```cpp
 using us = std::chrono::microseconds;
@@ -237,13 +237,13 @@ Wire formats need the components rather than the value types, so the same arithm
 | `format_time_of_day(micros)` / `parse_time_of_day(sv)` | `"HH:MM:SS[.ffffff]"` ↔ microseconds since midnight |
 | `format_utc_offset(seconds_east)` / `parse_utc_offset(sv)` | `"±HH:MM"` ↔ signed seconds east of UTC |
 
-<!-- src: qb/src/qb/system/time.h:855-966 -->
+<!-- src: qb/src/qb/system/time.h:879-990 -->
 
 Three details that a codec has to get right, and that these already do:
 
 - `format_time_of_day` emits the fractional part **only when non-zero** (`qb/src/qb/system/time.h:303-317`), and `parse_time_of_day` reads it as a decimal fraction — `".5"` is half a second, digits past the sixth are dropped — so the six digits round-trip (`qb/tests/core/unit/system/time.cpp:233-241`).
-- `format_utc_offset` never emits `"-00:00"`. In ISO 8601 / RFC 3339 that spelling specifically means *offset unknown*, which is not the same statement as `+00:00`, so the sign tracks the printed magnitude rather than the raw value (`qb/src/qb/system/time.h:920-934`, the sign at `:926-929`).
-- `parse_utc_offset` accepts `"Z"`/`"z"` as zero, and the `"+HH"`, `"±HH:MM"`, `"±HH:MM:SS"` forms PostgreSQL emits (`qb/src/qb/system/time.h:942-966`). It does not range-check the fields (`"+99:99"` parses), but the total is composed in 64 bits and an offset that does not fit the `int32_t` result is `std::nullopt` (`qb/src/qb/system/time.h:959-965`); `format_utc_offset` prints every `int32_t`, `INT32_MIN` included (`"-596523:14"`).
+- `format_utc_offset` never emits `"-00:00"`. In ISO 8601 / RFC 3339 that spelling specifically means *offset unknown*, which is not the same statement as `+00:00`, so the sign tracks the printed magnitude rather than the raw value (`qb/src/qb/system/time.h:944-958`, the sign at `:950-953`).
+- `parse_utc_offset` accepts `"Z"`/`"z"` as zero, and the `"+HH"`, `"±HH:MM"`, `"±HH:MM:SS"` forms PostgreSQL emits (`qb/src/qb/system/time.h:966-990`). It does not range-check the fields (`"+99:99"` parses), but the total is composed in 64 bits and an offset that does not fit the `int32_t` result is `std::nullopt` (`qb/src/qb/system/time.h:983-989`); `format_utc_offset` prints every `int32_t`, `INT32_MIN` included (`"-596523:14"`).
 
 The parsers are built on `qb::to_number_prefix` rather than `sscanf`, which is what makes them locale-independent, non-throwing and overflow-safe — see [Encoding and conversion](./encoding.md#numbers-from-text).
 
@@ -262,13 +262,13 @@ void process() {
     // timer fires the callback with the measured qb::duration on scope exit.
 }
 ```
-<!-- src: qb/src/qb/system/time.h:1293-1338 -->
+<!-- src: qb/src/qb/system/time.h:1317-1362 -->
 
-`ScopedTimer` measures monotonic elapsed time between construction and `stop()`/destruction and invokes the callback with the measured `qb::duration`. `stop()` is idempotent and returns the measurement, `restart()` re-arms it, and `elapsed()` reads it live while running. It is non-copyable **and** non-movable — all four special members are deleted (`qb/src/qb/system/time.h:1328-1331`) — because the callback is bound to the object's own lifetime.
+`ScopedTimer` measures monotonic elapsed time between construction and `stop()`/destruction and invokes the callback with the measured `qb::duration`. `stop()` is idempotent and returns the measurement, `restart()` re-arms it, and `elapsed()` reads it live while running. It is non-copyable **and** non-movable — all four special members are deleted (`qb/src/qb/system/time.h:1352-1355`) — because the callback is bound to the object's own lifetime.
 
-`LogTimer` is a thin wrapper that prints the elapsed microseconds of a scope to `stdout` on destruction (`qb/src/qb/system/time.h:1344-1365`). Its two members are declared in an order that is load-bearing rather than stylistic: the timer's callback reads `_reason` when it fires on destruction, and members are destroyed in reverse declaration order, so `_timer` must be declared *last* to be destroyed *first*, while `_reason` is still alive (`qb/src/qb/system/time.h:1359-1364`).
+`LogTimer` is a thin wrapper that prints the elapsed microseconds of a scope to `stdout` on destruction (`qb/src/qb/system/time.h:1368-1389`). Its two members are declared in an order that is load-bearing rather than stylistic: the timer's callback reads `_reason` when it fires on destruction, and members are destroyed in reverse declaration order, so `_timer` must be declared *last* to be destroyed *first*, while `_reason` is still alive (`qb/src/qb/system/time.h:1383-1388`).
 
-`qb::tsc_ticks()` reads the raw CPU timestamp counter (`rdtsc`, `cntvct_el0`, or a `high_resolution_clock` fallback). It is **not a clock**: monotonic per core, very high resolution, uncalibrated, and not comparable to either `mono_time` or `wall_time`. Use it for single-thread micro-benchmark deltas and nothing else (`qb/src/qb/system/time.h:1226-1250`).
+`qb::tsc_ticks()` reads the raw CPU timestamp counter (`rdtsc`, `cntvct_el0`, or a `high_resolution_clock` fallback). It is **not a clock**: monotonic per core, very high resolution, uncalibrated, and not comparable to either `mono_time` or `wall_time`. Use it for single-thread micro-benchmark deltas and nothing else (`qb/src/qb/system/time.h:1250-1274`).
 
 `qb::TimingStats` is what qb reports about a sequence of spans it timed: how many (`count`), their sum (`total`), the most recent (`last`), the longest since timing began (`max`), and `recent_max`, the longest that ended in the current or the previous whole second of the monotonic clock — a sliding worst case over one to two seconds, so a stall stays visible to a monitor that polls once a second and then ages out. Two places fill it, both opt-in: a core's passes (`qb::CoreStats::pass_time`, `CoreInitializer::setPassTiming()`) and a listener's watcher dispatch (`listener::dispatch_timing()`). Every field is zero when nothing was timed (Huly QB-165).
 
@@ -282,7 +282,7 @@ double   to_ev_seconds(duration d) noexcept;      // qb::duration -> ev_tstamp
 duration from_ev_seconds(double seconds) noexcept;  // ev_tstamp -> qb::duration
 }
 ```
-<!-- src: qb/src/qb/system/time.h:1371-1393 -->
+<!-- src: qb/src/qb/system/time.h:1395-1417 -->
 
 Application code never calls these. They are documented because knowing the seam exists is what tells you where to look when a timer's resolution surprises you: a `double` has 53 bits of mantissa, so a nanosecond-resolution span stops being exactly representable somewhere past a few months of magnitude. Timer *APIs* — `async::callback`, `ScopedTimeout`, `ctx.sleep` — are on the [async I/O system](../3_qb_io/async_system.md) page; this page owns only the vocabulary they speak.
 
@@ -292,9 +292,9 @@ Application code never calls these. They are documented because knowing the seam
 - **`1.5s` compiles in some places and not others.** A `qb::duration` parameter rejects it; a template `std::chrono::duration<Rep, Period>` parameter accepts it and truncates. Write `1500ms` and the question does not arise.
 - **The extractors truncate, they do not round.** `unix_millis` on an instant 1.9 ms past the epoch is `1`, not `2` (`qb/src/qb/system/time.h:180-183`). If a wire format needs rounding, do it explicitly before the cast.
 - **`format_utc` reports failure as an empty string**, not an exception and not `std::nullopt` (`qb/src/qb/system/time.h:729-803`). An empty result and a format string that legitimately produced nothing are indistinguishable; check the input rather than the output.
-- **`from_iso8601` will not take a fractional-seconds timestamp.** It is the exact inverse of `to_iso8601`, which emits whole seconds (`qb/tests/core/unit/system/time.cpp:213`). Feed it a `.123Z` instant and you get `std::nullopt`, which is easy to misread as "the string is malformed".
-- **Do not fold a `calendar_interval` into a `qb::duration` and expect it back.** `to_micros()` is a lossy convention, not a conversion (`qb/src/qb/system/time.h:1171-1196`). Keep the interval in its own type until the moment you genuinely need one number.
-- **`tsc_ticks()` is not a clock and its ticks are not nanoseconds.** It is uncalibrated and per core; a thread migrating between cores can read it going backwards (`qb/src/qb/system/time.h:1226-1250`).
+- **`from_iso8601` reads whole seconds only.** Every whole second the clock holds comes back unchanged. The first tick may fall in a second that starts before the clock does. In that case parsing its text gives `std::nullopt`.
+- **Do not fold a `calendar_interval` into a `qb::duration` and expect it back.** `to_micros()` is a lossy convention, not a conversion (`qb/src/qb/system/time.h:1195-1220`). Keep the interval in its own type until the moment you genuinely need one number.
+- **`tsc_ticks()` is not a clock and its ticks are not nanoseconds.** It is uncalibrated and per core; a thread migrating between cores can read it going backwards (`qb/src/qb/system/time.h:1250-1274`).
 - **`qb::mono_time` values do not survive the process.** There is no `unix_*` helper for them because a steady-clock epoch is unspecified — persisting or transmitting one compares against a different origin on the other side.
 
 ## See also

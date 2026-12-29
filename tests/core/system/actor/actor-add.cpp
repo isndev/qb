@@ -1644,6 +1644,7 @@ public:
     }
 
     ~ScopedAdmissionFailure() override {
+        EXPECT_FALSE(is_alive());
         ++_probe->failed_dtors;
         _probe->destructor_sequence = ++_probe->sequence;
         // Observed in the derived destructor body, before member/base destruction completes.
@@ -1667,6 +1668,7 @@ public:
                     probe->callback_after_destruction = true;
                     return;
                 }
+                EXPECT_FALSE(owner->is_alive());
                 probe->callback_child                   = owner->addRefActor<ScopedAdmissionCallbackChild>(probe);
                 const auto child                        = probe->callback_child;
                 probe->callback_child_ready_in_callback = child.valid() && child.get() != nullptr;
@@ -1805,6 +1807,39 @@ check_scoped_admission(bool throw_in_init) {
         EXPECT_TRUE(probe->healthy_id.is_valid());
         EXPECT_NE(probe->failed_id, probe->healthy_id);
     }
+}
+
+// A synchronous refusal at startup stops the engine. The actor has never called kill().
+class StartupFailure : public qb::Actor {
+    int &_observations;
+
+public:
+    explicit StartupFailure(int *observations)
+        : _observations(*observations) {}
+
+    qb::io::async::task<bool>
+    onInit() final {
+        (void) context().token().on_cancel([this] {
+            EXPECT_TRUE(is_alive());
+            ++_observations;
+        });
+        co_return false;
+    }
+
+    ~StartupFailure() override {
+        EXPECT_TRUE(is_alive());
+        ++_observations;
+    }
+};
+
+TEST(AddActor, StartupFailureStopsTheEngineWithTheActorStillAlive) {
+    int      observations = 0;
+    qb::Main main;
+    main.addActor<StartupFailure>(0, &observations);
+    main.start(false);
+    main.join();
+    EXPECT_TRUE(main.hasError());
+    EXPECT_EQ(observations, 2);
 }
 
 TEST(AddReferencedActor, DynamicFalseInitCancelsScopeBeforeDestruction) {

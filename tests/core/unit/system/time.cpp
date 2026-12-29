@@ -216,9 +216,9 @@ TEST(Parse, Iso8601RejectsFractionalSeconds) {
 }
 
 TEST(Parse, Iso8601SecondSixtyNormalizesButSixtyOneRejects) {
-    // ":60" seconds is accepted by get_time's %S (it spans 0..60, the leap-second slot) and
-    // safe_timegm normalizes the carry: 12:30:60 -> 12:31:00. This is the documented behaviour,
-    // not a bug — assert the exact normalized instant.
+    // Second 60 carries into the next minute, including at the end of a day.
+    // The parser does not consult a table of leap seconds.
+    // Here 12:30:60 becomes 12:31:00.
     auto sixty = qb::from_iso8601("2023-01-15T12:30:60Z");
     ASSERT_TRUE(sixty.has_value());
     EXPECT_EQ(qb::to_iso8601(*sixty), "2023-01-15T12:31:00Z");
@@ -713,6 +713,53 @@ TEST(EvSeam, OnlyADateIsNearTheTimeOfDay) {
     EXPECT_FALSE(qb::detail::near_the_time_of_day(qb::detail::mono_nanos() + std::uint64_t{INT64_MAX})); // deadline_in(duration::max())
     EXPECT_FALSE(qb::detail::near_the_time_of_day(std::uint64_t{INT64_MAX}));                            // deadline_at(mono_time::max())
     EXPECT_FALSE(qb::detail::near_the_time_of_day(day, std::chrono::nanoseconds{0}));                    // nothing is within no span
+}
+
+TEST(Parse, Iso8601RequiresTheWholeDateAndTime) {
+    EXPECT_TRUE(qb::from_iso8601("2000-02-29T23:59:59Z"));
+    for (const auto text :
+         {"2024-01-03",
+          "2024-01-03T02:03:04",
+          "2024-01-03T02:03:04Zjunk",
+          "2024-01-03T02:03:04Z ",
+          "2024-02-30T12:34:56Z",
+          "1900-02-29T00:00:00Z",
+          "2024-04-31T00:00:00Z",
+          "2024-00-01T00:00:00Z",
+          "2024-13-01T00:00:00Z",
+          "2024-01-00T00:00:00Z",
+          "2024-01-01T24:00:00Z",
+          "2024-1-01T00:00:00Z",
+          "2024-01-01t00:00:00Z",
+          "2024-01-01T00:00:00z",
+          "2024-01-01T00:+0:00Z",
+          "2024-01-01T00:00:0 Z",
+          "+2024-01-01T00:00:00Z",
+          "024-01-01T00:00:00Z",
+          "02024-01-01T00:00:00Z",
+          "-000-01-01T00:00:00Z",
+          "2147483647-01-01T00:00:00Z",
+          "-99999999999999999999-01-01T00:00:00Z"})
+        EXPECT_FALSE(qb::from_iso8601(text)) << text;
+}
+
+TEST(Parse, Iso8601RoundTripsAcrossTheWallClock) {
+    const auto first = qb::unix_seconds(qb::wall_time::min());
+    const auto last  = qb::unix_seconds(qb::wall_time::max());
+    // The first and last whole seconds and a sample across the range, including the years around zero where held.
+    for (const auto second : {first, last, std::int64_t{-62'167'219'201}, std::int64_t{-62'167'219'200}, std::int64_t{253'402'300'800}}) {
+        if (second < first || second > last)
+            continue;
+        const auto at = qb::wall_from_unix_seconds(second);
+        EXPECT_EQ(qb::from_iso8601(qb::to_iso8601(at)), at) << qb::to_iso8601(at);
+    }
+    for (auto second = first; second < last; second += (last - first) / 10000) {
+        const auto at = qb::wall_from_unix_seconds(second);
+        ASSERT_EQ(qb::from_iso8601(qb::to_iso8601(at)), at) << qb::to_iso8601(at);
+    }
+    // The second containing the first tick can start before the clock does.
+    EXPECT_EQ(qb::from_iso8601(qb::to_iso8601(qb::wall_time::min())).has_value(), qb::wall_time::min() == qb::wall_from_unix_seconds(first));
+    EXPECT_EQ(qb::from_iso8601(qb::to_iso8601(qb::wall_time::max())), qb::wall_from_unix_seconds(last));
 }
 
 } // namespace
