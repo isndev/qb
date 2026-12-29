@@ -3169,7 +3169,7 @@ policy.
 
 ### Documentation
 
-- **The example programs of the pages end with 1 when the engine fails (Huly QB-1475).** Eleven of them, two in the
+- **The example programs of the pages end with 1 when the engine fails (Huly QB-1475).** Twelve of them, two in the
   production checklist, returned 0 whatever happened. Correct a program copied from them: `return engine.hasError() ? 1
   : 0;` after `engine.join()`.
 

@@ -114,7 +114,7 @@ int main() {
     engine.addActor<GreeterActor>(0);            // construct on core 0
     engine.start();                              // start worker threads (async)
     engine.join();                               // block until all actors stop
-    return 0;
+    return engine.hasError() ? 1 : 0;            // 1 when a core ended on an error
 }
 ```
 
