@@ -393,7 +393,7 @@ llm/qb.llm.md	scheduler.h:1030-1030	1ef3f88ff236	[[nodiscard]] std::vector<parke
 llm/qb.llm.md	scheduler.h:579-579	9764932307e8	struct parked_coroutine {
 llm/qb.llm.md	scheduler.h:951-987	3ba146f7cd6c	/**
 llm/qb.llm.md	scheduler.h:994-994	7dc21eb4cb92	void spawn(std::string_view name, task<void> &&t);
-llm/qb.llm.md	socket.cpp:1441-1448	f154c0c362fb	if (_ssl_handle)
+llm/qb.llm.md	socket.cpp:1440-1448	4691f2753ff3	socket::release_handle() noexcept {
 llm/qb.llm.md	src/qb/core/ActorId.h:414-420	8cdd532fc651	valid_raw(std::uint64_t raw) noexcept {
 llm/qb.llm.md	src/qb/core/ActorId.h:435-478	4b567f72bffc	static constexpr std::uint64_t NotFound        = 0;
 llm/qb.llm.md	src/qb/core/ActorId.h:479-542	572c5de39c0d	[[nodiscard]] constexpr std::uint64_t
